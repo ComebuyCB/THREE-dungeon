@@ -1,23 +1,22 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
+import { TorchLighting } from './torchLighting.js'
+import { Flames } from './flames.js'
 
 /**
  * TorchLights：火把的火焰與燈光
- * - 火焰：暫用程式畫的火焰（兩層發光的貼片，會閃動）；給 flameUrl（火焰動畫 GLB）就改用它，每支火把複製一份、動畫錯開播
- * - 燈光：火把很多（約 100 支），只有離鏡頭最近的 count 支有真的點光源
- *   點光源數量固定（不會重新編譯 shader）；快要被換掉的燈光先漸漸變暗，換的時候不會突然跳
+ * - 火焰：程式畫的火焰與火星（flames.js）；給 flameUrl（火焰動畫 GLB）就改用它，每支火把複製一份、動畫錯開播
+ * - 燈光：每支點著的火把都一直亮著，遠處的也是（做法見 torchLighting.js），只有靠近火的地方會輕微閃動（營火比火把明顯）；材質要先用 applyTo 接上
  */
 export class TorchLights {
   constructor(options) {
     const def = {
       scene: null, // THREE.Scene
-      count: 8, // 同時亮著的點光源數
       color: 0xff8a3c,
-      intensity: 9, // 點光源亮度
-      distance: 12, // 點光源照多遠（公尺）
+      intensity: 9, // 火把燈光的亮度
+      distance: 12, // 照多遠（公尺）
       decay: 1.6,
-      fade: 6, // 淡入距離（公尺）：快要被換掉的燈光（排在第 count 名附近）在這段距離內漸漸變暗；越大，走近火把時越不會突然變亮
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
       flameScale: 1, // 火焰大小（程式畫的火焰、火焰動畫都套用）
     }
@@ -33,11 +32,10 @@ export class TorchLights {
     // 4. setup runtime state
     this.group = new THREE.Group()
     this.group.name = 'torchFlames'
-    this.lights = []
-    this.torches = [] // { position, normal, phase, flame, halo, mixer }
+    this.lighting = new TorchLighting()
+    this.torches = [] // { position, normal, phase, flame, halo, mixer }；isMoving = 拿在手上、掉在地上的
     this.time = 0
     this.flameModel = null // 載入好的火焰動畫 { scene, animations }
-    this._order = []
 
     // 5. init
     this.init()
@@ -45,8 +43,7 @@ export class TorchLights {
 
   init() {
     this.scene.add(this.group)
-    this._createLights()
-    this.flameMaterial = new THREE.SpriteMaterial({ map: makeFlameTexture(), blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+    this.flames = new Flames(this.group)
     this.haloMaterial = new THREE.SpriteMaterial({ map: makeHaloTexture(), blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.35 })
     if (this.flameUrl) this._loadFlame()
   }
@@ -54,105 +51,116 @@ export class TorchLights {
   // public
 
   /**
-   * 改設定（設定面板用）：color、intensity、distance、decay、fade、count（點光源數，改了會重建燈光）、flameScale
+   * 改設定（設定面板用）：color、intensity、distance、decay、flameScale
    */
   configure(options) {
-    const isCountChanged = options.count !== undefined && options.count !== this.count
     Object.keys(options).forEach(k => {
       if (options[k] !== undefined && k in this) this[k] = options[k]
     })
-    if (isCountChanged) this._createLights()
-    this.lights.forEach(light => {
-      light.color.set(this.color)
-      light.distance = this.distance
-      light.decay = this.decay
-    })
+    const { torchColor, torchRange } = this.lighting.uniforms
+    torchColor.value.set(this.color)
+    torchRange.value.set(this.distance, this.decay)
     this.torches.forEach(torch => {
-      if (torch.flame && !torch.flame.isSprite) torch.flame.scale.setScalar(this.flameScale * torch.size)
+      torch.flame?.scale.setScalar(this.flameScale * torch.size)
     })
   }
 
-  /** 換一組火把（地下城重新產生時） */
-  setTorches(all) {
-    const list = all.filter(t => t.isLit !== false) // 沒點的火把：沒有火焰、沒有燈光
-    this._clearFlames()
-    this.torches = list.map(t => {
-      // size / power：火焰大小、燈光強度的倍數（火盆比牆上的火把大）
-      const torch = { position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, phase: Math.random() * 100, flame: null, halo: null, mixer: null }
-      torch.halo = new THREE.Sprite(this.haloMaterial)
-      torch.halo.position.copy(t.position).y += 0.1 * torch.size
-      torch.halo.scale.setScalar(1.1 * torch.size)
-      this.group.add(torch.halo)
-      this._addFlame(torch)
-      return torch
-    })
+  /** 這些材質會被火把照亮 */
+  applyTo(materials) {
+    Object.values(materials).forEach(material => this.lighting.applyTo(material))
   }
 
-  /** 每個畫面：火焰閃動、燈光分配給離鏡頭最近的火把 */
-  update(delta, cameraPos) {
+  /** 換一組火把（地下城重新產生時）；layout = generateLayout() 的結果 */
+  setTorches(all, layout) {
+    const list = all.filter(t => t.isLit !== false && !t.isTaken) // 沒點的、被拿走的火把：沒有火焰、沒有燈光
+    const moving = this.torches.filter(torch => torch.isMoving) // 換畫質時，手上、地上的還在
+    this.torches.filter(torch => !torch.isMoving).forEach(torch => this._removeFlame(torch))
+    const fixed = list.map(t => this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, source: t }))
+    this.torches = [...fixed, ...moving]
+    this.flames.set(this.torches)
+    this.lighting.setTorches(fixed, layout)
+  }
+
+  /** 牆上的火把被拿走：火焰、燈光拿掉；source = setTorches 給的那一筆 */
+  takeTorch(source) {
+    const torch = this.torches.find(t => t.source === source)
+    if (!torch) return
+    this.remove(torch)
+    this.lighting.removeTorch(torch)
+  }
+
+  /**
+   * 加一支會動的火把（遊戲物件）；之後直接改回傳值的 position（火焰底部）、light（光的位置）、cell、size
+   * @param {object} cell 所在的圖塊
+   */
+  addMoving(cell) {
+    const torch = this._create({ position: new THREE.Vector3(), light: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), size: 1, power: 0.8, cell, isMoving: true })
+    this.torches.push(torch)
+    this.flames.set(this.torches)
+    return torch
+  }
+
+  /** 拿掉一支火把的火焰（addMoving 加的：燈光也一起不見） */
+  remove(torch) {
+    this._removeFlame(torch)
+    this.torches = this.torches.filter(t => t !== torch)
+    this.flames.set(this.torches)
+  }
+
+  /** 每個畫面：火焰與燈光閃動；isVisible(cell) = 圖塊看不看得到（看不到的不畫火焰） */
+  update(delta, isVisible = () => true) {
     this.time += delta
     const t = this.time
     this.torches.forEach(torch => {
-      torch.flicker = 0.82 + 0.1 * Math.sin(t * 11 + torch.phase) + 0.08 * Math.sin(t * 23.3 + torch.phase * 1.7)
+      const isShown = isVisible(torch.cell)
+      if (torch.isMoving) this._place(torch)
+      torch.halo.visible = isShown
+      if (torch.flame) torch.flame.visible = isShown
+      const amount = torch.size > 1 ? 0.2 : 0.12 // 火焰本身的明暗：營火晃得比火把大
+      torch.flicker = 0.9 + amount * (0.6 * Math.sin(t * 3.1 + torch.phase) + 0.4 * Math.sin(t * 7.3 + torch.phase * 1.7))
       torch.mixer?.update(delta)
-      const size = this.flameScale * torch.size
-      if (torch.flame?.isSprite) torch.flame.scale.set(0.22 * size * (0.9 + torch.flicker * 0.12), 0.42 * size * torch.flicker, 1)
     })
-
-    // 依離鏡頭的距離排序，前 count 名有燈光；越接近第 count + 1 名的距離越暗
-    const order = this._order
-    order.length = 0
-    this.torches.forEach(torch => {
-      torch.dist = torch.position.distanceTo(cameraPos)
-      order.push(torch)
-    })
-    order.sort((a, b) => a.dist - b.dist)
-    const cutoff = order[this.count]?.dist ?? Infinity
-    this.lights.forEach((light, k) => {
-      const torch = order[k]
-      if (!torch) {
-        light.intensity = 0
-        return
-      }
-      const fade = Math.min(1, Math.max(0, (cutoff - torch.dist) / this.fade))
-      light.position.copy(torch.position).addScaledVector(torch.normal, 0.15)
-      light.position.y += 0.08
-      light.intensity = this.intensity * torch.power * torch.flicker * fade
-    })
+    this.flames.update(t, this.flameModel ? 0 : this.flameScale, isVisible)
+    this.lighting.update(this.intensity, t, this.torches.filter(torch => torch.isMoving))
   }
 
   // internal
 
-  /** 建立 count 個點光源（先拿掉舊的） */
-  _createLights() {
-    this.lights.forEach(light => {
-      this.scene.remove(light)
-      light.dispose()
-    })
-    this.lights = Array.from({ length: this.count }, () => {
-      const light = new THREE.PointLight(this.color, 0, this.distance, this.decay)
-      this.scene.add(light)
-      return light
-    })
+  /** size / power：火焰大小、燈光強度的倍數（火盆比牆上的火把大） */
+  _create(options) {
+    const torch = { flicker: 1, phase: Math.random() * 100, flame: null, halo: new THREE.Sprite(this.haloMaterial), mixer: null, ...options }
+    this._place(torch)
+    this.group.add(torch.halo)
+    this._addFlame(torch)
+    return torch
   }
 
+  /** 光暈、火焰動畫放到火把的位置；拿在手上的光暈小一點，才不會整片橘色蓋在眼前 */
+  _place(torch) {
+    torch.halo.position.copy(torch.position).y += 0.1 * torch.size
+    torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1))
+    torch.flame?.position.copy(torch.position)
+    torch.flame?.scale.setScalar(this.flameScale * torch.size)
+  }
+
+  _removeFlame(torch) {
+    this.group.remove(torch.halo)
+    if (torch.flame) this.group.remove(torch.flame)
+    torch.mixer?.stopAllAction()
+  }
+
+  /** 有火焰動畫（GLB）時：每支火把放一份 */
   _addFlame(torch) {
-    if (this.flameModel) {
-      const flame = SkeletonUtils.clone(this.flameModel.scene)
-      flame.position.copy(torch.position)
-      flame.scale.setScalar(this.flameScale * torch.size)
-      if (this.flameModel.animations.length) {
-        torch.mixer = new THREE.AnimationMixer(flame)
-        this.flameModel.animations.forEach(clip => torch.mixer.clipAction(clip).play())
-        torch.mixer.setTime(Math.random() * 5) // 每支火把錯開
-      }
-      torch.flame = flame
-    } else {
-      const flame = new THREE.Sprite(this.flameMaterial)
-      flame.center.set(0.5, 0.12) // 貼片的底部對準火焰底部
-      flame.position.copy(torch.position)
-      torch.flame = flame
+    if (!this.flameModel) return
+    const flame = SkeletonUtils.clone(this.flameModel.scene)
+    flame.position.copy(torch.position)
+    flame.scale.setScalar(this.flameScale * torch.size)
+    if (this.flameModel.animations.length) {
+      torch.mixer = new THREE.AnimationMixer(flame)
+      this.flameModel.animations.forEach(clip => torch.mixer.clipAction(clip).play())
+      torch.mixer.setTime(Math.random() * 5) // 每支火把錯開
     }
+    torch.flame = flame
     this.group.add(torch.flame)
   }
 
@@ -160,42 +168,11 @@ export class TorchLights {
     try {
       this.flameModel = await new GLTFLoader().loadAsync(this.flameUrl)
       // 已經放好的火把：換成火焰動畫
-      this.torches.forEach(torch => {
-        this.group.remove(torch.flame)
-        this._addFlame(torch)
-      })
+      this.torches.forEach(torch => this._addFlame(torch))
     } catch (err) {
       console.warn(`[TorchLights] ${this.flameUrl} 載入失敗，改用程式畫的火焰`, err)
     }
   }
-
-  _clearFlames() {
-    this.torches.forEach(torch => {
-      this.group.remove(torch.flame, torch.halo)
-      torch.mixer?.stopAllAction()
-    })
-    this.torches = []
-  }
-}
-
-/** 火焰：下寬上尖的發光水滴（白黃 → 橘 → 透明） */
-function makeFlameTexture() {
-  const canvas = document.createElement('canvas')
-  canvas.width = 64
-  canvas.height = 128
-  const ctx = canvas.getContext('2d')
-  ctx.translate(32, 92)
-  ctx.scale(1, 2.2)
-  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 30)
-  g.addColorStop(0, 'rgba(255, 248, 220, 1)')
-  g.addColorStop(0.25, 'rgba(255, 205, 110, .95)')
-  g.addColorStop(0.6, 'rgba(255, 110, 25, .45)')
-  g.addColorStop(1, 'rgba(255, 60, 0, 0)')
-  ctx.fillStyle = g
-  ctx.fillRect(-32, -42, 64, 60)
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  return texture
 }
 
 /** 火焰周圍的光暈 */

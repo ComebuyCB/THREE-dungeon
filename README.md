@@ -4,7 +4,7 @@
 
 ## 執行
 
-用了 ES modules（three.js 從 CDN 載入），要用本機伺服器開，不能直接雙擊 index.html：
+用了 ES modules（three.js、物理引擎 Rapier 從 CDN 載入），要用本機伺服器開，不能直接雙擊 index.html：
 
 ```
 npx serve .
@@ -14,16 +14,22 @@ npx serve .
 
 ## 操作
 
+每次開啟頁面會先問要不要玩教學（選單的「遊戲教學」也可以再玩）：開一張 2 × 2 的小地圖，照左邊的清單做，做完的打勾變綠色，全部完成就換成正式的地下城。
+
 | 按鍵 | 動作 |
 |---|---|
-| 點「進入」 | 鎖定滑鼠 |
+| 點「繼續」 | 鎖定滑鼠 |
 | W A S D | 移動 |
 | Shift | 跑步（蹲著時按住跑步會站起來） |
-| C | 切換蹲著慢走：鏡頭變低、速度 0.65 倍、腳步聲 0.4 倍（設定面板「玩家」可調） |
+| C | 切換蹲著慢走：鏡頭變低、速度 0.6 倍、腳步聲 0.4 倍（設定面板「玩家」可調） |
 | 滑鼠 | 看四周 |
 | Alt | 切換滑鼠：放開滑鼠操作右側設定面板（遊戲不暫停），再按一次或點畫面回到視角控制 |
-| R | 重新生成地下城 |
-| Esc | 暫停（解除滑鼠鎖定，這時可以用右側的設定面板調整） |
+| E | 拿起對準的物件、牆上的火把：空手就拿在手上，手上有東西就放進背包；拿著火把對準空的火把台 = 放回去；背包打開時 = 把指著的物件拿到手上 |
+| Q | 開關背包（遊戲不暫停，可以邊走邊開） |
+| 1 ~ 5 | 把背包第一排的物件拿到手上，再按一次收起來；那格是空的就把手上的放進去 |
+| 滑鼠左鍵 | 丟出手上的物件；在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
+| 滑鼠右鍵 | 使用手上的物件（喝藥水，約 2 秒，喝完變空瓶） |
+| Esc | 開選單（遊戲暫停）、再按一次回到遊戲；「重新開始」換一個新的地下城，「設定」可以調畫質（低 / 中 / 高）、滑鼠靈敏度、亮度、音量 |
 
 ## 檔案
 
@@ -33,13 +39,48 @@ npx serve .
 | `src/common/js/dungeon/layout.js` | 拼接：哪些邊打開、每塊的種類與轉向 |
 | `src/common/js/dungeon/tileBuilder.js` | 一個圖塊：牆、洞口、天花板、擺設、火把位置、碰撞 |
 | `src/common/js/dungeon/dungeonBuilder.js` | 把 25 塊放到世界座標，碰撞查詢 |
-| `src/common/js/dungeon/geometry.js` | 石塊、石頭、墓碑、雕像、火把支架的幾何 |
-| `src/common/js/dungeon/textures.js` | 程式畫的貼圖（砌石牆、地板石板、石頭） |
-| `src/common/js/dungeon/torchLights.js` | 火焰與最近幾支火把的燈光（數量、淡入距離可調） |
+| `src/common/js/quality.js` | 畫質（低 / 中 / 高）各自的解析度與細緻程度 |
+| `src/common/js/dungeon/openings.js` | 洞口的輪廓、牆上看得到隔壁的破洞（相鄰兩塊共用） |
+| `src/common/js/dungeon/rocks.js` | 地上的石頭：大石頭、碎石、掉下來的方石塊、碎屑 |
+| `src/common/js/dungeon/geometry.js` | 幾何工具：擺放、貼圖座標、石塊、石頭 |
+| `src/common/js/dungeon/parts.js` | 擺設的零件：木板、原木、骨頭、管子、曲面 |
+| `src/common/js/dungeon/monuments.js` | 雕像（騎士、戴面罩的修士）、墓碑、鏟子 |
+| `src/common/js/dungeon/soil.js` | 墓地的土：取代石板的整片泥土 |
+| `src/common/js/dungeon/fires.js`、`flames.js` | 火把、火盆、營火的模型；火焰與火星（shader） |
+| `src/common/js/dungeon/furniture.js` | 破木桌、木板堆、靠牆木板、木桶、木箱 |
+| `src/common/js/dungeon/skeleton.js` | 人形骷髏 |
+| `src/common/js/dungeon/propPool.js` | 擺設樣板：每種做好幾款再複製，生成才快 |
+| `src/common/js/items/itemManager.js` | 遊戲物件：放置、拿起、丟出、拿在手上、喝藥水、火把的火 |
+| `src/common/js/items/itemTypes.js` | 遊戲物件的種類（紅色藥水、空瓶、火把、熄滅的火把） |
+| `src/common/js/items/inventory.js`、`ui/bagWindow.js` | 背包的資料；背包視窗與畫面下方的快捷列 |
+| `src/common/js/items/itemIcons.js`、`itemSounds.js` | 背包圖示（拍 3D 模型）；喝藥水的聲音（即時合成） |
+| `src/common/js/items/physics.js` | 遊戲物件的物理（重力、滾動、碰撞） |
+| `src/common/js/dungeon/textures.js` | 程式畫的貼圖（石塊表面、石頭），包含岩石裂痕 |
+| `src/common/js/dungeon/stoneBlocks.js` | 牆、地板、天花板的立體大石塊（大小、凸出、歪斜、缺角都不同） |
+| `src/common/js/dungeon/torchLights.js` | 火把的閃動、光暈、火焰動畫（GLB） |
+| `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光 |
+| `src/common/js/ui/loadingScreen.js` | 載入進度條 |
 | `src/common/js/player/firstPersonController.js` | 第一人稱移動與碰撞 |
 | `src/common/js/ui/minimap.js` | 左上角小地圖 |
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
-| `src/common/js/dungeon/decals.js` | 貼花：裂痕、污漬、碎石、蜘蛛網 |
+| `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |
-| `src/sound/campfire.mp3` | 火的聲音（從 fighterMake 複製） |
-| `src/common/js/ui/settingsPanel.js` | 右側設定面板（亮度、青苔、霧、火把、玩家、圖塊大小、種子；改過的值存在瀏覽器） |
+| `src/sound/campfire.mp3` | 火的聲音（從 fighterMake 複製；目前沒有用，`main.js` 的 `fireSoundUrl` 填路徑就會播放） |
+| `src/common/js/ui/menuSettings.js` | 選單的「設定」頁：畫質、滑鼠靈敏度、亮度、音量 |
+| `src/common/js/ui/tutorial.js` | 教學的指引清單（要加步驟就改 `STEPS`；教學地圖的物件在 `main.js` 的 `tutorialMap`） |
+| `src/common/js/ui/settingsPanel.js` | 右側設定面板（曝光、青苔、霧、火把、玩家、圖塊大小、種子；跟預設值不同的才存在瀏覽器） |
+
+## 加遊戲物件
+
+在 `main.js` 的 `items` 加一筆，會自動找最近的空位，不會跟擺設、牆、其他物件重疊：
+
+```js
+items: [
+  { type: 'redPotion', tile: 1, near: { east: 0.7, north: 2.2 } }, // 1 號圖塊，中央往東 0.7 m、往北 2.2 m 附近
+  { type: 'redPotion', tile: 13, near: 'table' }, // 桌面、木桶或木箱上（那塊沒有就放地上）
+  { type: 'redPotion', tile: 'random', near: 'corner', count: 3 }, // 隨機圖塊的角落，3 個
+  { type: 'redPotion', tile: 'nearest', near: 'wholeTable' }, // 離出發點最近的完整桌子上
+]
+```
+
+`near` 可以是 `'center'`、`'wall'`、`'corner'`、`'table'`、`'wholeTable'`（完整的桌子上）、`'brokenBarrel'`（破木桶裡）、`'tomb'`（墓碑前面）或 `{ east, north }`。一開始背包裡的東西在 `bag`（目前 8 瓶藥水，測試用）。新的種類加在 `items/itemTypes.js`。

@@ -1,6 +1,8 @@
 import * as THREE from 'three'
-import { createDecalMaterials } from './decals.js'
 import { createRandom } from './random.js'
+import { ROOM_HEIGHT } from './layout.js'
+import { COLOR_RANGE } from './stoneBlocks.js'
+import { nextFrame } from '../ui/loadingScreen.js'
 
 /**
  * 程式畫的貼圖（canvas）：顏色貼圖 + 由高度算出的法線貼圖 + 青苔分布，左右上下無接縫（可以重複鋪）
@@ -11,41 +13,65 @@ import { createRandom } from './random.js'
  * 另外用世界座標取一次大範圍的分布：有的地方很多、有的地方幾乎沒有，每個圖塊看起來不一樣
  *
  * 髒污（同一段 shader）：大範圍的深色斑塊、牆面往下拉長的水痕、牆腳與天花板邊的積塵（grimeAmount 調整）
- * 另外還有貼花（decals.js）：裂痕、污漬、抹痕、碎石、蜘蛛網，由 TileBuilder 隨機貼上
+ * 污漬、煙燻、額外的青苔寫在石塊的頂點屬性（stoneBlocks.js 的 tint、moss）
+ *
+ * 裂痕（fracture）：像岩石裂開的折線，刻進高度（法線貼圖有凹陷感）與顏色，每種石頭的貼圖都有
  */
 export const TEXTURE_METERS = 4
 const SIZE = 1024 // 貼圖邊長（像素）
-const PX = SIZE / TEXTURE_METERS // 每公尺幾像素
 
 /**
- * 地下城共用的材質：牆、地板、天花板、石頭、墓碑、雕像、鐵、木頭
- * @returns {Record<string, THREE.Material>}
+ * 地下城共用的材質：牆、地板、天花板的石塊（共用一張貼圖），石縫 mortar（牆）與 joint（地板、天花板）、石頭、墓碑、雕像、土、鐵、炭火、木頭、骨頭、藤蔓
+ * 畫貼圖要好幾秒，每畫完一張讓瀏覽器更新畫面一次（載入進度條）
+ * @param {(ratio: number) => void} onProgress 0 ~ 1
+ * @returns {Promise<Record<string, THREE.Material>>}
  */
-export function createDungeonMaterials(renderer) {
+export async function createDungeonMaterials(renderer, onProgress = () => {}) {
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
-  const wall = drawMasonry(createRandom(11), { crack: 0.14, broken: 0.06, dirt: 0.3 })
-  const ceiling = drawMasonry(createRandom(19), { crack: 0.5, broken: 0.14, dirt: 0.7 })
-  const floor = drawFlagstones(createRandom(23))
-  const rock = drawRock(createRandom(37))
-  ;[wall, ceiling, floor, rock].forEach(maps => (maps.mossMap = toTexture(maps.moss, false, anisotropy)))
-  const make = (maps, options, moss) => {
-    const map = toTexture(maps.color, true, anisotropy)
-    const normalMap = toTexture(maps.normal, false, anisotropy)
+  const step = async (ratio, draw) => {
+    const maps = draw()
+    const textures = { map: toTexture(maps.color, true, anisotropy), normalMap: toTexture(maps.normal, false, anisotropy), mossMap: toTexture(maps.moss, false, anisotropy) }
+    onProgress(ratio)
+    await nextFrame()
+    return textures
+  }
+  const block = await step(0.35, () => drawBlockSurface(createRandom(11)))
+  const rock = await step(0.65, () => drawRock(createRandom(37)))
+  const timber = await step(0.85, () => drawTimber(createRandom(41)))
+  const soil = await step(0.92, () => drawSoil(createRandom(53)))
+  const bone = await step(1, () => drawBone(createRandom(59)))
+  /** 同一組貼圖重複 n 倍（細的東西紋路要小一點；共用同一份圖，不多佔顯示卡記憶體） */
+  const finer = (maps, n) => Object.fromEntries(Object.entries(maps).map(([k, map]) => {
+    const copy = map.clone()
+    copy.repeat.set(n, n)
+    copy.needsUpdate = true
+    return [k, copy]
+  }))
+  const make = ({ map, normalMap, mossMap }, options, moss) => {
     const material = new THREE.MeshStandardMaterial({ map, normalMap, roughness: 0.93, metalness: 0, ...options })
-    addMoss(material, maps.mossMap, moss)
+    addMoss(material, mossMap, moss)
     return material
   }
-  return {
-    wall: make(wall, { color: 0xb4aea6, normalScale: new THREE.Vector2(1.3, 1.3) }, { base: 0.15, low: 0.95, up: 0 }),
-    floor: make(floor, { color: 0xa8a198, normalScale: new THREE.Vector2(1.1, 1.1) }, { base: 0.3, low: 0, up: 0 }),
-    ceiling: make(ceiling, { color: 0x6c625a, normalScale: new THREE.Vector2(1, 1) }, { base: 0.1, low: 0, up: 0 }),
-    rock: make(rock, { color: 0x968e84, normalScale: new THREE.Vector2(1.2, 1.2) }, { base: 0.12, low: 0.5, up: 0.9 }),
-    tomb: make(rock, { color: 0xa8a294, normalScale: new THREE.Vector2(0.8, 0.8) }, { base: 0.1, low: 0.45, up: 0.7 }),
-    statue: make(rock, { color: 0xb2ab9e, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.85 }, { base: 0.06, low: 0.3, up: 0.6 }),
-    iron: new THREE.MeshStandardMaterial({ color: 0x2b2724, roughness: 0.55, metalness: 0.7 }),
-    wood: new THREE.MeshStandardMaterial({ color: 0x4a3220, roughness: 0.9 }),
-    ...createDecalMaterials(createRandom(53)),
+  const materials = {
+    // 石塊有頂點顏色（每塊深淺不同、石縫深處與煙燻變暗，見 stoneBlocks.js）
+    wall: make(block, { color: 0xcac4bb, normalScale: new THREE.Vector2(1.2, 1.2), vertexColors: true }, { base: 0.12, low: 0.75, up: 0.5 }),
+    mortar: make(rock, { color: 0x3a352f }, { base: 0.5, low: 0.9, up: 0.6 }),
+    floor: make(block, { color: 0xb0a89e, normalScale: new THREE.Vector2(0.9, 0.9), vertexColors: true }, { base: 0.25, low: 0, up: 0 }),
+    ceiling: make(block, { color: 0xa0968a, normalScale: new THREE.Vector2(1.2, 1.2), vertexColors: true }, { base: 0.15, low: 0, up: 0 }),
+    joint: new THREE.MeshStandardMaterial({ color: 0x050403, roughness: 1 }), // 地板、天花板的石縫：幾乎全黑
+    rock: make(finer(rock, 2), { color: 0xa39b90, normalScale: new THREE.Vector2(1.1, 1.1), vertexColors: true }, { base: 0.08, low: 0.22, up: 0.3 }),
+    tomb: make(finer(rock, 2), { color: 0xa8a294, normalScale: new THREE.Vector2(0.9, 0.9), vertexColors: true }, { base: 0.1, low: 0.45, up: 0.7 }),
+    statue: make(finer(rock, 2), { color: 0xb2ab9e, normalScale: new THREE.Vector2(0.55, 0.55), roughness: 0.85, vertexColors: true }, { base: 0.06, low: 0.3, up: 0.6 }),
+    dirt: make(finer(soil, 4), { color: 0x7d6650, roughness: 1, vertexColors: true }, { base: 0.05, low: 0, up: 0.06 }),
+    iron: make(finer(rock, 6), { color: 0x6b5f55, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.6, metalness: 0.45, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 有點生鏽的鐵
+    ember: new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }), // 炭火：不受光，頂點顏色就是亮度
+    timber: make(timber, { color: 0x83776a, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.9, vertexColors: true, side: THREE.DoubleSide }, { base: 0.03, low: 0.15, up: 0.06 }),
+    bone: make(bone, { normalScale: new THREE.Vector2(1.1, 1.1), roughness: 0.92, vertexColors: true }, { base: 0.04, low: 0.1, up: 0.1 }),
+    vine: new THREE.MeshStandardMaterial({ roughness: 0.75, vertexColors: true, side: THREE.DoubleSide }),
   }
+  ;[materials.wall, materials.floor, materials.ceiling].forEach(useFaceNormal)
+  ;[materials.wall, materials.floor, materials.ceiling, materials.vine].forEach(material => material.color.multiplyScalar(COLOR_RANGE))
+  return materials
 }
 
 /**
@@ -71,7 +97,7 @@ function addMoss(material, mossMap, { base, low, up }) {
     mossColor: { value: new THREE.Color(0x4f5f2c) },
     mossWeights: { value: new THREE.Vector3(base, low, up) },
     grimeAmount: { value: 1 },
-    grimeTop: { value: 4.5 }, // 天花板高度（天花板邊的積塵）
+    grimeTop: { value: ROOM_HEIGHT }, // 天花板高度（天花板邊的積塵）
   }
   material.userData.moss = uniforms
   material.customProgramCacheKey = () => 'moss'
@@ -100,6 +126,9 @@ varying vec3 vMossNormal;`)
   float region = texture2D(mossMap, vMossWorld.xz * 0.045 + vMossWorld.y * 0.02).g; // 大範圍分布（世界座標）
   float place = mossWeights.x + mossWeights.y * smoothstep(2.4, 0.0, vMossWorld.y) + mossWeights.z * smoothstep(0.35, 0.9, normalize(vMossNormal).y);
   float m = (mm.r * 0.9 + mm.g * 0.55) * place * (0.25 + 1.5 * smoothstep(0.3, 0.7, region)) * mossAmount;
+  #ifdef USE_FACE_NORMAL
+  m += vColor.a * smoothstep(0.3, 0.75, mm.g * 0.45 + mm.b * 0.6 + mm.r * 0.4) * min(mossAmount, 1.5); // 一叢叢的厚青苔
+  #endif
   m = clamp(m * 1.4, 0.0, 1.0) * (0.7 + 0.6 * mm.b);
   diffuseColor.rgb = mix(diffuseColor.rgb, mossColor * (0.55 + 0.9 * mm.b), clamp(m, 0.0, 1.0));
 }
@@ -110,13 +139,34 @@ varying vec3 vMossNormal;`)
   float big = texture2D(mossMap, vMossWorld.xz * 0.07 + vec2(vMossWorld.y * 0.05, 0.37)).g;
   float grime = smoothstep(0.2, 0.9, big) * 0.35;
   // 水痕：垂直面上沿著牆取樣、往下拉長；越高越明顯（從天花板滲下來）
-  float along = dot(vMossWorld.xz, vec2(abs(wn.z), abs(wn.x)));
+  float along = abs(wn.x) > abs(wn.z) ? vMossWorld.z : vMossWorld.x; // 只取主要的軸，歪斜的石面水痕才不會扭曲
   float streak = texture2D(mossMap, vec2(along * 0.12, vMossWorld.y * 0.012 + 0.5)).b;
   grime += vert * smoothstep(0.52, 0.7, streak) * 0.5 * smoothstep(0.3, 3.5, vMossWorld.y);
   // 牆腳、天花板邊的積塵與陰影
   grime += vert * (smoothstep(0.9, 0.0, vMossWorld.y) * 0.3 + smoothstep(grimeTop - 0.8, grimeTop, vMossWorld.y) * 0.3);
   diffuseColor.rgb *= 1.0 - clamp(grime * grimeAmount, 0.0, 0.85);
 }`)
+  }
+}
+
+/**
+ * 牆、地板、天花板的石塊：把石面原本的朝向（faceNormal 屬性，stoneBlocks.js）交給火把燈光（torchLighting.js）
+ * 用來擋掉從石面背後來的光（沒有影子，不擋的話倒角與裂痕會被照亮，暗牆上出現一條條亮線）
+ */
+function useFaceNormal(material) {
+  const before = material.onBeforeCompile
+  material.defines.USE_FACE_NORMAL = ''
+  material.customProgramCacheKey = () => 'moss-wall'
+  material.onBeforeCompile = shader => {
+    before(shader)
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute vec3 faceNormal;
+varying vec3 vFaceNormal;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+vFaceNormal = normalMatrix * faceNormal;`)
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vFaceNormal;`)
   }
 }
 
@@ -131,62 +181,32 @@ function toTexture(canvas, isColor, anisotropy) {
 // ================= 繪製 =================
 
 /**
- * 石塊砌牆：一排排高低不同的大石塊（有些拆成上下兩塊），深色灰縫
- * crack = 石塊裂開的機率、broken = 石塊缺一塊（凹陷）的機率、dirt = 髒污程度（天花板用比較髒的設定）
+ * 牆、地板、天花板的石塊表面（沒有灰縫，石塊的形狀由 stoneBlocks.js 的幾何做）：斑駁、鑿痕、很多裂痕
+ * 高度大多在 0.6 以上，只有裂痕與凹洞算「凹處」（青苔會長在裡面）
  */
-function drawMasonry(rng, { crack = 0.14, broken = 0.06, dirt = 0.3 } = {}) {
+function drawBlockSurface(rng) {
   const noise = createNoise(rng)
   const { height, color } = createBuffers()
-  fillMortar(height, color, noise, [34, 32, 30])
-  let y = 0
-  while (y < SIZE) {
-    let h = Math.round(rng.range(0.55, 1.0) * PX)
-    if (SIZE - (y + h) < 0.45 * PX) h = SIZE - y // 最後一排補滿（上下接得上）
-    let x = Math.round(rng.range(0, SIZE)) // 每排起點錯開，左右用環繞接上
-    const end = x + SIZE
-    while (x < end) {
-      let w = Math.round(rng.range(0.8, 2.1) * PX)
-      if (end - (x + w) < 0.6 * PX) w = end - x
-      // 有些位置是上下兩塊小石頭
-      const pieces = rng.chance(0.22) && h > 0.7 * PX ? [[y, Math.round(h * rng.range(0.4, 0.6))]] : [[y, h]]
-      if (pieces[0][1] !== h) pieces.push([y + pieces[0][1], h - pieces[0][1]])
-      pieces.forEach(([top, ph]) => {
-        const tone = rng.range(0.7, 1.15)
-        const warm = rng.range(0.96, 1.06)
-        const base = [98 * tone * warm, 96 * tone, 92 * tone / warm]
-        drawStone(height, color, noise, x, top, w, ph, { base, gap: 5, bevel: 20, bump: 0.3, corner: 22, dirt })
-        damage(height, color, noise, rng, x, top, w, ph, { crack, broken })
-      })
-      x += w
+  for (let py = 0; py < SIZE; py++) {
+    for (let px = 0; px < SIZE; px++) {
+      const k = py * SIZE + px
+      const u = px / SIZE
+      const v = py / SIZE
+      const n = noise.fbm(u, v, 4, 8)
+      const fine = noise.fbm(u, v, 3, 80)
+      const pit = Math.max(0, noise.fbm(u + 0.37, v + 0.71, 3, 28) - 0.62) * 2.5
+      height[k] = 0.62 + n * 0.5 + (fine - 0.5) * 0.22 - pit
+      const stain = 1 - Math.max(0, noise.fbm(u + 0.5, v + 0.5, 3, 5) - 0.48) * 1.1
+      const shade = (0.72 + n * 0.42 + (fine - 0.5) * 0.3 - pit * 0.5) * stain
+      color[k * 3] = 100 * shade
+      color[k * 3 + 1] = 97 * shade
+      color[k * 3 + 2] = 92 * shade
     }
-    y += h
   }
-  return finish(height, color, 3.4, noise)
-}
-
-/** 地板石板：大小不一的石板、縫裡是泥土、有些裂開 */
-function drawFlagstones(rng) {
-  const noise = createNoise(rng)
-  const { height, color } = createBuffers()
-  fillMortar(height, color, noise, [38, 32, 26])
-  let y = 0
-  while (y < SIZE) {
-    let h = Math.round(rng.range(0.6, 1.25) * PX)
-    if (SIZE - (y + h) < 0.5 * PX) h = SIZE - y
-    let x = Math.round(rng.range(0, SIZE))
-    const end = x + SIZE
-    while (x < end) {
-      let w = Math.round(rng.range(0.6, 1.4) * PX)
-      if (end - (x + w) < 0.5 * PX) w = end - x
-      const tone = rng.range(0.72, 1.08)
-      const base = [92 * tone, 88 * tone, 82 * tone]
-      drawStone(height, color, noise, x, y, w, h, { base, gap: 5, bevel: 16, bump: 0.12, dirt: 0.5, corner: 18 })
-      damage(height, color, noise, rng, x, y, w, h, { crack: 0.5, broken: 0.12 })
-      x += w
-    }
-    y += h
-  }
-  return finish(height, color, 2.4, noise)
+  const cracks = createCracks()
+  scatterCracks(cracks, rng, { large: 17, small: 34 })
+  applyCracks(height, color, cracks)
+  return finish(height, color, 3, noise)
 }
 
 /** 石頭（大石頭、墓碑、雕像）：不規則的斑駁與凹痕 */
@@ -206,7 +226,93 @@ function drawRock(rng) {
       color[k * 3 + 2] = v * 0.92
     }
   }
+  const cracks = createCracks()
+  scatterCracks(cracks, rng, { large: 12, small: 30 })
+  applyCracks(height, color, cracks)
   return finish(height, color, 2.8, noise)
+}
+
+/** 舊木頭：木紋沿著 u 方向，灰褐色、有順著木紋的裂縫 */
+function drawTimber(rng) {
+  const noise = createNoise(rng)
+  const { height, color } = createBuffers()
+  for (let py = 0; py < SIZE; py++) {
+    const v = py / SIZE
+    const row = (py >> 1) * 0.618 // 細紋：每一條橫列各自的雜訊，沿著 u 慢慢變化
+    const rowV = (row * 7.3) % 1
+    for (let px = 0; px < SIZE; px++) {
+      const k = py * SIZE + px
+      const u = px / SIZE
+      const ring = 0.5 + 0.5 * Math.sin((v * 34 + noise.fbm(u, v, 3, 3) * 9) * Math.PI * 2)
+      const fiber = noise.fbm(u + row, rowV, 3, 10)
+      const patch = noise.fbm(u + 0.4, v + 0.2, 3, 5)
+      height[k] = 0.6 + ring * 0.12 + (fiber - 0.5) * 0.5
+      const shade = (0.62 + ring * 0.2 + (fiber - 0.5) * 0.75) * (0.7 + patch * 0.6)
+      color[k * 3] = 150 * shade
+      color[k * 3 + 1] = 140 * shade
+      color[k * 3 + 2] = 128 * shade
+    }
+  }
+  const cracks = createCracks()
+  for (let k = 0; k < 46; k++) {
+    let x = rng.range(0, SIZE)
+    let y = rng.range(0, SIZE)
+    const width = rng.range(0.9, 2.6)
+    const steps = rng.int(4, 14)
+    const at = s => width * Math.sin((s / steps) * Math.PI) + 0.4 // 中間寬、兩端尖
+    for (let s = 0; s < steps; s++) {
+      const nx = x + rng.range(14, 30)
+      const ny = y + rng.range(-1.6, 1.6)
+      stampCrack(cracks, x, y, nx, ny, at(s), at(s + 1))
+      x = nx
+      y = ny
+    }
+  }
+  applyCracks(height, color, cracks)
+  return finish(height, color, 2.2, noise)
+}
+
+/** 鬆軟的泥土：大小不一的土粒，沒有裂痕 */
+function drawSoil(rng) {
+  const noise = createNoise(rng)
+  const { height, color } = createBuffers()
+  for (let py = 0; py < SIZE; py++) {
+    for (let px = 0; px < SIZE; px++) {
+      const k = py * SIZE + px
+      const n = noise.fbm(px / SIZE, py / SIZE, 3, 10)
+      const grain = noise.fbm(px / SIZE + 0.3, py / SIZE, 2, 70)
+      const clod = Math.max(0, noise.fbm(px / SIZE, py / SIZE + 0.6, 2, 30) - 0.5) * 2.4 // 凸起的土塊
+      height[k] = 0.6 + (n - 0.5) * 0.4 + (grain - 0.5) * 0.7 + clod * 0.6
+      const shade = 0.5 + n * 0.4 + (grain - 0.5) * 0.7 + clod * 0.25
+      color[k * 3] = 150 * shade
+      color[k * 3 + 1] = 138 * shade
+      color[k * 3 + 2] = 124 * shade
+    }
+  }
+  return finish(height, color, 3.4, noise)
+}
+
+/** 放了很久的骨頭：灰白、一塊塊髒污與小孔，佈滿裂痕（一張約 0.3 m 見方，裂痕寬 1 ~ 3 mm） */
+function drawBone(rng) {
+  const noise = createNoise(rng)
+  const { height, color } = createBuffers()
+  for (let py = 0; py < SIZE; py++) {
+    for (let px = 0; px < SIZE; px++) {
+      const k = py * SIZE + px
+      const n = noise.fbm(px / SIZE, py / SIZE, 4, 5)
+      const pore = Math.max(0, noise.fbm(px / SIZE + 0.4, py / SIZE, 2, 60) - 0.66) * 3
+      height[k] = 0.7 + (n - 0.5) * 0.3 - pore * 0.5
+      const shade = 0.52 + n * 0.75 - pore * 0.5
+      color[k * 3] = 178 * shade
+      color[k * 3 + 1] = 174 * shade
+      color[k * 3 + 2] = 164 * shade
+    }
+  }
+  const cracks = createCracks()
+  for (let k = 0; k < 9; k++) fracture(cracks, rng, rng.range(0, SIZE), rng.range(0, SIZE), rng.range(0, Math.PI * 2), rng.range(180, 420), rng.range(3, 6))
+  scatterCracks(cracks, rng, { large: 5, small: 24 })
+  applyCracks(height, color, cracks)
+  return finish(height, color, 2.6, noise)
 }
 
 // ================= 工具 =================
@@ -215,111 +321,73 @@ function createBuffers() {
   return { height: new Float32Array(SIZE * SIZE), color: new Float32Array(SIZE * SIZE * 3) }
 }
 
-/** 底色（石頭之間的灰縫 / 泥土） */
-function fillMortar(height, color, noise, rgb) {
-  for (let py = 0; py < SIZE; py++) {
-    for (let px = 0; px < SIZE; px++) {
-      const k = py * SIZE + px
-      const n = noise.fbm(px / SIZE, py / SIZE, 3, 32)
-      height[k] = 0.05 + n * 0.1
-      color[k * 3] = rgb[0] * (0.8 + n * 0.4)
-      color[k * 3 + 1] = rgb[1] * (0.8 + n * 0.4)
-      color[k * 3 + 2] = rgb[2] * (0.8 + n * 0.4)
-    }
-  }
+// ----- 裂痕 -----
+
+/** 裂痕的圖層：core = 裂縫本身、spall = 裂縫兩旁剝落的淺凹（0 ~ 1），畫完再用 applyCracks 刻進貼圖 */
+function createCracks() {
+  return { core: new Float32Array(SIZE * SIZE), spall: new Float32Array(SIZE * SIZE) }
 }
 
 /**
- * 一塊石頭（矩形，邊緣倒角、表面起伏與色斑）；超出貼圖的部分環繞到另一邊
- * bevel = 倒角寬（像素）；bump = 表面起伏；dirt = 髒污程度；corner = 圓角半徑（像素，角落缺一塊）
+ * 一條岩石裂痕：一小段一小段的直線，轉折銳利，但整體沿著同一個方向（不會繞圈），越來越細，偶爾分岔
+ * @param {number} length 長度（像素）
+ * @param {number} width 起點的寬度（像素）
  */
-function drawStone(height, color, noise, x0, y0, w, h, { base, gap, bevel, bump, dirt = 0.2, corner = 0 }) {
-  for (let y = gap; y < h - gap; y++) {
-    for (let x = gap; x < w - gap; x++) {
-      const px = (x0 + x) % SIZE
-      const py = (y0 + y) % SIZE
-      const k = py * SIZE + px
-      // 邊緣：離最近的邊多遠，加一點雜訊讓邊緣不那麼直
-      const wobble = noise.fbm(px / SIZE, py / SIZE, 2, 48) * 9
-      // 圓角矩形的距離：離邊多遠（角落用圓弧，角落看起來被磨掉）
-      const ex = Math.min(x - gap, w - gap - 1 - x)
-      const ey = Math.min(y - gap, h - gap - 1 - y)
-      const cx = Math.max(0, corner - ex)
-      const cy = Math.max(0, corner - ey)
-      const edge = (cx > 0 && cy > 0 ? corner - Math.hypot(cx, cy) : Math.min(ex, ey)) - wobble
-      if (edge < 0) continue
-      const t = Math.min(1, edge / bevel)
-      const round = Math.sin((t * Math.PI) / 2)
-      const n = noise.fbm(px / SIZE, py / SIZE, 4, 16)
-      const fine = noise.fbm(px / SIZE, py / SIZE, 2, 96)
-      height[k] = 0.35 + round * 0.55 + (n - 0.5) * bump + (fine - 0.5) * 0.06
-      const stain = 1 - Math.max(0, noise.fbm(px / SIZE + 0.5, py / SIZE + 0.5, 3, 6) - 0.45) * dirt * 2.5
-      const shade = (0.72 + round * 0.28) * (0.85 + n * 0.3) * stain * (0.94 + fine * 0.12)
-      color[k * 3] = base[0] * shade
-      color[k * 3 + 1] = base[1] * shade
-      color[k * 3 + 2] = base[2] * shade
+function fracture(cracks, rng, x, y, heading, length, width, level = 0) {
+  let left = length
+  while (left > 0) {
+    const step = rng.range(6, 26)
+    const angle = heading + rng.range(-0.75, 0.75)
+    heading += rng.range(-0.1, 0.1)
+    const nx = x + Math.cos(angle) * step
+    const ny = y + Math.sin(angle) * step
+    const taper = l => width * Math.pow(Math.max(0, l) / length, 0.6)
+    stampCrack(cracks, x, y, nx, ny, taper(left), taper(left - step))
+    x = nx
+    y = ny
+    left -= step
+    if (level < 2 && left > 30 && rng.chance(0.14)) {
+      fracture(cracks, rng, x, y, heading + rng.sign() * rng.range(0.45, 1.1), left * rng.range(0.3, 0.65), taper(left) * 0.65, level + 1)
     }
   }
 }
 
-/** 石塊的損傷：可能裂開、可能缺一塊（中間凹陷或角落崩掉） */
-function damage(height, color, noise, rng, x, y, w, h, { crack, broken }) {
-  if (rng.chance(crack)) drawCrack(height, color, rng, x, y, w, h)
-  if (rng.chance(crack * 0.4)) drawCrack(height, color, rng, x, y, w, h)
-  if (rng.chance(broken)) {
-    const r = Math.min(w, h) * rng.range(0.25, 0.45)
-    drawChip(height, color, noise, x + rng.range(0.3, 0.7) * w, y + rng.range(0.3, 0.7) * h, r)
-  }
-  if (rng.chance(broken * 3)) {
-    const r = Math.min(w, h) * rng.range(0.15, 0.3)
-    drawChip(height, color, noise, x + (rng.chance(0.5) ? 0 : w), y + (rng.chance(0.5) ? 0 : h), r)
-  }
-}
-
-/** 缺口：不規則的圓形範圍往下凹、表面粗糙、顏色變深（被敲掉的地方） */
-function drawChip(height, color, noise, cx, cy, r) {
-  const R = Math.ceil(r * 1.4)
-  for (let dy = -R; dy <= R; dy++) {
-    for (let dx = -R; dx <= R; dx++) {
-      const px = ((Math.round(cx + dx) % SIZE) + SIZE) % SIZE
-      const py = ((Math.round(cy + dy) % SIZE) + SIZE) % SIZE
-      const wobble = noise.fbm(px / SIZE + 0.21, py / SIZE + 0.43, 3, 24) * 0.7
-      const d = Math.hypot(dx, dy) / r - wobble + 0.35
-      if (d >= 1) continue
-      const k = py * SIZE + px
-      const fine = noise.fbm(px / SIZE, py / SIZE, 3, 128)
-      const rim = Math.min(1, (1 - d) * 4) // 邊緣是斜坡
-      height[k] = Math.min(height[k], height[k] * (1 - rim) + (0.12 + fine * 0.25) * rim)
-      const shade = 1 - rim * (0.4 - fine * 0.2)
-      color[k * 3] *= shade
-      color[k * 3 + 1] *= shade
-      color[k * 3 + 2] *= shade
+/** 裂痕的一小段：依離線段的距離寫進圖層（寬度 w0 → w1） */
+function stampCrack({ core, spall }, x0, y0, x1, y1, w0, w1) {
+  const reach = Math.max(w0, w1) * 2.5 + 3
+  const dx = x1 - x0
+  const dy = y1 - y0
+  const len2 = dx * dx + dy * dy || 1
+  for (let y = Math.floor(Math.min(y0, y1) - reach); y <= Math.max(y0, y1) + reach; y++) {
+    for (let x = Math.floor(Math.min(x0, x1) - reach); x <= Math.max(x0, x1) + reach; x++) {
+      const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / len2))
+      const dist = Math.hypot(x - x0 - dx * t, y - y0 - dy * t)
+      if (dist > reach) continue
+      const w = w0 + (w1 - w0) * t
+      const k = (((y % SIZE) + SIZE) % SIZE) * SIZE + (((x % SIZE) + SIZE) % SIZE)
+      const strength = Math.min(1, w) // 比 1 像素細的部分變淡
+      core[k] = Math.max(core[k], Math.max(0, Math.min(1, w / 2 + 0.8 - dist)) * strength)
+      spall[k] = Math.max(spall[k], (1 - dist / reach) * strength)
     }
   }
 }
 
-/** 石板上的裂痕：一條隨機折線，壓低高度、顏色變深 */
-function drawCrack(height, color, rng, x0, y0, w, h) {
-  let x = x0 + rng.range(0.2, 0.8) * w
-  let y = y0 + rng.range(0.2, 0.8) * h
-  let angle = rng.range(0, Math.PI * 2)
-  const steps = rng.int(30, 70)
-  for (let s = 0; s < steps; s++) {
-    angle += rng.range(-0.5, 0.5)
-    x += Math.cos(angle) * 3
-    y += Math.sin(angle) * 3
-    if (x < x0 + 6 || x > x0 + w - 6 || y < y0 + 6 || y > y0 + h - 6) break
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const px = ((Math.round(x) + dx) % SIZE + SIZE) % SIZE
-        const py = ((Math.round(y) + dy) % SIZE + SIZE) % SIZE
-        const k = py * SIZE + px
-        height[k] -= 0.25
-        color[k * 3] *= 0.55
-        color[k * 3 + 1] *= 0.55
-        color[k * 3 + 2] *= 0.55
-      }
-    }
+/** 整張貼圖隨機分布的裂痕：large 條大裂縫、small 條細小的裂紋 */
+function scatterCracks(cracks, rng, { large, small }) {
+  const put = (length, width) => fracture(cracks, rng, rng.range(0, SIZE), rng.range(0, SIZE), rng.range(0, Math.PI * 2), length, width)
+  for (let k = 0; k < large; k++) put(rng.range(180, 480), rng.range(2, 4.5))
+  for (let k = 0; k < small; k++) put(rng.range(40, 150), rng.range(0.8, 1.8))
+}
+
+/** 把裂痕刻進高度與顏色 */
+function applyCracks(height, color, { core, spall }) {
+  for (let k = 0; k < SIZE * SIZE; k++) {
+    if (spall[k] === 0) continue
+    height[k] -= core[k] * 0.5 + spall[k] * 0.15
+    const shade = (1 - core[k] * 0.78) * (1 - spall[k] * 0.22)
+    color[k * 3] *= shade
+    color[k * 3 + 1] *= shade
+    color[k * 3 + 2] *= shade
   }
 }
 

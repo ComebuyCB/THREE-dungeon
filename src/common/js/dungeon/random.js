@@ -23,6 +23,10 @@ export function createRandom(seed) {
     pick: list => list[Math.floor(next() * list.length)],
     /** 正負號 */
     sign: () => (next() < 0.5 ? -1 : 1),
+    /** 分出另一個獨立的亂數：那邊用掉多少個數，都不影響這邊（畫質不同，擺設位置還是一樣） */
+    fork: () => createRandom(Math.floor(next() * 4294967296)),
+    /** 用指定的種子開一個新的亂數 */
+    from: seed => createRandom(Math.floor(seed)),
     /** 打亂陣列（直接改原本的陣列） */
     shuffle(list) {
       for (let i = list.length - 1; i > 0; i--) {

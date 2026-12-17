@@ -2,7 +2,7 @@ import { DIRS } from '../dungeon/layout.js'
 
 /**
  * Minimap：左上角的小地圖（北在上、東在右）
- * 每個圖塊畫成一個房間、有開口的邊畫出通道；標上圖塊編號；玩家是一個指向面向的三角形
+ * 每個圖塊畫成一個房間、有開口的邊畫出通道（位置跟洞口一樣）；標上圖塊編號；玩家是一個指向面向的三角形
  */
 export class Minimap {
   constructor(options) {
@@ -48,18 +48,21 @@ export class Minimap {
 
     layout.cells.forEach(c => {
       const [x, y] = origin(c.i, c.j)
-      const inset = cell * 0.2
-      const mid = cell / 2
-      const lane = cell * 0.1
+      const inset = cell * 0.14
+      const lane = cell * 0.08
+      const most = cell / 2 - inset - lane // 通道最多偏到房間的邊
       ctx.fillStyle = c === current ? this.currentColor : this.roomColor
       ctx.fillRect(x + inset, y + inset, cell - inset * 2, cell - inset * 2)
       // 通道：北 = 上、東 = 右、南 = 下、西 = 左
       DIRS.forEach(d => {
         if (!(c.mask & d.bit)) return
-        if (d.key === 'N') ctx.fillRect(x + mid - lane, y, lane * 2, inset)
-        if (d.key === 'S') ctx.fillRect(x + mid - lane, y + cell - inset, lane * 2, inset)
-        if (d.key === 'E') ctx.fillRect(x + cell - inset, y + mid - lane, inset, lane * 2)
-        if (d.key === 'W') ctx.fillRect(x, y + mid - lane, inset, lane * 2)
+        // 洞口沿著牆偏多少：畫面的右 = 東 = -x、下 = 南 = -z
+        const u = (c.openings[d.key].door / tileSize) * cell
+        const mid = cell / 2 - lane + Math.max(-most, Math.min(most, d.x ? d.x * u : -d.z * u))
+        if (d.key === 'N') ctx.fillRect(x + mid, y, lane * 2, inset)
+        if (d.key === 'S') ctx.fillRect(x + mid, y + cell - inset, lane * 2, inset)
+        if (d.key === 'E') ctx.fillRect(x + cell - inset, y + mid, inset, lane * 2)
+        if (d.key === 'W') ctx.fillRect(x, y + mid, inset, lane * 2)
       })
       ctx.fillStyle = 'rgba(233, 226, 214, .45)'
       ctx.font = '9px sans-serif'

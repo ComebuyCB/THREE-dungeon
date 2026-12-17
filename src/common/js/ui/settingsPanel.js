@@ -1,9 +1,11 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 
-const STORAGE_KEY = 'dungeonMake.settings'
+const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
+const OLD_KEY = 'dungeonMake.settings'
+const PERSONAL = ['quality', 'mouseSpeed', 'ambientIntensity', 'volume'] // 在選單裡調的，「全部重設」不動
 
 /**
- * SettingsPanel：右側的設定面板（lil-gui）
+ * SettingsPanel：右側的設定面板（lil-gui）；給玩家的設定（畫質、滑鼠靈敏度、亮度、音量）在選單（menuSettings.js）
  * - 改了立刻套用（game.applySettings），並存在瀏覽器（localStorage），重新整理後還在
  * - 「複製設定」把目前的值複製成 JSON（可以貼給別人、或寫回 main.js 的預設值）；「全部重設」回到預設值
  */
@@ -57,11 +59,6 @@ export class SettingsPanel {
     color(moss, 'mossColor').name('青苔顏色')
     add(moss, 'grimeAmount', 0, 2, 0.05).name('髒污、水痕（0 = 沒有）')
 
-    const ambient = gui.addFolder('環境光（沒有火把的地方）')
-    add(ambient, 'ambientIntensity', 0, 6, 0.05).name('強度')
-    color(ambient, 'ambientSky').name('上方顏色')
-    color(ambient, 'ambientGround').name('下方顏色')
-
     const fog = gui.addFolder('霧')
     add(fog, 'fogDensity', 0, 0.15, 0.001).name('濃度（0 = 沒有霧）')
     color(fog, 'fogColor').name('顏色')
@@ -70,16 +67,15 @@ export class SettingsPanel {
     add(torch, 'torchIntensity', 0, 60, 0.5).name('亮度')
     add(torch, 'torchDistance', 2, 40, 0.5).name('照多遠（公尺）')
     add(torch, 'torchDecay', 0.5, 2.5, 0.05).name('衰減（越大越集中）')
-    add(torch, 'torchCount', 1, 24, 1).name('同時亮的燈數')
-    add(torch, 'torchFade', 0.5, 15, 0.5).name('燈光淡入距離（m）')
     color(torch, 'torchColor').name('燈光顏色')
     add(torch, 'flameScale', 0.3, 3, 0.05).name('火焰大小')
-    add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
+    if (game.fireSoundUrl) add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
 
     const player = gui.addFolder('玩家')
     add(player, 'eyeHeight', 1, 2.2, 0.01).name('眼睛高度（m）')
-    add(player, 'mouseSpeed', 0.2, 5, 0.05).name('滑鼠靈敏度')
-    add(player, 'bobAmount', 0, 0.1, 0.005).name('走路晃動')
+    add(player, 'stepHeight', 0, 1.6, 0.05).name('可走上的石頭高度（m）')
+    add(player, 'bobAmount', 0, 0.1, 0.005).name('走路上下晃動')
+    add(player, 'swayAmount', 0, 0.12, 0.005).name('走路左右搖晃')
     add(player, 'stepVolume', 0, 2, 0.05).name('腳步聲總音量')
 
     // 三種移動狀態各自調整：速度、每秒步數（腳步聲與鏡頭晃動的節奏）、腳步音量（乘上總音量）
@@ -110,7 +106,7 @@ export class SettingsPanel {
     this.actions = actions
     this.seedController = dungeon.add(actions, 'seed').name('種子')
     dungeon.add(actions, 'useSeed').name('用這個種子生成')
-    dungeon.add(actions, 'regenerate').name('隨機生成（R）')
+    dungeon.add(actions, 'regenerate').name('隨機生成')
 
     const tools = gui.addFolder('儲存 / 重設')
     tools.add(actions, 'copy').name('複製設定（JSON）')
@@ -127,13 +123,24 @@ export class SettingsPanel {
     this.seedController.updateDisplay()
   }
 
-  /** 讀出存在瀏覽器的設定（沒有 = 空物件）；只留 defaults 有的欄位 */
+  /** 讀出存在瀏覽器的設定（沒有 = 空物件）；只留 defaults 有的欄位；舊版存的只沿用畫質與滑鼠靈敏度 */
   static load(defaults) {
     try {
-      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
+      const text = localStorage.getItem(STORAGE_KEY)
+      const { quality, mouseSpeed } = JSON.parse(localStorage.getItem(OLD_KEY) || '{}')
+      const saved = text ? JSON.parse(text) : { quality, mouseSpeed }
       return Object.fromEntries(Object.entries(saved).filter(([k, v]) => k in defaults && typeof v === typeof defaults[k]))
     } catch {
       return {}
+    }
+  }
+
+  /** 存到瀏覽器：只存跟預設值不同的，之後改了預設值，沒調過的項目才會跟著變 */
+  static save(settings, defaults) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([k, v]) => v !== defaults[k]))))
+    } catch {
+      // 無痕模式等存不了：只是下次不會記得
     }
   }
 
@@ -141,11 +148,7 @@ export class SettingsPanel {
 
   _apply() {
     this.game.applySettings()
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.game.settings))
-    } catch {
-      // 無痕模式等存不了：只是下次不會記得
-    }
+    SettingsPanel.save(this.game.settings, this.game.defaults)
   }
 
   _copy() {
@@ -155,9 +158,10 @@ export class SettingsPanel {
   }
 
   _reset() {
-    Object.assign(this.game.settings, this.game.defaults)
+    const { game } = this
+    Object.keys(game.defaults).filter(k => !PERSONAL.includes(k)).forEach(k => (game.settings[k] = game.defaults[k]))
     this.controllers.forEach(c => c.updateDisplay())
-    localStorage.removeItem(STORAGE_KEY)
-    this.game.applySettings()
+    SettingsPanel.save(game.settings, game.defaults)
+    game.applySettings()
   }
 }

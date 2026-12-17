@@ -3,20 +3,23 @@ import * as THREE from 'three'
 /**
  * FirstPersonController：第一人稱走路（沒有跳躍、沒有戰鬥）
  * - 滑鼠鎖定（Pointer Lock）後用滑鼠看四周；WASD 移動、Shift 跑步、C 切換蹲著慢走（再按一次或跑步就站起來）
- * - 地板平坦（y = 0），碰撞只算水平面：玩家是半徑 radius 的圓，跟方框（牆）、圓（擺設）推開
- * - 走路時鏡頭微微上下晃
+ * - 碰撞只算水平面：玩家是半徑 radius 的圓，跟方框（牆）、圓（擺設）推開
+ * - 石頭（有 dome 的圓）頂端比腳高不到 stepHeight 就不擋，直接走上去；太高的才會被擋住
+ * - 走路時鏡頭微微上下晃、左右擺（重心在兩腳之間移動），往哪邊擺就稍微往哪邊歪
  */
 export class FirstPersonController {
   constructor(options) {
     const def = {
       camera: null, // THREE.PerspectiveCamera
       domElement: null, // 點了要鎖定滑鼠的元素（renderer 的 canvas）
-      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r }]
+      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome? }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
       onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（鏡頭晃動每個週期一次、在最低點；腳步聲用）
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
       eyeHeight: 1.65, // 眼睛高度（公尺）
       radius: 0.3, // 身體半徑（公尺）
+      stepHeight: 1, // 可以走上去的石頭高度（公尺，從腳底算）
+      slopeStep: 0.4, // 斜面（倒下的長桌）邊緣比腳高出這麼多就走不上去（公尺）
       walkSpeed: 2.2, // 走路速度（公尺 / 秒）
       runSpeed: 4.2, // 跑步速度（公尺 / 秒）
       crouchKey: 'KeyC', // 切換蹲著慢走
@@ -28,7 +31,8 @@ export class FirstPersonController {
       crouchStepRate: 1.15,
       accel: 10, // 加速、減速的快慢
       sensitivity: 0.0022, // 滑鼠靈敏度（弧度 / 像素）
-      bob: { amount: 0.035 }, // 走路晃動：上下幅度（公尺）；頻率跟著步伐
+      spike: { min: 100, ratio: 6 }, // 滑鼠暴衝：一次移動超過 min 像素、又是最近移動量的 ratio 倍以上，先不理（見 _isMouseSpike）
+      bob: { amount: 0.035, sway: 0.04, roll: 0.22 }, // 走路晃動：上下、左右幅度（公尺），每擺 1 公尺歪多少（弧度）；頻率跟著步伐
     }
 
     // 1. merge options
@@ -50,10 +54,12 @@ export class FirstPersonController {
     this.pitch = 0
     this.keys = new Set()
     this.isLocked = false
+    this.isEnabled = false // 可以走動、看四周（選單顯示時 = false）
     this.bobPhase = 0
     this.isCrouch = false
     this.eye = this.eyeHeight // 目前的眼睛高度（蹲下 / 站起來時平滑過去）
     this._move = new THREE.Vector3()
+    this._mouse = { recent: 0, time: 0, held: null } // 最近的滑鼠移動量（像素）、上次移動的時間、被擋下的那一次
 
     // 5. init
     this.init()
@@ -68,28 +74,37 @@ export class FirstPersonController {
     document.addEventListener('keydown', e => {
       const tag = e.target?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return // 在設定面板打字
+      if (!this.isEnabled) return
       this.keys.add(e.code)
       if (e.code === this.crouchKey && !e.repeat) this.setCrouch(!this.isCrouch)
     })
     document.addEventListener('keyup', e => this.keys.delete(e.code))
     window.addEventListener('blur', () => this.keys.clear())
     document.addEventListener('mousemove', e => {
-      if (!this.isLocked) return
+      // 還沒鎖定滑鼠也能看四周（按 Esc 回到遊戲後、瀏覽器還不准鎖定的那一下）
+      if (!this.isEnabled || (!this.isLocked && !this.isLookFree) || this._isMouseSpike(e)) return
       this.yaw -= e.movementX * this.sensitivity
       this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * this.sensitivity, -1.45, 1.45)
     })
     document.addEventListener('pointerlockchange', () => {
       this.isLocked = document.pointerLockElement === this.domElement
-      if (!this.isLocked) this.keys.clear()
+      this._mouse = { recent: 0, time: 0, held: null }
       this.onLockChange?.(this.isLocked)
     })
   }
 
   // public
 
-  /** 鎖定滑鼠（要由點擊等使用者操作觸發） */
+  /** 鎖定滑鼠（要由點擊、按鍵等使用者操作觸發）；剛按過 Esc 的一秒內瀏覽器會拒絕，不算錯誤 */
   lock() {
-    this.domElement.requestPointerLock()
+    if (!this.isLocked) this.domElement.requestPointerLock()?.catch?.(() => {})
+  }
+
+  /** 選單打開 / 回到遊戲；isLookFree = 沒鎖定滑鼠時也用滑鼠看四周 */
+  setEnabled(isEnabled, isLookFree = false) {
+    this.isEnabled = isEnabled
+    this.isLookFree = isLookFree
+    if (!isEnabled) this.keys.clear()
   }
 
   /** 蹲下（慢走、鏡頭變低、腳步聲小）/ 站起來 */
@@ -126,6 +141,7 @@ export class FirstPersonController {
     const before = this.position.clone()
     this.position.addScaledVector(this.velocity, delta)
     this._collide()
+    this._followGround(delta)
     const moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
     // 步伐節奏：每種狀態「全速時每秒幾步」換算成「每公尺幾步」，再乘上實際移動的距離
     // 走路 ↔ 跑步之間（加速、減速）用速度內插，節奏平順變化
@@ -146,10 +162,49 @@ export class FirstPersonController {
 
   // internal
 
+  /**
+   * 滑鼠鎖定時，瀏覽器（Windows 的 Chrome 比較常見）偶爾會回報一次幾百像素的假移動，視角就突然被轉走
+   * 假移動只有單獨一次，前後都很小；真的快速甩滑鼠會連續好幾次往同一個方向，所以第二次起就放行
+   */
+  _isMouseSpike({ movementX: x, movementY: y, timeStamp }) {
+    const mouse = this._mouse
+    const size = Math.hypot(x, y)
+    if (timeStamp - mouse.time > 100) mouse.recent = 0 // 停了一下：重新開始算
+    mouse.time = timeStamp
+    const { held } = mouse
+    mouse.held = null
+    const isSpike = size > this.spike.min && size > mouse.recent * this.spike.ratio
+    const isFlick = held && x * held.x + y * held.y > 0 && size > this.spike.min // 連續兩次都很大、同方向 = 真的在甩
+    if (isSpike && !isFlick) {
+      mouse.held = { x, y }
+      return true
+    }
+    mouse.recent = Math.max(size, mouse.recent * 0.7)
+    return false
+  }
+
   _applyCamera(bobWeight) {
     const bob = Math.sin(this.bobPhase) * this.bob.amount * bobWeight
-    this.camera.position.set(this.position.x, this.eye + bob, this.position.z)
-    this.camera.rotation.set(this.pitch, this.yaw, 0)
+    // 左右：兩步一個來回，踩下去的那一刻（上下晃動的最低點）擺到最旁邊
+    const sway = Math.cos(this.bobPhase / 2 - Math.PI * 0.75) * this.bob.sway * bobWeight
+    this.camera.position.set(this.position.x + Math.cos(this.yaw) * sway, this.position.y + this.eye + bob, this.position.z - Math.sin(this.yaw) * sway)
+    this.camera.rotation.set(this.pitch, this.yaw, -sway * this.bob.roll)
+  }
+
+  /** 腳下的高度：站在石頭上就跟著升高，平順地上下 */
+  _followGround(delta) {
+    const p = this.position
+    const ground = (this.getColliders?.(p.x, p.z) ?? []).reduce((top, c) => {
+      if (c.type === 'slope') {
+        const on = onSlope(c, p.x, p.z)
+        return on.distance === 0 ? Math.max(top, on.y) : top
+      }
+      const { dome, x, z } = c
+      if (!dome) return top
+      const t = 1 - ((p.x - x) ** 2 + (p.z - z) ** 2) / dome.r ** 2
+      return t > 0 ? Math.max(top, dome.y + dome.h * Math.sqrt(t)) : top
+    }, 0)
+    p.y += (ground - p.y) * (1 - Math.exp(-9 * delta))
   }
 
   /** 跟附近的碰撞推開（重複幾次，夾在兩個東西之間也推得乾淨） */
@@ -160,6 +215,7 @@ export class FirstPersonController {
     for (let iter = 0; iter < 3; iter++) {
       list.forEach(c => {
         if (c.type === 'circle') {
+          if (c.dome && c.dome.y + c.dome.h - p.y <= this.stepHeight) return // 走得上去
           const dx = p.x - c.x
           const dz = p.z - c.z
           const min = r + c.r
@@ -167,6 +223,14 @@ export class FirstPersonController {
           if (d >= min || d < 1e-6) return
           p.x += (dx / d) * (min - d)
           p.z += (dz / d) * (min - d)
+          return
+        }
+        if (c.type === 'slope') {
+          // 斜面：從低的那端走上去；從旁邊或高的那端，比腳高太多就擋住
+          const on = onSlope(c, p.x, p.z)
+          if (on.distance === 0 || on.distance >= r || on.y - p.y <= this.slopeStep) return
+          p.x += ((p.x - on.x) / on.distance) * (r - on.distance)
+          p.z += ((p.z - on.z) / on.distance) * (r - on.distance)
           return
         }
         const cx = THREE.MathUtils.clamp(p.x, c.minX, c.maxX)
@@ -192,4 +256,17 @@ export class FirstPersonController {
       })
     }
   }
+}
+
+/**
+ * 斜面碰撞 { x, z, dx, dz, half, side, y0, y1 }：中心、往高處的方向、長與寬的一半、低端與高端的高度
+ * 回傳離 (px, pz) 最近的點 { x, z, y（斜面高度）, distance（0 = 就在斜面上） }
+ */
+function onSlope({ x, z, dx, dz, half, side, y0, y1 }, px, pz) {
+  const along = THREE.MathUtils.clamp((px - x) * dx + (pz - z) * dz, -half, half)
+  const across = THREE.MathUtils.clamp((pz - z) * dx - (px - x) * dz, -side, side)
+  const cx = x + dx * along - dz * across
+  const cz = z + dz * along + dx * across
+  const distance = Math.hypot(px - cx, pz - cz)
+  return { x: cx, z: cz, y: THREE.MathUtils.lerp(y0, y1, (along / half + 1) / 2), distance: distance < 1e-6 ? 0 : distance }
 }

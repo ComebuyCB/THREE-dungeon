@@ -1,5 +1,9 @@
 import { createRandom } from './random.js'
 
+/** 房間的高度（公尺）：天花板、洞口（洞口上緣高低不平，這是最低的地方）；圖塊、髒污、火把透光共用 */
+export const ROOM_HEIGHT = 5.7
+export const DOOR_HEIGHT = 3.8
+
 /**
  * 四個方向（見 SPEC.md「單位與座標」）：北 = +z、東 = -x
  * bit = 開口遮罩的位元；x / z = 往外的世界方向；di / dj = 格子座標的鄰居（i 往東、j 往北）

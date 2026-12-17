@@ -13,7 +13,8 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+        "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js"
       }
     }
   </script>
@@ -22,22 +23,86 @@
   <!-- 3D 畫面（main.js 把 renderer 的 canvas 放進來） -->
   <div id="stage" class="index_stage"></div>
 
-  <!-- 開始畫面：點按鈕鎖定滑鼠進入第一人稱；按 Esc 解除鎖定時再顯示 -->
+  <!-- 載入畫面：畫貼圖、生成地下城時顯示（loadingScreen.js） -->
+  <div id="loading" class="index_loading" role="progressbar" aria-label="載入進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <p class="index_loading-title">地下城</p>
+    <div class="index_loading-track"><div class="index_loading-bar js-loading-bar"></div></div>
+    <p class="index_loading-text js-loading-text">載入程式</p>
+  </div>
+
+  <!-- 開始畫面：點「繼續」鎖定滑鼠進入第一人稱；按 Esc 開關 -->
   <div id="startScreen" class="index_start">
     <div class="index_start-box">
       <h1 class="index_start-title">地下城</h1>
-      <ul class="index_start-keys">
-        <li><kbd>W A S D</kbd>移動</li>
-        <li><kbd>Shift</kbd>跑步</li>
-        <li><kbd>C</kbd>蹲著慢走（切換）</li>
-        <li><kbd>滑鼠</kbd>看四周</li>
-        <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
-        <li><kbd>R</kbd>重新生成地下城</li>
-        <li><kbd>Esc</kbd>暫停</li>
-      </ul>
-      <button id="startButton" class="index_start-btn" type="button">進入</button>
+      <button id="startButton" class="index_start-btn" type="button">繼續</button>
+      <button id="restartButton" class="index_start-btn" type="button">重新開始</button>
+      <button id="tutorialButton" class="index_start-btn" type="button">遊戲教學</button>
+      <button class="index_start-btn js-settings-open" type="button">設定</button>
+    </div>
+
+    <!-- 是否教學：剛開啟頁面、按「遊戲教學」時顯示 -->
+    <div class="index_start-box index_ask" role="dialog" aria-labelledby="askTitle">
+      <h2 id="askTitle" class="index_settings-title">遊戲教學</h2>
+      <p class="index_ask-text">要先玩一次教學嗎？<br>會開一張小地圖，照著左邊的指引學操作，<br>全部做完就換成正式的地下城。</p>
+      <div class="index_settings-actions">
+        <button class="index_start-sub js-ask-yes" type="button">是，開始教學</button>
+        <button class="index_start-sub js-ask-no" type="button">否，直接開始</button>
+      </div>
+    </div>
+
+    <!-- 設定頁（menuSettings.js）：data-key = main.js 的 settings 欄位 -->
+    <div class="index_start-box index_settings js-menu-settings">
+      <h2 class="index_settings-title">設定</h2>
+      <fieldset class="index_settings-quality js-quality">
+        <legend>畫質</legend>
+        <label><input type="radio" name="quality" value="low"><span>低</span></label>
+        <label><input type="radio" name="quality" value="mid"><span>中</span></label>
+        <label><input type="radio" name="quality" value="high"><span>高</span></label>
+      </fieldset>
+      <label class="index_settings-row"><span>滑鼠靈敏度</span><input type="range" data-key="mouseSpeed" min="0.2" max="3" step="0.05"><output></output></label>
+      <label class="index_settings-row"><span>亮度</span><input type="range" data-key="ambientIntensity" min="0" max="4.8" step="0.08"><output></output></label>
+      <label class="index_settings-row"><span>音量</span><input type="range" data-key="volume" min="0" max="1" step="0.05"><output></output></label>
+      <div class="index_settings-actions">
+        <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
+        <button class="index_start-sub js-settings-close" type="button">返回</button>
+      </div>
     </div>
   </div>
+
+  <!-- 左下角：操作說明（選單、遊戲中都顯示） -->
+  <ul class="index_keys">
+    <li><kbd>W A S D</kbd>移動</li>
+    <li><kbd>Shift</kbd>跑步</li>
+    <li><kbd>C</kbd>蹲著慢走（切換）</li>
+    <li><kbd>E</kbd>拿起（手上有東西就放進背包）</li>
+    <li><kbd>Q</kbd>背包</li>
+    <li><kbd>1 ～ 5</kbd>拿出背包第一排 / 收起來</li>
+    <li><kbd>左鍵</kbd>丟出手上的物品</li>
+    <li><kbd>右鍵</kbd>使用手上的物品</li>
+    <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
+  </ul>
+
+  <!-- 教學的指引清單（tutorial.js）：教學中取代操作說明 -->
+  <div class="index_tutorial js-tutorial">
+    <h2 class="index_tutorial-title js-tutorial-title" aria-live="polite"></h2>
+    <ul class="index_tutorial-list js-tutorial-list"></ul>
+  </div>
+
+  <!-- 快捷列與背包（bagWindow.js）：格子由程式產生 -->
+  <div class="index_hotbar js-hotbar"></div>
+  <div class="index_bag js-bag">
+    <div class="index_bag-box" role="dialog" aria-label="背包">
+      <h2 class="index_bag-title">背包</h2>
+      <div class="index_bag-cells js-bag-cells"></div>
+      <div class="index_bag-hand is_hide"><span>手上</span><div class="js-bag-hand"></div></div>
+      <p class="index_bag-name js-bag-name"></p>
+    </div>
+    <div class="index_bag-cursor js-bag-cursor"></div>
+  </div>
+
+  <!-- 準心（附近有可以互動的東西時變成實心白點）、對準的東西的名字（itemManager.js） -->
+  <div class="index_aim js-aim"></div>
+  <p class="index_prompt is_hide js-prompt"></p>
 
   <!-- 左上角：小地圖（北在上、東在右）、種子與目前所在的圖塊；右側是設定面板（settingsPanel.js） -->
   <div class="index_hud">

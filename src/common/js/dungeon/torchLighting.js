@@ -1,0 +1,215 @@
+import * as THREE from 'three'
+import { DIRS, DOOR_HEIGHT } from './layout.js'
+
+const HOLES_PER_SIDE = 2 // 每面牆最多幾個破洞（openings.js）
+const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
+
+/**
+ * TorchLighting：全部火把同時照亮（不用 three.js 的 PointLight）
+ * PointLight 是每個像素都要算全部的燈，火把上百支時太慢；這裡改成依圖塊分組：
+ * - 每個圖塊有自己的燈光清單：自己的火把 + 有洞口相通的鄰居的火把（存在一張小貼圖，一列 = 一個圖塊）
+ * - shader 從世界座標算出像素在哪個圖塊，只算那一列的燈 → 火把總數增加，每個像素的計算量不變
+ * - 鄰居的光、照進洞口通道的光，要真的從洞口或牆上的破洞（openings.js）穿過去才算（不會穿牆）
+ */
+export class TorchLighting {
+  constructor() {
+    this.rows = [] // 每個圖塊：{ lights（自己的火把）, neighbors（相通的鄰居是哪幾塊）, holes }
+    this.moving = [] // 會動的火把（拿在手上、掉在地上的）
+    this.uniforms = {
+      torchMap: { value: createMap(1, 1) }, // 每列：第 0 格 = (總數, 自己的數量)，第 1 格 = 四面牆洞口中心的位置，接著 8 格破洞，之後每格 = (x, y, z, 強度；強度負的 = 營火、火盆，y 加了 100 = 會動的火把)
+      torchGrid: { value: new THREE.Vector2(1, 16) }, // 一邊幾塊、圖塊大小（公尺）
+      torchInset: { value: 0.925 }, // 牆擋光的平面離圖塊邊緣多遠（牆厚 1.125 - 石縫深度，石縫裡才照得到光）
+      torchColor: { value: new THREE.Color() },
+      torchTime: { value: 0 }, // 秒，閃動用
+      torchRange: { value: new THREE.Vector2(16, 1.4) }, // 照多遠（公尺）、衰減
+    }
+  }
+
+  /** 材質接上火把的燈光（要在第一次畫之前呼叫；會接在材質原本的 onBeforeCompile 後面） */
+  applyTo(material) {
+    const before = material.onBeforeCompile
+    const key = material.customProgramCacheKey.call(material)
+    material.customProgramCacheKey = () => `${key}-torch`
+    material.onBeforeCompile = (shader, renderer) => {
+      before.call(material, shader, renderer)
+      Object.assign(shader.uniforms, this.uniforms)
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vTorchWorld;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTorchWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;')
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${PARS}`)
+        .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)
+    }
+  }
+
+  /**
+   * 換一組火把
+   * @param {{ position: THREE.Vector3, normal: THREE.Vector3, power: number, size: number, cell: object }[]} torches
+   * @param {{ size: number, tileSize: number, cells: object[] }} layout
+   */
+  setTorches(torches, { size, tileSize, cells }) {
+    const own = cells.map(() => [])
+    torches.forEach(torch => {
+      const p = torch.position.clone().addScaledVector(torch.normal, 0.15)
+      own[torch.cell.n - 1].push({ torch, x: p.x, y: p.y + 0.08, z: p.z })
+    })
+    this.rows = cells.map((cell, k) => ({
+      lights: own[k],
+      neighbors: DIRS.filter(d => cell.mask & d.bit).map(d => (cell.j + d.dj) * size + cell.i + d.di),
+      holes: holeRects(cell),
+    }))
+    this.uniforms.torchGrid.value.set(size, tileSize)
+    this.isDirty = true
+  }
+
+  /** 拿走一支火把 */
+  removeTorch(torch) {
+    this.rows.forEach(row => (row.lights = row.lights.filter(light => light.torch !== torch)))
+    this.isDirty = true
+  }
+
+  /**
+   * 每個畫面：閃動在 shader 算；燈光清單只有換火把、改亮度、有會動的火把時才重新寫入
+   * @param {{ light: THREE.Vector3, cell: object, power: number, flicker: number }[]} moving 會動的火把；light = 光的位置
+   */
+  update(intensity, time, moving = []) {
+    this.uniforms.torchTime.value = time
+    if (!this.isDirty && intensity === this.intensity && !moving.length && !this.moving.length) return
+    this.isDirty = false
+    this.intensity = intensity
+    this.moving = moving
+    const own = this.rows.map(row => row.lights)
+    moving.forEach(torch => {
+      const k = torch.cell.n - 1
+      own[k] = [...own[k], { torch, x: torch.light.x, y: torch.light.y + 100, z: torch.light.z }]
+    })
+    const lists = this.rows.map((row, k) => ({ own: own[k].length, lights: [own[k], ...row.neighbors.map(n => own[n])].flat(), holes: row.holes }))
+    const need = FIRST_LIGHT + Math.max(...lists.map(list => list.lights.length))
+    if (need > this.uniforms.torchMap.value.image.width || this.uniforms.torchMap.value.image.height !== lists.length) {
+      this.uniforms.torchMap.value.dispose()
+      this.uniforms.torchMap.value = createMap(need + 8, lists.length) // 多留幾格給拿在手上、丟在地上的
+    }
+    const map = this.uniforms.torchMap.value
+    const { data, width } = map.image
+    lists.forEach(({ own, lights, holes }, row) => {
+      let o = row * width * 4
+      data[o] = lights.length
+      data[o + 1] = own
+      data.set(holes, o + 4)
+      o += (FIRST_LIGHT - 1) * 4
+      lights.forEach(({ torch, x, y, z }) => {
+        o += 4
+        data[o] = x
+        data[o + 1] = y
+        data[o + 2] = z
+        data[o + 3] = intensity * torch.power * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) // 負的 = 營火、火盆（閃動比較大）
+      })
+    })
+    map.needsUpdate = true
+  }
+}
+
+/** 一個圖塊的洞口中心（沿著牆，4 個數）與破洞（每個 4 個數：沿著牆的中心、高度中心、半寬、半高；半寬 0 = 沒有），依 -x、+x、-z、+z 的牆排列 */
+function holeRects(cell) {
+  const data = new Float32Array(4 + HOLES_PER_SIDE * 16)
+  DIRS.filter(d => cell.mask & d.bit).forEach(d => {
+    const wall = d.x ? (d.x < 0 ? 0 : 1) : d.z < 0 ? 2 : 3
+    const way = d.x ? -d.x : d.z // 牆的 u 方向是世界座標的正或負
+    data[wall] = way * cell.openings[d.key].door
+    cell.openings[d.key].holes.forEach((h, k) => {
+      data.set([(way * (h.u0 + h.u1)) / 2, (h.y0 + h.y1) / 2, (h.u1 - h.u0) / 2, (h.y1 - h.y0) / 2], 4 + (wall * HOLES_PER_SIDE + k) * 4)
+    })
+  })
+  return data
+}
+
+function createMap(width, height) {
+  const map = new THREE.DataTexture(new Float32Array(width * height * 4), width, height, THREE.RGBAFormat, THREE.FloatType)
+  map.needsUpdate = true
+  return map
+}
+
+const PARS = `
+uniform highp sampler2D torchMap;
+uniform vec2 torchGrid;
+uniform float torchInset;
+uniform vec3 torchColor;
+uniform vec2 torchRange;
+uniform float torchTime;
+varying vec3 vTorchWorld;
+
+// 牆上的破洞：wall = 哪一面牆（holeRects 的順序），side / y = 光線穿過牆的兩個面的位置
+vec2 torchThroughHoles( int row, int wall, vec2 side, vec2 y ) {
+  vec2 open = vec2( 0.0 );
+  for ( int k = 0; k < ${HOLES_PER_SIDE}; k ++ ) {
+    vec4 r = texelFetch( torchMap, ivec2( 2 + wall * ${HOLES_PER_SIDE} + k, row ), 0 );
+    if ( r.z <= 0.0 ) continue;
+    open = max( open, ( 1.0 - smoothstep( r.z - 0.1, r.z + 0.25, abs( side - r.x ) ) ) * ( 1.0 - smoothstep( r.w - 0.1, r.w + 0.25, abs( y - r.y ) ) ) );
+  }
+  return open;
+}
+
+// 光線（l → p，圖塊座標）沿著一個軸前進時，穿過牆的地方是不是在洞口、破洞裡；along = 那個軸、side = 牆的方向、y = 高度、wall = 那個軸負的那面牆
+float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lSide, float pSide, float lY, float pY ) {
+  float inner = torchGrid.y * 0.5 - torchInset; // 自己的牆面
+  float outer = torchGrid.y * 0.5 + torchInset; // 鄰居的牆面
+  vec4 walls = vec4( -outer, -inner, inner, outer );
+  float span = pAlong - lAlong;
+  if ( abs( span ) < 1e-4 ) return 1.0;
+  vec4 t = ( walls - lAlong ) / span;
+  vec4 isCrossed = step( vec4( 0.0 ), t ) * step( t, vec4( 1.0 ) );
+  vec4 side = lSide + ( pSide - lSide ) * t;
+  vec4 y = lY + ( pY - lY ) * t;
+  vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
+  vec4 open = ( 1.0 - smoothstep( 1.7, 2.6, abs( side - ( wall == 0 ? doors.xxyy : doors.zzww ) ) ) ) * ( 1.0 - smoothstep( ${(DOOR_HEIGHT + 0.2).toFixed(2)}, ${(DOOR_HEIGHT + 0.7).toFixed(2)}, y ) ); // 洞口的邊緣參差不齊，所以柔和地過渡
+  if ( isCrossed.x + isCrossed.y > 0.0 ) open.xy = max( open.xy, torchThroughHoles( row, wall, side.xy, y.xy ) );
+  if ( isCrossed.z + isCrossed.w > 0.0 ) open.zw = max( open.zw, torchThroughHoles( row, wall + 1, side.zw, y.zw ) );
+  vec4 pass = mix( vec4( 1.0 ), open, isCrossed );
+  return pass.x * pass.y * pass.z * pass.w;
+}
+`
+
+const LIGHTS = `
+{
+  vec2 cell = clamp( floor( vec2( -vTorchWorld.x, vTorchWorld.z ) / torchGrid.y + 0.5 ), vec2( 0.0 ), vec2( torchGrid.x - 1.0 ) );
+  int row = int( cell.y * torchGrid.x + cell.x );
+  vec3 center = vec3( -cell.x, 0.0, cell.y ) * torchGrid.y;
+  vec3 p = vTorchWorld - center;
+  bool isInWall = max( abs( p.x ), abs( p.z ) ) > torchGrid.y * 0.5 - torchInset; // 在洞口通道裡
+  vec4 head = texelFetch( torchMap, ivec2( 0, row ), 0 );
+  int total = int( head.x );
+  int own = int( head.y );
+  for ( int i = 0; i < total; i ++ ) {
+    vec4 torch = texelFetch( torchMap, ivec2( i + ${FIRST_LIGHT}, row ), 0 );
+    bool isMoving = torch.y > 50.0; // 會動的火把：閃動已經算在強度裡（下面的閃動跟位置有關，邊走會閃得很快）
+    if ( isMoving ) torch.y -= 100.0;
+    vec3 toLight = torch.xyz - vTorchWorld;
+    float dist = length( toLight );
+    if ( dist >= torchRange.x ) continue;
+    bool isBig = torch.w < 0.0; // 營火、火盆
+    float strength = abs( torch.w ) * getDistanceAttenuation( dist, torchRange.x, torchRange.y );
+    // 閃動：越靠近火越明顯，離遠了就穩定；營火晃得比火把大。最快每秒 1.4 次、幅度也小，才不傷眼睛
+    float flicker = isBig ? 0.16 * ( 1.0 - smoothstep( 1.0, 10.0, dist ) ) : 0.09 * ( 1.0 - smoothstep( 0.5, 6.0, dist ) );
+    if ( flicker > 0.0 && ! isMoving ) {
+      float phase = torch.x * 7.3 + torch.z * 4.1;
+      strength *= 1.0 + flicker * ( 0.5 * sin( torchTime * 2.3 + phase ) + 0.3 * sin( torchTime * 5.1 + phase * 1.7 ) + 0.2 * sin( torchTime * 8.7 + phase * 2.3 ) );
+    }
+    directLight.direction = normalize( ( viewMatrix * vec4( toLight, 0.0 ) ).xyz );
+    #ifdef USE_FACE_NORMAL
+    vec3 facing = normalize( vFaceNormal ); // 石面原本的朝向（見 textures.js 的 useFaceNormal）
+    #else
+    vec3 facing = nonPerturbedNormal; // 還沒加上法線貼圖的朝向
+    #endif
+    strength *= smoothstep( 0.0, 0.1, dot( facing, directLight.direction ) ); // 光在表面背後：不照亮（否則裂痕的邊會變成一條條亮線）
+    if ( strength <= 0.0 ) continue;
+    if ( isInWall || i >= own ) {
+      vec3 l = torch.xyz - center;
+      strength *= torchThroughDoors( row, 0, l.x, p.x, l.z, p.z, l.y, p.y ) * torchThroughDoors( row, 2, l.z, p.z, l.x, p.x, l.y, p.y );
+      if ( strength <= 0.0 ) continue;
+    }
+    directLight.color = torchColor * strength;
+    directLight.visible = true;
+    RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+  }
+}
+`

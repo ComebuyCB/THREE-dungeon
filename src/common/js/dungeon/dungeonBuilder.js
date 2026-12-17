@@ -1,6 +1,12 @@
 import * as THREE from 'three'
 import { createRandom, mixSeed } from './random.js'
 import { TileBuilder } from './tileBuilder.js'
+import { DIRS } from './layout.js'
+import { DOOR_MAX } from './openings.js'
+import { nextFrame } from '../ui/loadingScreen.js'
+
+const WALL = 0.8 // 牆的前後兩面離兩塊圖塊的交界多遠（牆厚 1.125，扣掉缺角的石頭）
+const DOOR_HALF = DOOR_MAX + 0.3 // 洞口最寬的範圍（半寬；算看得到哪些圖塊用，寧可多算）
 
 /**
  * DungeonBuilder：依 layout（layout.js）把每個圖塊產生出來、放到世界座標
@@ -32,8 +38,9 @@ export class DungeonBuilder {
     this.root = new THREE.Group()
     this.root.name = 'dungeon'
     this.layout = null
-    this.tiles = [] // 依圖塊編號：{ cell, group, colliders }
-    this.torches = [] // 全部火把（世界座標）：{ position, normal, cell }
+    this.tiles = [] // 依圖塊編號：{ cell, group, colliders, spots: { kind, position }[]（世界座標）, solids（圖塊座標） }
+    this.torches = [] // 全部火把（世界座標）：{ position, normal, cell }；牆上的另外有 prop、matrix、isTaken（被拿走了）
+    this.taken = new Set() // 被拿走的火把（torches 的第幾個）：換畫質重建時還是拿走的
     this._near = []
 
     // 5. init
@@ -46,21 +53,38 @@ export class DungeonBuilder {
 
   // public
 
-  /** 產生整個地下城（會先清掉舊的） */
-  build(layout) {
+  /** 產生整個地下城（會先清掉舊的）；每隔一小段時間讓瀏覽器更新畫面，onProgress(0 ~ 1) 回報進度 */
+  async build(layout, onProgress = () => {}) {
+    if (layout !== this.layout) this.taken.clear() // 換畫質 = 同一個 layout
     this.clear()
     this.layout = layout
     this.tileBuilder.half = layout.tileSize / 2
-    layout.cells.forEach(cell => {
+    this.tileBuilder.planOpenings(layout)
+    let last = performance.now()
+    for (const cell of layout.cells) {
       const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches } = this.tileBuilder.build(cell, rng)
+      const { group, colliders, torches, spots, solids } = this.tileBuilder.build(cell, rng)
       group.position.set(cell.x, 0, cell.z)
       group.name = `tile_${cell.n}`
       this.root.add(group)
       const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
-      this.tiles.push({ cell, group, colliders: world })
-      torches.forEach(t => this.torches.push({ ...t, position: t.position.add(group.position), cell }))
-    })
+      this.tiles.push({ cell, group, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
+      torches.forEach(t => {
+        this.torches.push({ ...t, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
+        if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
+      })
+      onProgress(cell.n / layout.cells.length)
+      if (performance.now() - last > 120) {
+        await nextFrame()
+        last = performance.now()
+      }
+    }
+  }
+
+  /** 把牆上的火把拿走（托架留著） */
+  takeTorch(torch) {
+    this.taken.add(this.torches.indexOf(torch))
+    this._hideTorch(torch)
   }
 
   /** 世界座標 (x, z) 在哪個圖塊；在地下城外 = null */
@@ -85,6 +109,70 @@ export class DungeonBuilder {
       }
     }
     return this._near
+  }
+
+  /**
+   * 只畫從 (x, z) 看得到的圖塊：牆不透光，其他圖塊只能從一個個洞口、牆上的破洞看過去
+   * 從所在的圖塊開始，每穿過一個洞口，視野就縮成那個洞口的範圍，縮到沒有就停
+   * 霧濃到剩不到 0.5% 的距離以外也不畫
+   * @returns {(cell: object) => boolean} 圖塊看不看得到
+   */
+  updateVisibility(x, z, fogDensity = 0) {
+    const { size, cells, tileSize } = this.layout
+    const visible = new Set()
+    const cross = (a, b) => a.x * b.z - a.z * b.x
+    const visit = (cell, view, depth) => {
+      const gap = Math.hypot(Math.max(0, Math.abs(cell.x - x) - tileSize / 2), Math.max(0, Math.abs(cell.z - z) - tileSize / 2))
+      if (gap * fogDensity > 2.3) return
+      visible.add(cell)
+      if (depth > size * 2) return
+      DIRS.forEach(d => {
+        if (!(cell.mask & d.bit)) return
+        const half = tileSize / 2
+        const px = cell.x + d.x * half - x // 這一邊的中點（相對於眼睛）
+        const pz = cell.z + d.z * half - z
+        const { door, holes } = cell.openings[d.key]
+        const ahead = px * d.x + pz * d.z
+        const next = cells[(cell.j + d.dj) * size + cell.i + d.di]
+        if (ahead < 1.5) {
+          // 就在洞口裡：整個隔壁都看得到；已經在身後的洞口不算
+          if (ahead > -1.5 && Math.abs(px * d.z - pz * d.x + door) < DOOR_HALF && !visible.has(next)) visit(next, null, depth + 1)
+          return
+        }
+        ;[{ u0: door - DOOR_HALF, u1: door + DOOR_HALF }, ...holes].forEach(({ u0, u1 }) => {
+          // 牆很厚（兩塊加起來 2.25 m）：視線要同時穿過牆的前後兩面，斜著看就看不穿破洞
+          let out = view
+          for (const v of [-WALL, WALL]) {
+            // 沿著牆的方向 = (d.z, -d.x)；邊緣的石頭會往內縮，多算一點
+            const at = u => ({ x: px + d.x * v + d.z * u, z: pz + d.z * v - d.x * u })
+            let [a, b] = [at(u0 - 0.4), at(u1 + 0.4)]
+            if (cross(a, b) < 0) [a, b] = [b, a]
+            if (out) {
+              if (cross(out.a, a) < 0) a = out.a
+              if (cross(out.b, b) > 0) b = out.b
+              if (cross(a, b) <= 0) return
+            }
+            out = { a, b }
+          }
+          visit(next, out, depth + 1)
+        })
+      })
+    }
+    const start = this.getCell(x, z)
+    if (start) visit(start, null, 0)
+    this.tiles.forEach(({ cell, group }) => (group.visible = !start || visible.has(cell)))
+    return cell => !start || visible.has(cell)
+  }
+
+  /** 火把跟整個圖塊合併在一起：把它那幾段的頂點縮成一個點就看不到了 */
+  _hideTorch(torch) {
+    torch.isTaken = true
+    torch.pieces.forEach(({ mesh, start, count }) => {
+      const position = mesh.geometry.getAttribute('position')
+      for (let k = start; k < start + count; k++) position.setXYZ(k, 0, 0, 0)
+      position.addUpdateRange(start * 3, count * 3)
+      position.needsUpdate = true
+    })
   }
 
   /** 清掉目前的地下城（材質共用，不清） */

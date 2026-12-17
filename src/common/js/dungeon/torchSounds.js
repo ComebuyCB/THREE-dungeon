@@ -6,14 +6,14 @@ import * as THREE from 'three'
  * 距離衰減用線性模式：到 range 剛好變成 0，所以開始 / 停止播放時聽不出來
  * 每個火源有自己的音量（火把 0.1、火盆 0.2），master = 整體倍率（設定面板）
  *
- * 瀏覽器要使用者操作後才能播放聲音：在點「進入」時呼叫 resume()
+ * 瀏覽器要使用者操作後才能播放聲音：在點「繼續」時呼叫 resume()
  */
 export class TorchSounds {
   constructor(options) {
     const def = {
       scene: null,
       camera: null, // 聽者（AudioListener 掛在鏡頭上）
-      url: '', // 聲音檔
+      url: null, // 聲音檔（null = 沒有聲音）
       range: 12, // 多遠以內聽得到（公尺）
       refDistance: 1.5, // 這個距離以內是原本的音量
       maxCount: 12, // 同時播放的上限
@@ -37,7 +37,7 @@ export class TorchSounds {
     this.sources = [] // { position: THREE.Vector3, volume: number }
     this.playing = new Map() // source → PositionalAudio
     this.pool = []
-    new THREE.AudioLoader().load(this.url, buffer => (this.buffer = buffer))
+    if (this.url) new THREE.AudioLoader().load(this.url, buffer => (this.buffer = buffer))
   }
 
   // public
@@ -47,6 +47,11 @@ export class TorchSounds {
     this.playing.forEach(audio => this._release(audio))
     this.playing.clear()
     this.sources = list
+  }
+
+  /** 拿掉一個火源（牆上的火把被拿走）；position = setSources 給的那個物件 */
+  removeSource(position) {
+    this.sources = this.sources.filter(source => source.position !== position)
   }
 
   /** 整體音量倍率（0 = 靜音） */
