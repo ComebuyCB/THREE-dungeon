@@ -19,7 +19,7 @@ export class Physics {
       restitution: 0.12, // 彈性（0 = 完全不彈）
       linearDamping: 0.35,
       angularDamping: 3, // 滾動阻力：越大越快停
-      maxSpeed: 5, // 速度上限（公尺 / 秒）
+      maxSpeed: 15, // 速度上限（公尺 / 秒）
       restSpeed: 0.1, // 比這個慢（公尺 / 秒）持續 restTime 秒就停住（石板有一點斜，不然會一直慢慢滾）
       restTime: 0.5,
       maxTiles: 3, // 最多保留幾個圖塊的固定形狀（形狀越多每一步越慢；物件多時會自動放寬）

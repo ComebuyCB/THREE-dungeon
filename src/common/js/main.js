@@ -22,7 +22,7 @@ import { QUALITY } from './quality.js'
 /**
  * DungeonGame：第一人稱走在隨機拼接的地下城裡（規格見 SPEC.md）
  * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「重新開始」換一個新的
- * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：E 拿起、左鍵丟出、右鍵使用、Q 背包、1 ~ 5 快捷鍵
+ * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出，Q 丟出，E 背包，1 ~ 5 快捷鍵
  * - 每次開啟都先問要不要教學（ui/tutorial.js）：開一張小地圖，做完換成正式的地下城；選單也可以再玩一次
  * - 從 1 號圖塊（西南角）的中央出發
  */
@@ -39,6 +39,7 @@ class DungeonGame {
       minimapEl: '#minimap',
       infoEl: '.js-hud-info',
       promptEl: '.js-prompt',
+      holdEl: '.js-hold', // 按住滑鼠的讀條
       aimEl: '.js-aim',
       qualityEl: '.js-quality',
       seed: null, // null = 網址的 ?seed=，沒有就隨機
@@ -54,7 +55,7 @@ class DungeonGame {
         { type: 'redPotion', tile: 'nearest', near: 'brokenBarrel' },
         { type: 'redPotion', tile: 'nearest', near: 'tomb' },
       ],
-      bag: [{ type: 'redPotion', count: 8 }], // 一開始背包裡有什麼（測試用）
+      bag: [{ type: 'redPotion', count: 3 }], // 一開始背包裡有什麼（測試用）
       // 教學的小地圖：一邊幾塊、物件、背包
       tutorialMap: {
         size: 2,
@@ -63,7 +64,7 @@ class DungeonGame {
           { type: 'redPotion', tile: 1, near: { east: -0.7, north: 2.4 } },
           { type: 'redPotion', tile: 1, near: { east: 0, north: 2.8 } },
         ],
-        bag: [{ type: 'redPotion', count: 3 }],
+        bag: [{ type: 'redPotion', count: 3 }, { type: 'deadTorch' }],
       },
       // 可以在右側設定面板調整的值（預設值；面板改過的值存在瀏覽器，優先使用）
       settings: {
@@ -131,6 +132,7 @@ class DungeonGame {
     this.aimEl = document.querySelector(def.aimEl)
     this.infoEl = document.querySelector(def.infoEl)
     this.promptEl = document.querySelector(def.promptEl)
+    this.holdEl = document.querySelector(def.holdEl)
     this.qualityEl = document.querySelector(def.qualityEl)
 
     // 4. setup runtime state
@@ -150,6 +152,7 @@ class DungeonGame {
     this.loading = new LoadingScreen()
 
     // 5. init
+    document.addEventListener('contextmenu', e => e.preventDefault()) // 整頁都不要跳出瀏覽器的右鍵選單，載入中也是
     this.init().catch(err => {
       console.error(err)
       this.loading.fail('載入失敗，請重新整理頁面')
@@ -213,7 +216,17 @@ class DungeonGame {
         if (name) this.promptEl.textContent = name
         this.promptEl.classList.toggle('is_hide', !name)
       },
-      onNear: isNear => this.aimEl.classList.toggle('is_on', isNear),
+      onNear: near => {
+        this.aimEl.classList.toggle('is_near', near === 'near')
+        this.aimEl.classList.toggle('is_seen', near === 'seen')
+      },
+      onHold: (ratio, name, mark = 0) => {
+        this.holdEl.classList.toggle('is_on', !!name)
+        if (name) this.holdEl.firstElementChild.textContent = name
+        this.holdEl.lastElementChild.style.setProperty('--ratio', ratio)
+        this.holdEl.lastElementChild.style.setProperty('--mark', mark)
+        this.holdEl.classList.toggle('is_ready', mark > 0 && ratio >= mark)
+      },
       onAction: name => this.tutorial.complete(name),
     })
     this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons: createItemIcons(), onAction: name => this.tutorial.complete(name) })
@@ -259,15 +272,27 @@ class DungeonGame {
       e.target.blur() // 鍵盤焦點不要留在選項上（方向鍵、Esc 給遊戲用）
       this.setQuality(e.target.value)
     })
-    // 遊戲中點畫面：還沒鎖定滑鼠就鎖定；已經鎖定 = 左鍵丟出、右鍵使用手上的物件
+    // 遊戲中點畫面：還沒鎖定滑鼠就鎖定；已經鎖定 = 右鍵互動、放置、使用；左鍵蓄力丟出（之後的武器、工具 = 攻擊、挖掘）
     this.renderer.domElement.addEventListener('mousedown', e => {
       if (!this.isPlaying) return
       if (!this.player.isLocked) {
         if (e.button === 0) this.player.lock()
-      } else if (e.button === 0) this.itemManager.release(true)
-      else if (e.button === 2) this.itemManager.use()
+      } else if (e.button === 0) this.itemManager.startThrow()
+      else if (e.button === 2) this.itemManager.press()
     })
-    this.renderer.domElement.addEventListener('contextmenu', e => e.preventDefault())
+    document.addEventListener('mouseup', e => {
+      if (e.button === 0 || e.button === 2) this.itemManager.letGo(e.button === 0)
+    })
+    // 滾輪：切換手上的物件（觸控板的捲動量很小，累積夠了才算一格）
+    let wheel = 0
+    this.renderer.domElement.addEventListener('wheel', e => {
+      if (!this.isPlaying || !this.player.isLocked) return
+      wheel += e.deltaY
+      if (Math.abs(wheel) < 50) return
+      const { size } = this.inventory
+      this.itemManager.select((this.itemManager.selected + Math.sign(wheel) + size) % size)
+      wheel = 0
+    }, { passive: true })
     document.addEventListener('keydown', e => {
       if (e.key === 'Alt') {
         e.preventDefault() // 不要讓瀏覽器把焦點移到選單列
@@ -276,26 +301,26 @@ class DungeonGame {
       }
       if (isTyping(e) || e.repeat) return
       if (e.code === 'Escape') {
-        if (this.isBagOpen) this.toggleBag(false)
+        if (this.isBagOpen) this.toggleBag(false, false) // Esc 當下去鎖定滑鼠會被瀏覽器馬上解除（又跳出選單），等下一個按鍵或點擊
         else this.toggleMenu()
         return
       }
       if (!this.isPlaying) return
-      if (e.code === 'KeyQ') {
+      if (e.code === 'KeyE') {
         this.toggleBag(!this.isBagOpen)
         return
       }
       const hotkey = /^(?:Digit|Numpad)([1-5])$/.exec(e.code)?.[1] - 1
       if (this.isBagOpen) {
-        if (e.code === 'KeyE') this.bagWindow.takeOut()
-        if (hotkey >= 0) this.bagWindow.useHotkey(hotkey)
+        if (e.code === 'KeyQ') this.bagWindow.discardHover()
+        if (hotkey >= 0) this.bagWindow.select(hotkey)
         return
       }
       // 按 Esc 回到遊戲時瀏覽器不准鎖定滑鼠（Esc 不算使用者操作），所以等下一個按鍵（例如 W）再鎖定
       if (this.isMouseFree) return
       this.player.lock()
-      if (e.code === 'KeyE') this.itemManager.interact()
-      if (hotkey >= 0) this.itemManager.useHotkey(hotkey)
+      if (e.code === 'KeyQ') this.itemManager.release(true)
+      if (hotkey >= 0) this.itemManager.select(hotkey)
     })
     document.addEventListener('keyup', e => {
       if (e.key === 'Alt') e.preventDefault()
@@ -315,15 +340,15 @@ class DungeonGame {
     this._updateMode()
   }
 
-  /** Q：開關背包；打開時放開滑鼠（遊戲不暫停），關掉再鎖定。喝藥水的途中不能開 */
-  toggleBag(isOpen) {
+  /** E：開關背包；打開時放開滑鼠（遊戲不暫停），關掉再鎖定（isLock = false：先不鎖定）。喝藥水的途中不能開 */
+  toggleBag(isOpen, isLock = true) {
     if (isOpen && (!this.isPlaying || this.itemManager.drinking)) return
     this.isBagOpen = isOpen
     this.bagWindow.toggle(isOpen)
     if (isOpen) {
       this.isMouseFree = false
       if (this.player.isLocked) document.exitPointerLock()
-    } else if (this.isPlaying) this.player.lock()
+    } else if (this.isPlaying && isLock) this.player.lock()
     this._updateMode()
   }
 
@@ -427,7 +452,7 @@ class DungeonGame {
     try {
       await this.loading.show('堆砌石牆')
       await this._generate(seed, 0, isTutorial)
-      if (isTutorial) this.tutorial.start()
+      if (isTutorial) this.tutorial.start(this.dungeon.torches.some(t => !t.prop) ? [] : ['relight']) // 小圖塊可能沒有篝火
       else this.tutorial.stop()
       this._finishLoading()
     } catch (err) {
@@ -453,6 +478,7 @@ class DungeonGame {
     }
     const isFree = this.isMouseFree || this.isBagOpen
     document.body.classList.toggle('is_playing', this.isPlaying && !isFree)
+    document.body.classList.toggle('is_menu', !this.isPlaying && !this.isAsking) // 左下角的操作說明只在選單顯示
     this.player.setEnabled(this.isPlaying, !isFree)
   }
 

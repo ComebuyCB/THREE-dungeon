@@ -1,25 +1,24 @@
 import { ITEM_TYPES } from '../items/itemTypes.js'
 
 /**
- * BagWindow：背包視窗（Q）與畫面下方的快捷列
+ * BagWindow：背包視窗（E）與畫面下方的快捷列
  * - 左鍵拿起物件（跟著鼠標），再按：空格 = 放下、有物件 = 互換、視窗外 = 丟棄；也可以按住拖過去放開
- * - 指著物件按 E：拿到手上
- * - 第一排 = 快捷鍵 1 ~ 5，畫面下方的快捷列就是這一排
- * - 手上的物件不在背包裡時，多一格「手上」
+ * - 指著物件按右鍵：拿在手上（選那一格）；按 Q：丟棄
+ * - 五格 = 快捷鍵 1 ~ 5；選中的那格亮起來 = 拿在手上。快捷列也一樣
  */
 export class BagWindow {
   constructor(options) {
     const def = {
       el: '.js-bag',
       cellsEl: '.js-bag-cells',
-      handEl: '.js-bag-hand',
       nameEl: '.js-bag-name',
+      noteEl: '.js-bag-note',
       cursorEl: '.js-bag-cursor',
       hotbarEl: '.js-hotbar',
       inventory: null, // Inventory
       itemManager: null, // ItemManager
       icons: {}, // createItemIcons()
-      onAction: null, // (name) → 做了什麼（教學用）：bag、bagMove、bagTake
+      onAction: null, // (name) → 做了什麼（教學用）：bag、bagMove、bagTake、bagDrop
     }
 
     // 1. merge options
@@ -32,14 +31,12 @@ export class BagWindow {
 
     // 3. setup DOM cache
     this.el = document.querySelector(def.el)
-    this.handEl = document.querySelector(def.handEl)
     this.nameEl = document.querySelector(def.nameEl)
+    this.noteEl = document.querySelector(def.noteEl)
     this.cursorEl = document.querySelector(def.cursorEl)
-    const { slots, columns } = this.inventory
-    const label = k => (k < columns ? k + 1 : '')
-    this.cells = slots.map((_, k) => createCell(document.querySelector(def.cellsEl), label(k)))
-    this.cells.push(createCell(this.handEl)) // 最後一格 = 手上
-    this.hotCells = slots.slice(0, columns).map((_, k) => createCell(document.querySelector(def.hotbarEl), label(k)))
+    const createRow = el => this.inventory.slots.map((_, k) => createCell(document.querySelector(el), k + 1))
+    this.cells = createRow(def.cellsEl)
+    this.hotCells = createRow(def.hotbarEl)
 
     // 4. setup runtime state
     this.isOpen = false
@@ -61,6 +58,7 @@ export class BagWindow {
       this._setHover(this._cellAt(e))
     })
     this.el.addEventListener('pointerdown', e => {
+      if (e.button === 2) this._equip(this._cellAt(e))
       if (e.button !== 0) return
       this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`
       const k = this._cellAt(e)
@@ -73,7 +71,6 @@ export class BagWindow {
       if (e.button === 0 && this.isPicking && this.inventory.cursor && k !== this.from) this._click(e, k)
       this.isPicking = false
     })
-    this.el.addEventListener('contextmenu', e => e.preventDefault())
   }
 
   // public
@@ -88,40 +85,36 @@ export class BagWindow {
     if (isOpen) this.onAction?.('bag')
   }
 
-  /** E：把指著的物件拿到手上 */
-  takeOut() {
-    const item = this.inventory.slots[this.hover]
-    if (!item || this.inventory.cursor) return
-    this.itemManager.takeOut(item)
-    this.onAction?.('bagTake')
+  /** Q：丟掉指著的物件（游標上有物件時不理） */
+  discardHover() {
+    const { inventory, itemManager, hover } = this
+    const item = inventory.slots[hover]
+    if (!item || inventory.cursor) return
+    itemManager.discard(item)
+    this.onAction?.('bagDrop')
   }
 
-  /** 數字鍵：跟平常一樣從第一排拿到手上、收起來（游標上有物件時不理） */
-  useHotkey(k) {
-    if (!this.inventory.cursor) this.itemManager.useHotkey(k)
+  /** 數字鍵：跟平常一樣選那一格（游標上有物件時不理） */
+  select(k) {
+    if (!this.inventory.cursor) this.itemManager.select(k)
   }
 
   render() {
-    const { slots, cursor, size } = this.inventory
-    const { held, isLoose } = this.itemManager
-    const items = [...slots, isLoose ? held : null]
-    ;[...this.cells, ...this.hotCells].forEach((cell, n) => {
-      const item = items[n < this.cells.length ? n : n - this.cells.length]
-      this._fill(cell, item, !!item && item === held)
-    })
-    this.handEl.parentElement.classList.toggle('is_hide', !isLoose && !(cursor && this.from === size)) // 剛從「手上」拿起來的還可以放回去
+    const { slots, cursor } = this.inventory
+    ;[this.cells, this.hotCells].forEach(row => row.forEach((cell, k) => this._fill(cell, slots[k], k === this.itemManager.selected)))
     this.cursorEl.innerHTML = cursor ? `<img src="${this.icons[cursor.type]}" alt="">` : ''
-    const item = cursor ?? items[this.hover]
+    const item = cursor ?? slots[this.hover]
     this.nameEl.textContent = item ? ITEM_TYPES[item.type].name : ''
+    this.noteEl.textContent = item ? ITEM_TYPES[item.type].note : ''
   }
 
   // internal
 
-  _fill(cell, item, isHeld) {
+  _fill(cell, item, isSelected) {
     const src = item ? this.icons[item.type] : ''
     cell.img.hidden = !item
     if (item && cell.img.getAttribute('src') !== src) cell.img.src = src
-    cell.el.classList.toggle('is_held', isHeld)
+    cell.el.classList.toggle('is_selected', isSelected)
     cell.el.title = item ? ITEM_TYPES[item.type].name : ''
   }
 
@@ -146,12 +139,23 @@ export class BagWindow {
       itemManager.discard(item)
       this.onAction?.('bagMove')
     } else {
-      if (item) this.onAction?.('bagMove')
-      inventory.cursor = null
-      inventory.cursor = k < inventory.size ? inventory.swap(k, item) : itemManager.swapHeld(item)
-      this.from = k
+      const other = inventory.swap(k, item)
+      inventory.cursor = item ? null : other
+      if (!item) this.from = k
+      else {
+        if (other) inventory.swap(this.from, other) // 互換：原本在這格的放到拿起來的那一格
+        this.onAction?.('bagMove')
+      }
+      itemManager.syncHand()
     }
     this.render()
+  }
+
+  /** 右鍵：把第 k 格的物件拿在手上 */
+  _equip(k) {
+    if (!this.inventory.slots[k] || this.inventory.cursor) return
+    this.itemManager.select(k)
+    this.onAction?.('bagTake')
   }
 
   /** 關掉視窗時游標上還有物件：放回原本那格，被佔走了就找別的空格 */
@@ -160,14 +164,14 @@ export class BagWindow {
     const item = inventory.cursor
     if (!item) return
     inventory.cursor = null
-    if (from < inventory.size && !inventory.slots[from]) inventory.swap(from, item)
-    else if (from === inventory.size && !itemManager.held) itemManager.swapHeld(item)
-    else if (!inventory.add(item)) itemManager.swapHeld(item)
+    if (!inventory.slots[from]) inventory.swap(from, item)
+    else inventory.add(item)
+    itemManager.syncHand()
   }
 }
 
 /** 一格：圖示 + 左上角的快捷鍵數字 */
-function createCell(parent, key = '') {
+function createCell(parent, key) {
   const el = document.createElement('div')
   el.className = 'index_cell'
   el.innerHTML = `<img alt="" hidden draggable="false"><span>${key}</span>`

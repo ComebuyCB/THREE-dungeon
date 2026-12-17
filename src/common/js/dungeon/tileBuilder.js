@@ -149,7 +149,9 @@ export class TileBuilder {
     addBatch('floor', ctx.floor, this.materials.floor)
     addBatch('ceiling', ctx.ceiling, this.materials.ceiling)
     addBatch('vine', ctx.vines, this.materials.vine)
-    return { group, colliders: ctx.colliders, torches: ctx.torches, spots: ctx.spots, solids: { boxes: [...ctx.stones.boxes, ...ctx.floor.boxes], hulls: ctx.hulls } }
+    // 天花板的石頭不用一塊塊算，一片平的就好（往上丟的東西不會飛出去）
+    const ceilingBox = { matrix: new THREE.Matrix4().makeTranslation(0, this.height + 0.35, 0), w: this.half * 2, h: 1, d: this.half * 2 }
+    return { group, colliders: ctx.colliders, torches: ctx.torches, spots: ctx.spots, solids: { boxes: [...ctx.stones.boxes, ...ctx.floor.boxes, ceilingBox], hulls: ctx.hulls } }
   }
 
   // internal
@@ -687,7 +689,7 @@ export class TileBuilder {
         const z = rng.sign() * inner * rng.range(0.35, 0.62)
         const yaw = rng.range(0, Math.PI * 2)
         if (!place({ ...fire, circles: [{ x: 0, z: 0, r: fire.radius }] }, x, z, yaw)) return false
-        torches.push({ position: fire.flame.clone().applyMatrix4(makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })), normal: new THREE.Vector3(0, 1, 0), size: 1.9, power: 1.6 })
+        torches.push({ position: fire.flame.clone().applyMatrix4(makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })), normal: new THREE.Vector3(0, 1, 0), size: 1.9, power: 1.6, name: isCampfire ? '篝火' : '火盆' })
         return true
       })
     }

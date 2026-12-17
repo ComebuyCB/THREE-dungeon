@@ -4,15 +4,19 @@ import { ITEM_TYPES, outline, pourLiquid } from './itemTypes.js'
 import { Physics, RAPIER } from './physics.js'
 
 const DRINK_TIME = 2 // 喝一瓶藥水幾秒
+const HOLD_TIME = 0.5 // 使用、點燃、熄滅要按住右鍵幾秒
+const THROW = { min: 0.5, max: 2, speed: [5, 14] } // 按住左鍵蓄力：至少、最多幾秒，丟出去的速度（公尺 / 秒）
+const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
 const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'] } // near → 圖塊的 spots 是哪幾種
 
 /**
  * ItemManager：可以互動的遊戲物件（跟地下城的擺設分開，地下城只負責場景）
  * - 放置（placements，main.js 設定）：指定圖塊與大概的位置，自動找最近的空位，不會跟擺設、牆、其他物件重疊
- * - 拿起（E）：空手就拿在手上，手上有東西就放進背包（inventory.js）。牆上的火把也可以拿下來，拿著火把對準空的火把台可以放回去
- * - 快捷鍵 1 ~ 5（背包第一排）：拿到手上（還是佔著背包那一格），再按一次收起來
- * - 換成別的物件時，手上原本不在背包裡的會收進背包，背包滿了就掉在地上
- * - 滑鼠左鍵：丟出手上的物件；右鍵：使用（喝藥水）；走路碰到地上的物件會輕輕踢動
+ * - 右鍵對準東西：拿起（手上有東西就跟它交換）、拿下牆上的火把、把火把放回空的火把台
+ * - 按住右鍵：喝藥水、熄滅火把；拿著熄滅的火把對準篝火、火盆 = 點燃
+ * - 手上 = 背包裡選中的那一格（selected），用 1 ~ 5 或滾輪切換；空格 = 空手
+ * - 按住左鍵蓄力、放開丟出：至少 0.5 秒，越久越遠（2 秒最遠）
+ * - Q：輕輕丟出；走路碰到地上的物件會輕輕踢動
  *
  * placement = {
  *   type：ITEM_TYPES 的名字
@@ -33,8 +37,9 @@ export class ItemManager {
       torchLights: null, // TorchLights
       sounds: null, // ItemSounds
       onTarget: null, // (name) → 對準的東西的名字；空字串 = 沒有對準
-      onNear: null, // (isNear) → 附近有沒有可以互動的東西（不用對準）
-      onAction: null, // (name) → 做了什麼（教學用）：pick、stow、takeTorch、putTorch、toss、drink、hotkey
+      onNear: null, // (near) → 附近有沒有可以互動的東西：''、'near'、'seen'（看得到），見 _updateNear
+      onAction: null, // (name) → 做了什麼（教學用）：pick、swap、takeTorch、putTorch、toss、throw、drink、hotkey、extinguish、relight
+      onHold: null, // (ratio, name, mark) → 按住滑鼠的讀條 0 ~ 1；name = 正在做什麼（喝藥水、點燃、熄滅、扔出），空字串 = 沒有在讀條；mark = 讀條上的刻度（過了才丟得出去）
       onTorchTaken: null, // (torch) → 牆上的火把被拿走
       onChange: null, // () → 手上的物件變了、變成別種（藥水喝完）
       reach: 2.4, // 多遠拿得到（公尺，從眼睛算）
@@ -54,10 +59,11 @@ export class ItemManager {
     this.physics = new Physics({ dungeon: this.dungeon })
     this.materials = {} // 種類 → 材質
     this.items = [] // 全部物件（包含背包裡的）：{ type, object, body（在地上時才有）, bracket（插在哪個火把台）, fire（燒著的火把）, kickTime }
-    this.held = null // 手上的物件；可能是背包裡的，也可能不在背包裡（isLoose）
-    this.target = null // 對準的：物件，或牆上的火把、空的火把台（dungeon.torches 的一筆）
-    this.isNear = false // 附近有可以互動的東西
-    this.stowing = [] // 正在收進背包的：{ item, from, t }
+    this.selected = 0 // 選中背包第幾格
+    this.held = null // 手上的物件 = 選中那一格的（syncHand）
+    this.target = null // 對準的：物件，或牆上的火把、空的火把台、篝火（dungeon.torches 的一筆）
+    this.near = ''
+    this.holding = null // 按住滑鼠讀條中：{ name, run, time, item, target }；蓄力丟出沒有 run
     this.drinking = null // 正在喝：{ time, gulps }
     this._forward = new THREE.Vector3()
     this._v = new THREE.Vector3()
@@ -71,11 +77,6 @@ export class ItemManager {
     this.scene.add(this.torchOutline)
   }
 
-  /** 手上的物件不在背包裡（從地上、牆上直接拿的） */
-  get isLoose() {
-    return !!this.held && !this.inventory.has(this.held)
-  }
-
   // public
 
   /** 依 placements 放置全部物件（會先清掉舊的，背包也清空）；同一個地下城種子 = 同樣的位置；bag = 一開始背包裡的 [{ type, count }] */
@@ -87,9 +88,9 @@ export class ItemManager {
       item.object.traverse(obj => obj.geometry?.dispose())
     })
     this.items = []
-    this.stowing = []
     this.held = null
     this.drinking = null
+    this.stopHold()
     this._setTarget(null)
     this.inventory.clear()
     this.physics.clearStatics()
@@ -104,6 +105,8 @@ export class ItemManager {
     bag.forEach(({ type, count = 1 }) => {
       for (let k = 0; k < count; k++) this.inventory.add(this._create(type))
     })
+    this.selected = Math.max(0, this.inventory.slots.indexOf(null)) // 一開始空手
+    this.syncHand()
     this.onChange?.()
   }
 
@@ -123,76 +126,71 @@ export class ItemManager {
     this._setTarget(null)
   }
 
-  /** E：拿起對準的物件（或牆上的火把） */
-  interact() {
-    if (!this.target || this.drinking) return
-    const { target } = this
-    this._setTarget(null)
-    if (target.isTaken) this._putTorch(target)
-    else {
-      const isFromWall = !target.object || !!target.bracket
-      this.pickUp(target.object ? target : this._takeTorch(target))
-      if (isFromWall) this.onAction?.('takeTorch')
-    }
+  /** 按下右鍵：先看對準的東西（拿起、交換、放火把），沒有才使用手上的物件；使用、點燃、熄滅要按住一下 */
+  press() {
+    if (this.drinking || this.holding) return
+    const { target, held } = this
+    if (target?.isTaken) this._putTorch(target)
+    else if (target && (target.object || target.prop)) this._take(target)
+    else if (target) this._startHold('點燃', () => this._changeTorch('torch', 'relight'))
+    else if (held && ITEM_TYPES[held.type].drink) this._startHold('喝藥水', () => this._startDrink())
+    else if (held?.type === 'torch') this._startHold('熄滅', () => this._changeTorch('deadTorch', 'extinguish'))
   }
 
-  /** 拿起：空手就拿在手上；手上有東西就放進背包，背包也滿了就換成拿這個 */
-  pickUp(item) {
-    if (item.body) this.physics.removeBody(item.body)
-    item.body = null
-    const isFromWall = !!item.bracket
-    item.bracket = null
-    const from = { position: item.object.position.clone(), quaternion: item.object.quaternion.clone() }
-    if (this.held && this.inventory.add(item)) {
-      this.stowing.push({ item, from, t: 0 })
-      this.onAction?.('stow')
-      return
-    }
-    this._emptyHand()
-    this._hold(item, from)
-    if (!isFromWall) this.onAction?.('pick')
+  /** 按下左鍵：手上有物件就開始蓄力 */
+  startThrow() {
+    if (this.held && !this.drinking && !this.holding) this.holding = { name: '扔出', time: 0, item: this.held }
   }
 
-  /** 快捷鍵（0 ~ 4 = 背包第一排）：拿到手上；已經在手上就收起來；那格是空的就把手上的放進去 */
-  useHotkey(k) {
-    if (this.drinking) return
-    const item = this.inventory.slots[k]
-    if (item && item === this.held) this._putAway()
-    else if (item) {
-      this.takeOut(item)
-      this.onAction?.('hotkey')
-    } else if (this.isLoose) {
-      this.inventory.swap(k, this.held)
-      this._putAway()
-    }
+  /** 放開左鍵（isThrow）、右鍵：蓄力夠久就丟出去；另一個鍵的讀條不受影響 */
+  letGo(isThrow) {
+    const { holding } = this
+    if (!holding || isThrow === !!holding.run) return
+    this.stopHold()
+    if (!isThrow || holding.time < THROW.min || holding.item !== this.held) return
+    const power = Math.min(1, (holding.time - THROW.min) / (THROW.max - THROW.min))
+    this.discard(this.held, THREE.MathUtils.lerp(...THROW.speed, power))
+    this.onAction?.('throw')
   }
 
-  /** 把背包裡的物件拿到手上（還是佔著背包那一格） */
-  takeOut(item) {
-    if (this.drinking || item === this.held) return
-    this._emptyHand()
-    this._hold(item)
+  /** 取消讀條 */
+  stopHold() {
+    if (!this.holding) return
+    this.holding = null
+    this.onHold?.(0, '')
   }
 
-  /** 右鍵：使用手上的物件 */
-  use() {
-    if (!this.held || this.drinking || !ITEM_TYPES[this.held.type].drink) return
-    this.drinking = { time: 0, gulps: 0 }
-    this.held.pick = 1
-    this.sounds?.pop()
+  /** 選背包第 k 格（0 ~ 4）：拿著那一格的物件，空的就是空手 */
+  select(k) {
+    if (this.drinking || k === this.selected) return
+    this.selected = k
+    this.syncHand()
+    this.onChange?.()
+    this.onAction?.('hotkey')
   }
 
-  /** 放開手上的物件：在面前落下；isToss = 往前丟 */
+  /** 手上 = 選中那一格的物件；那格換了就跟著換。from = 剛拿起的物件原本在世界的位置（沒有 = 從背包拿出來，由下往上） */
+  syncHand(from = null) {
+    const item = this.inventory.slots[this.selected]
+    if (item === this.held) return
+    if (this.held) this._hide(this.held)
+    this.held = item
+    if (!item) return
+    item.pick = 0 // 0 → 1：移到手上
+    item.from = from
+    this.scene.add(item.object)
+  }
+
+  /** 放開手上的物件：在面前落下；isToss = 輕輕往前丟 */
   release(isToss = false) {
     if (!this.held || this.drinking) return
-    this.discard(this.held, isToss)
+    this.discard(this.held, isToss ? 2.6 : 0)
     if (isToss) this.onAction?.('toss')
   }
 
-  /** 丟掉一個物件（手上的、背包裡的、背包視窗游標上的） */
-  discard(item, isToss = false) {
+  /** 丟掉一個物件（手上的、背包裡的、背包視窗游標上的）；speed = 往前丟的速度（公尺 / 秒，0 = 放開落下） */
+  discard(item, speed = 0) {
     if (item === this.held) this.held = null
-    this.stowing = this.stowing.filter(s => s.item !== item)
     this.inventory.remove(item)
     const { camera } = this
     const { object, type } = item
@@ -204,23 +202,11 @@ export class ItemManager {
     object.quaternion.setFromEuler(new THREE.Euler(0.15 + Math.random() * 0.25, this.player.yaw, Math.random() * 0.4 - 0.2, 'YXZ'))
     object.scale.setScalar(1)
     this._addToWorld(item)
-    const v = this._v.copy(forward).multiplyScalar(isToss ? 2.6 : 0.35).add(this.player.velocity)
-    v.y += isToss ? 1 : 0
+    const v = this._v.copy(forward).multiplyScalar(speed || 0.35).add(this.player.velocity)
+    v.y += speed ? 1 : 0
     item.body.setLinvel(v, true)
-    if (isToss) item.body.setAngvel({ x: Math.random() * 4 - 2, y: 0, z: Math.random() * 4 - 2 }, true)
+    if (speed) item.body.setAngvel({ x: Math.random() * 4 - 2, y: 0, z: Math.random() * 4 - 2 }, true)
     this.onChange?.()
-  }
-
-  /** 背包視窗的「手上」那一格：換成 item（null = 空手），回傳原本拿著的 */
-  swapHeld(item) {
-    const before = this.held
-    if (before) this._hide(before)
-    this.held = null
-    if (item) {
-      this._hold(item)
-    }
-    this.onChange?.()
-    return before
   }
 
   /** 每個畫面：物理、手上的物件跟著鏡頭、找出對準的物件；isActive = 可以互動（不是選單、沒有打開背包） */
@@ -232,13 +218,13 @@ export class ItemManager {
       item.object.position.copy(item.body.translation())
       item.object.quaternion.copy(item.body.rotation())
     })
-    this._updateStowing(delta)
     if (this.held) {
       this._followCamera(this.held, delta)
       if (this.drinking && isActive) this._drink(delta)
     }
     this.items.forEach(item => this._updateFire(item))
     this._setTarget(isActive && !this.drinking ? this._findTarget() : null)
+    this._updateHold(delta, isActive)
     this._updateNear()
   }
 
@@ -287,28 +273,77 @@ export class ItemManager {
     this.onAction?.('putTorch')
   }
 
-  /** 拿到手上；from = 原本在世界的位置（沒有 = 從背包拿出來，由下往上） */
-  _hold(item, from = null) {
-    if (this.held && this.held !== item) this._hide(this.held)
-    this.stowing = this.stowing.filter(s => s.item !== item)
-    item.pick = 0 // 0 → 1：移到手上
-    item.from = from
-    this.held = item
-    this.scene.add(item.object)
-    this.onChange?.()
+  /** 拿起對準的物件、牆上的火把；手上有東西就跟它交換位置（火把換火把 = 插上火把台；別的東西不能插在牆上，落在面前） */
+  _take(target) {
+    const { held } = this
+    this._setTarget(null)
+    const item = target.object ? target : this._takeTorch(target)
+    const { bracket } = item
+    const from = { position: item.object.position.clone(), quaternion: item.object.quaternion.clone() }
+    if (item.body) this.physics.removeBody(item.body)
+    item.body = null
+    item.bracket = null
+    if (held && bracket && ITEM_TYPES[held.type].isTorch) this._putTorch(bracket)
+    else if (held && bracket) this.release()
+    else if (held) {
+      this.held = null
+      this.inventory.remove(held)
+      held.object.scale.setScalar(1)
+      held.object.position.copy(from.position).y += ITEM_TYPES[held.type].bottom
+      held.object.quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, this.player.yaw)
+      this._addToWorld(held)
+    }
+    this.inventory.swap(this.selected, item)
+    this.syncHand(from)
+    this.onAction?.(bracket ? 'takeTorch' : held ? 'swap' : 'pick')
   }
 
-  /** 空出手：不在背包裡的收進背包，滿了就丟在地上 */
-  _emptyHand() {
-    if (!this.isLoose || this.inventory.add(this.held)) return
-    this.release()
+  /** 開始讀條；讀完執行 run */
+  _startHold(name, run) {
+    this.holding = { name, run, time: 0, item: this.held, target: this.target }
   }
 
-  /** 手上的收起來（已經在背包裡的） */
-  _putAway() {
-    this._hide(this.held)
-    this.held = null
+  /** 讀條：換了物件、點火時移開準心、打開背包或選單就取消 */
+  _updateHold(delta, isActive) {
+    const { holding } = this
+    if (!holding) return
+    if (!isActive || holding.item !== this.held || (holding.target && holding.target !== this.target)) {
+      this.stopHold()
+      return
+    }
+    holding.time += delta
+    if (!holding.run) {
+      this.onHold?.(Math.min(1, holding.time / THROW.max), holding.name, THROW.min / THROW.max)
+      return
+    }
+    this.onHold?.(Math.min(1, holding.time / HOLD_TIME), holding.name)
+    if (holding.time < HOLD_TIME) return
+    this.stopHold()
+    holding.run()
+  }
+
+  _startDrink() {
+    this.drinking = { time: 0, gulps: 0 }
+    this.held.pick = 1
+    this.sounds?.pop()
+  }
+
+  /** 手上的火把點燃、熄滅：換成另一種的模型 */
+  _changeTorch(type, action) {
+    const item = this.held
+    const { object } = this._create(type)
+    this.items.pop() // 只要新的模型，換到原本的物件上
+    this._hide(item)
+    item.object.traverse(obj => obj.geometry?.dispose())
+    if (item.fire) this.torchLights.remove(item.fire)
+    item.fire = null
+    item.type = type
+    item.object = object
+    item.pick = 1
+    item.from = null
+    this.scene.add(object)
     this.onChange?.()
+    this.onAction?.(action)
   }
 
   /** 從畫面上拿掉（在背包裡） */
@@ -366,20 +401,6 @@ export class ItemManager {
     this.onAction?.('drink')
   }
 
-  /** 剛拿起的物件：飛向自己、縮小，進了背包就看不到 */
-  _updateStowing(delta) {
-    if (!this.stowing.length) return
-    const bag = new THREE.Vector3(0.12, -0.4, -0.25).applyQuaternion(this.camera.quaternion).add(this.camera.position)
-    this.stowing = this.stowing.filter(s => {
-      s.t = Math.min(1, s.t + delta / 0.25)
-      s.item.object.position.lerpVectors(s.from.position, bag, s.t * s.t)
-      s.item.object.scale.setScalar(1 - 0.7 * s.t)
-      if (s.t < 1) return true
-      this._hide(s.item)
-      return false
-    })
-  }
-
   /** 燒著的火把：看得到時有火焰與燈光（收在背包裡沒有），位置跟著物件 */
   _updateFire(item) {
     const { flame } = ITEM_TYPES[item.type]
@@ -404,25 +425,26 @@ export class ItemManager {
     else fire.light.copy(fire.position).y += 0.25
   }
 
-  /** 準心附近、拿得到、沒被擋住的：物件、牆上的火把；手上拿著火把時，還有空的火把台 */
+  /** 準心附近、拿得到、沒被擋住的東西（_nearby 的其中一個） */
   _findTarget() {
     const { camera } = this
     const forward = this._forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
     let best = null
     let bestOff = Infinity
-    const check = (target, position, aim = this.aim) => {
+    const check = (target, position, aim = this.aim, cover = 0.15) => {
       const to = this._v.subVectors(position, camera.position)
       const dist = to.length()
       const along = to.dot(forward)
       if (dist > this.reach || along <= 0) return
       const off = Math.sqrt(Math.max(0, dist * dist - along * along))
       if (off > aim || off > bestOff) return
-      if (this.physics.distance(camera.position, to.divideScalar(dist), dist) < dist - 0.15) return // 隔著牆、石頭
+      if (this.physics.distance(camera.position, to.divideScalar(dist), dist) < dist - cover) return // 隔著牆、石頭
       best = target
       bestOff = off
     }
     this._nearby().forEach(target => {
       if (target.object) check(target, target.object.position, ITEM_TYPES[target.type].aim)
+      else if (!target.prop) check(target, target.position, 0.45, FIRE_RADIUS)
       else {
         const { bottom, aim } = ITEM_TYPES[torchType(target)]
         check(target, this._box.set(0, bottom, 0).applyMatrix4(target.matrix), aim)
@@ -431,27 +453,37 @@ export class ItemManager {
     return best
   }
 
-  /** 附近可以互動的東西：地上、火把台上的物件，牆上的火把；手上拿著火把時，還有空的火把台 */
+  /** 附近可以互動的東西：地上、火把台上的物件，牆上的火把；拿著火把時有空的火把台，拿著熄滅的火把時有篝火、火盆 */
   _nearby() {
     const { x, z } = this.camera.position
     const isClose = p => Math.hypot(p.x - x, p.z - z) < this.nearRange
     const items = this.items.filter(item => (item.body || item.bracket) && isClose(item.object.position))
-    const isHoldingTorch = !!this.held && ITEM_TYPES[this.held.type].isTorch
-    const torches = this.dungeon.torches.filter(torch => torch.prop && isClose(torch.position) && (!torch.isTaken || (isHoldingTorch && !this.items.some(item => item.bracket === torch))))
-    return [...items, ...torches]
+    const held = this.held?.type
+    const isHoldingTorch = !!held && ITEM_TYPES[held].isTorch
+    const isUsable = torch => {
+      if (!torch.prop) return held === 'deadTorch'
+      return !torch.isTaken || (isHoldingTorch && !this.items.some(item => item.bracket === torch))
+    }
+    return [...items, ...this.dungeon.torches.filter(torch => isClose(torch.position) && isUsable(torch))]
   }
 
-  /** 附近有沒有東西（同一個圖塊裡的才算，牆另一邊的不算） */
+  /** 準心的提示：'' = 附近沒有東西、'near' = 附近有、'seen' = 在畫面裡看得到；同一個圖塊裡的才算，牆另一邊的不算 */
   _updateNear() {
-    const { x, z } = this.camera.position
-    const cell = this.dungeon.getCell(x, z)
-    const isNear = this._nearby().some(({ object, position }) => {
-      const p = object?.position ?? position
-      return this.dungeon.getCell(p.x, p.z) === cell
-    })
-    if (isNear === this.isNear) return
-    this.isNear = isNear
-    this.onNear?.(isNear)
+    const { camera } = this
+    const cell = this.dungeon.getCell(camera.position.x, camera.position.z)
+    const places = this._nearby().map(({ object, position }) => object?.position ?? position).filter(p => this.dungeon.getCell(p.x, p.z) === cell)
+    camera.updateMatrixWorld()
+    const isSeen = p => {
+      const { x, y, z } = this._v.copy(p).project(camera)
+      if (Math.abs(x) > 1 || Math.abs(y) > 1 || z > 1) return false
+      const to = this._v.subVectors(p, camera.position)
+      const dist = to.length()
+      return this.physics.distance(camera.position, to.divideScalar(dist), dist) > dist - FIRE_RADIUS
+    }
+    const near = !places.length ? '' : places.some(isSeen) ? 'seen' : 'near'
+    if (near === this.near) return
+    this.near = near
+    this.onNear?.(near)
   }
 
   _setTarget(target) {
@@ -463,9 +495,9 @@ export class ItemManager {
     show(this.target, false)
     show(target, true)
     this.target = target
-    const isTorch = !!target && !target.object
+    const isTorch = !!target?.prop
     this.torchOutline.visible = isTorch
-    this.onTarget?.(!target ? '' : target.isTaken ? '火把台' : ITEM_TYPES[target.object ? target.type : torchType(target)].name)
+    this.onTarget?.(!target ? '' : target.isTaken ? '火把台' : target.name ?? ITEM_TYPES[target.object ? target.type : torchType(target)].name)
     if (!isTorch) return
     this.torchOutline.material.opacity = target.isTaken ? 0.3 : 1 // 空的火把台：半透明的火把形狀，表示可以放這裡
     this.torchOutline.matrix.copy(target.matrix)

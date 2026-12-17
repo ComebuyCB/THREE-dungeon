@@ -7,22 +7,22 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
 
 /**
  * 遊戲物件的種類。要新增一種，在 ITEM_TYPES 加一筆：
- *   name：顯示的名字；radius：放置時要留的空間（公尺）；bottom：原點到底部的距離（公尺）
+ *   name：顯示的名字；note：背包裡的敘述；radius：放置時要留的空間（公尺）；bottom：原點到底部的距離（公尺）
  *   aim：準心離多近算對準（公尺，不填 = ItemManager 的 aim）
  *   materials()：自己的材質（同一種共用，會接上火把的燈光）；沒有這個 = 用地下城的材質
  *   iconMaterials()：畫背包圖示用的材質（不填 = materials()）
  *   build(materials, prop)：回傳 THREE.Object3D，原點在重心附近，對準時的外框叫 'outline'；prop = 從牆上拿下來的那一支（propPool 的樣板）
  *   shapes(RAPIER)：物理形狀 ColliderDesc[]
  *   hold：拿在手上時在鏡頭前的位置與轉向（畫面右下）
- *   drink：右鍵可以喝；喝完變成哪一種
+ *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
  */
 export const ITEM_TYPES = {
-  redPotion: { name: '紅色藥水', drink: 'emptyBottle', ...bottle(true) },
-  emptyBottle: { name: '空瓶', ...bottle(false) },
-  torch: { name: '火把', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
-  deadTorch: { name: '熄滅的火把', ...torch(false) },
+  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(true) },
+  emptyBottle: { name: '空瓶', note: '喝完剩下的瓶子，不能再喝。', ...bottle(false) },
+  torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，按住右鍵可以熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
+  deadTorch: { name: '火把（熄滅）', note: '對著篝火或火盆按住右鍵可以復燃。', ...torch(false) },
 }
 
 /**

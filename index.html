@@ -69,20 +69,21 @@
     </div>
   </div>
 
-  <!-- 左下角：操作說明（選單、遊戲中都顯示） -->
+  <!-- 左下角：操作說明（按 Esc 打開選單時才顯示） -->
   <ul class="index_keys">
     <li><kbd>W A S D</kbd>移動</li>
     <li><kbd>Shift</kbd>跑步</li>
     <li><kbd>C</kbd>蹲著慢走（切換）</li>
-    <li><kbd>E</kbd>拿起（手上有東西就放進背包）</li>
-    <li><kbd>Q</kbd>背包</li>
-    <li><kbd>1 ～ 5</kbd>拿出背包第一排 / 收起來</li>
-    <li><kbd>左鍵</kbd>丟出手上的物品</li>
-    <li><kbd>右鍵</kbd>使用手上的物品</li>
+    <li><kbd>右鍵</kbd>拿起、交換、放置</li>
+    <li><kbd>按住右鍵</kbd>使用手上的物品</li>
+    <li><kbd>按住左鍵</kbd>扔出（越久越遠）</li>
+    <li><kbd>Q</kbd>丟下手上的物品</li>
+    <li><kbd>E</kbd>背包</li>
+    <li><kbd>1 ～ 5</kbd>切換手上的物品（或滾輪）</li>
     <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
   </ul>
 
-  <!-- 教學的指引清單（tutorial.js）：教學中取代操作說明 -->
+  <!-- 教學的指引清單（tutorial.js） -->
   <div class="index_tutorial js-tutorial">
     <h2 class="index_tutorial-title js-tutorial-title" aria-live="polite"></h2>
     <ul class="index_tutorial-list js-tutorial-list"></ul>
@@ -94,14 +95,15 @@
     <div class="index_bag-box" role="dialog" aria-label="背包">
       <h2 class="index_bag-title">背包</h2>
       <div class="index_bag-cells js-bag-cells"></div>
-      <div class="index_bag-hand is_hide"><span>手上</span><div class="js-bag-hand"></div></div>
       <p class="index_bag-name js-bag-name"></p>
+      <p class="index_bag-note js-bag-note"></p>
     </div>
     <div class="index_bag-cursor js-bag-cursor"></div>
   </div>
 
-  <!-- 準心（附近有可以互動的東西時變成實心白點）、對準的東西的名字（itemManager.js） -->
+  <!-- 準心（附近有可以互動的東西時半透明，看得到時變白色，平常不顯示）、按住滑鼠的讀條、對準的東西的名字（itemManager.js） -->
   <div class="index_aim js-aim"></div>
+  <div class="index_hold js-hold"><span></span><i></i></div>
   <p class="index_prompt is_hide js-prompt"></p>
 
   <!-- 左上角：小地圖（北在上、東在右）、種子與目前所在的圖塊；右側是設定面板（settingsPanel.js） -->
