@@ -1,0 +1,106 @@
+import * as THREE from 'three'
+
+/**
+ * TorchSounds：有點燃的火把、火盆發出的燃燒聲（3D 音效，越近越大聲）
+ * 整個地下城有幾百個火源，只讓離玩家 range 公尺內最近的 maxCount 個發聲
+ * 距離衰減用線性模式：到 range 剛好變成 0，所以開始 / 停止播放時聽不出來
+ * 每個火源有自己的音量（火把 0.1、火盆 0.2），master = 整體倍率（設定面板）
+ *
+ * 瀏覽器要使用者操作後才能播放聲音：在點「進入」時呼叫 resume()
+ */
+export class TorchSounds {
+  constructor(options) {
+    const def = {
+      scene: null,
+      camera: null, // 聽者（AudioListener 掛在鏡頭上）
+      url: '', // 聲音檔
+      range: 12, // 多遠以內聽得到（公尺）
+      refDistance: 1.5, // 這個距離以內是原本的音量
+      maxCount: 12, // 同時播放的上限
+    }
+
+    // 1. merge options
+    Object.keys(def).forEach(k => {
+      if (options?.[k] !== undefined) def[k] = options[k]
+    })
+
+    // 2. assign public config
+    Object.assign(this, def)
+
+    // 3. internal state
+    this.listener = new THREE.AudioListener()
+    this.camera.add(this.listener)
+    this.group = new THREE.Group()
+    this.group.name = 'torchSounds'
+    this.scene.add(this.group)
+    this.buffer = null
+    this.sources = [] // { position: THREE.Vector3, volume: number }
+    this.playing = new Map() // source → PositionalAudio
+    this.pool = []
+    new THREE.AudioLoader().load(this.url, buffer => (this.buffer = buffer))
+  }
+
+  // public
+
+  /** 換一批火源（重新生成地下城時）：{ position, volume } */
+  setSources(list) {
+    this.playing.forEach(audio => this._release(audio))
+    this.playing.clear()
+    this.sources = list
+  }
+
+  /** 整體音量倍率（0 = 靜音） */
+  setMaster(volume) {
+    this.listener.setMasterVolume(volume)
+  }
+
+  /** 使用者操作後呼叫：解除瀏覽器的自動播放限制 */
+  resume() {
+    if (this.listener.context.state !== 'running') this.listener.context.resume()
+  }
+
+  /** 每個畫面：留下最近的幾個、停掉離開範圍的 */
+  update(cameraPos) {
+    if (!this.buffer || this.listener.context.state !== 'running') return
+    const wanted = this.sources
+      .map(source => ({ source, d: source.position.distanceTo(cameraPos) }))
+      .filter(o => o.d < (this.playing.has(o.source) ? this.range + 1 : this.range)) // 已在播的多留 1 m，避免在邊界反覆開關
+      .sort((a, b) => a.d - b.d)
+      .slice(0, this.maxCount)
+    const keep = new Set(wanted.map(o => o.source))
+    this.playing.forEach((audio, source) => {
+      if (keep.has(source)) return
+      this._release(audio)
+      this.playing.delete(source)
+    })
+    wanted.forEach(({ source }) => {
+      if (this.playing.has(source)) return
+      const audio = this.pool.pop() ?? this._createAudio()
+      audio.position.copy(source.position)
+      audio.setVolume(source.volume)
+      audio.offset = Math.random() * this.buffer.duration // 每個從不同地方開始播，聽起來不會整齊同步
+      this.group.add(audio)
+      audio.play()
+      this.playing.set(source, audio)
+    })
+  }
+
+  // internal
+
+  _createAudio() {
+    const audio = new THREE.PositionalAudio(this.listener)
+    audio.setBuffer(this.buffer)
+    audio.setLoop(true)
+    audio.setDistanceModel('linear')
+    audio.setRefDistance(this.refDistance)
+    audio.setMaxDistance(this.range)
+    audio.setRolloffFactor(1)
+    return audio
+  }
+
+  _release(audio) {
+    if (audio.isPlaying) audio.stop()
+    this.group.remove(audio)
+    this.pool.push(audio)
+  }
+}

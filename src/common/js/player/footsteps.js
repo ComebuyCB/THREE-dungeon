@@ -1,0 +1,148 @@
+import * as THREE from 'three'
+
+/**
+ * Footsteps：腳步聲
+ * 沒有給音檔時用 Web Audio 即時合成（石板地）：
+ *   腳跟：低沉的悶響（低通雜訊 + 往下掉音高的低頻正弦波）+ 鞋底擦地（帶通雜訊），最後整體過低通（悶）
+ *   腳尖：腳跟之後 50 ~ 80 ms，比較輕的第二下
+ *   碎石：落地後幾十毫秒內幾個很短的高頻小聲響
+ * 每一步的音高、音色、音量都隨機變化一點，左右腳稍微偏左 / 偏右
+ * 給了音檔（urls）且載入完成：改成每步隨機挑一個音檔播放（播放速度稍微隨機）
+ *
+ * 跟 TorchSounds 共用 three.js 的 AudioContext（同一個 resume 就能播放）
+ */
+export class Footsteps {
+  constructor(options) {
+    const def = {
+      urls: [], // 腳步音檔（例如 ['./src/sound/step_01.mp3', ...]）；空 = 用合成的
+      volume: 1, // 音量倍率
+    }
+
+    // 1. merge options
+    Object.keys(def).forEach(k => {
+      if (options?.[k] !== undefined) def[k] = options[k]
+    })
+
+    // 2. assign public config
+    Object.assign(this, def)
+
+    // 3. internal state
+    this.ctx = THREE.AudioContext.getContext()
+    this.master = this.ctx.createGain()
+    this.master.connect(this.ctx.destination)
+    this.muffle = this.ctx.createBiquadFilter() // 合成的聲音整體再過一道低通：比較悶（音檔不經過這裡）
+    this.muffle.type = 'lowpass'
+    this.muffle.frequency.value = 900
+    this.muffle.Q.value = 0.5
+    this.muffle.connect(this.master)
+    this.noise = this._createNoise()
+    this.buffers = []
+    this.isLeft = false
+    this.setVolume(this.volume)
+    if (this.urls.length) this._loadSamples()
+  }
+
+  // public
+
+  setVolume(volume) {
+    this.volume = volume
+    this.master.gain.value = volume
+  }
+
+  /**
+   * 踩一步：isRun = 跑步（音量 1.25 倍、碎石聲多一點）、isCrouch = 蹲著慢走（音量 0.2 倍）
+   */
+  step({ isRun = false, isCrouch = false } = {}) {
+    if (this.ctx.state !== 'running') return
+    this.isLeft = !this.isLeft
+    const pan = this.ctx.createStereoPanner()
+    pan.pan.value = (this.isLeft ? -1 : 1) * rand(0.08, 0.18)
+    const level = this.ctx.createGain()
+    level.gain.value = isCrouch ? 0.2 : isRun ? 1.25 : 1
+    const t = this.ctx.currentTime + 0.005
+    const isSample = this.buffers.length > 0
+    pan.connect(level).connect(isSample ? this.master : this.muffle)
+    if (isSample) {
+      this._playSample(pan, t, isRun)
+      return
+    }
+    const weight = rand(0.85, 1.1)
+    this._impact(pan, t, weight, rand(0.8, 0.95))
+    this._impact(pan, t + rand(0.05, 0.08) * (isRun ? 0.7 : 1), weight * rand(0.3, 0.45), rand(0.9, 1.05)) // 腳尖
+    this._grit(pan, t + 0.01, isRun ? rand(4, 8) : rand(2, 5))
+  }
+
+  // internal
+
+  /** 一下落地：低頻悶響 + 擦地聲；tone = 音高倍率 */
+  _impact(out, t, weight, tone) {
+    const ctx = this.ctx
+    // 悶響：低通雜訊
+    this._noiseBurst(out, t, { type: 'lowpass', freq: 140 * tone, q: 1, gain: 1.2 * weight, attack: 0.004, decay: 0.11 })
+    // 鞋底擦地：帶通雜訊
+    this._noiseBurst(out, t, { type: 'bandpass', freq: rand(500, 900) * tone, q: 0.8, gain: 0.14 * weight, attack: 0.003, decay: 0.05 })
+    // 身體重量：往下掉音高的低頻
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(70 * tone, t)
+    osc.frequency.exponentialRampToValueAtTime(36 * tone, t + 0.09)
+    gain.gain.setValueAtTime(0.0001, t)
+    gain.gain.exponentialRampToValueAtTime(0.45 * weight, t + 0.005)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.1)
+    osc.connect(gain).connect(out)
+    osc.start(t)
+    osc.stop(t + 0.12)
+  }
+
+  /** 碎石：幾個很短的高頻小聲響 */
+  _grit(out, t, count) {
+    for (let k = 0; k < Math.round(count); k++) {
+      this._noiseBurst(out, t + rand(0, 0.06), { type: 'bandpass', freq: rand(900, 1800), q: 0.7, gain: rand(0.03, 0.08), attack: 0.001, decay: rand(0.008, 0.02) })
+    }
+  }
+
+  /** 一段濾波後的雜訊，指數衰減 */
+  _noiseBurst(out, t, { type, freq, q, gain, attack, decay }) {
+    const ctx = this.ctx
+    const src = ctx.createBufferSource()
+    src.buffer = this.noise
+    const filter = ctx.createBiquadFilter()
+    filter.type = type
+    filter.frequency.value = freq
+    filter.Q.value = q
+    const env = ctx.createGain()
+    env.gain.setValueAtTime(0.0001, t)
+    env.gain.exponentialRampToValueAtTime(gain, t + attack)
+    env.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay * 4)
+    src.connect(filter).connect(env).connect(out)
+    const length = attack + decay * 4 + 0.02
+    src.start(t, Math.random() * (this.noise.duration - length), length)
+  }
+
+  _playSample(out, t, isRun) {
+    const src = this.ctx.createBufferSource()
+    src.buffer = this.buffers[Math.floor(Math.random() * this.buffers.length)]
+    src.playbackRate.value = rand(0.92, 1.08)
+    const gain = this.ctx.createGain()
+    gain.gain.value = rand(0.8, 1)
+    src.connect(gain).connect(out)
+    src.start(t)
+  }
+
+  _createNoise() {
+    const buffer = this.ctx.createBuffer(1, this.ctx.sampleRate, this.ctx.sampleRate)
+    const data = buffer.getChannelData(0)
+    for (let k = 0; k < data.length; k++) data[k] = Math.random() * 2 - 1
+    return buffer
+  }
+
+  _loadSamples() {
+    const loader = new THREE.AudioLoader()
+    this.urls.forEach(url => loader.load(url, buffer => this.buffers.push(buffer)))
+  }
+}
+
+function rand(min, max) {
+  return min + Math.random() * (max - min)
+}

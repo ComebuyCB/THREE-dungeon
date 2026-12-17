@@ -1,0 +1,112 @@
+import { createRandom } from './random.js'
+
+/**
+ * 四個方向（見 SPEC.md「單位與座標」）：北 = +z、東 = -x
+ * bit = 開口遮罩的位元；x / z = 往外的世界方向；di / dj = 格子座標的鄰居（i 往東、j 往北）
+ */
+export const DIRS = [
+  { key: 'N', bit: 1, x: 0, z: 1, di: 0, dj: 1 },
+  { key: 'E', bit: 2, x: -1, z: 0, di: 1, dj: 0 },
+  { key: 'S', bit: 4, x: 0, z: -1, di: 0, dj: -1 },
+  { key: 'W', bit: 8, x: 1, z: 0, di: -1, dj: 0 },
+]
+
+/** 4 種圖塊不轉向時的開口遮罩 */
+export const TILE_TYPES = {
+  X: 1 | 2 | 4 | 8, // 十字：4 個開口
+  T: 1 | 2 | 8, // T：北、東、西（南邊封住）
+  I: 1 | 4, // 直通：北、南
+  L: 1 | 2, // 轉角：北、東
+}
+
+// 繞 +y 轉 +90°（rotation.y += π/2）時開口的方向：N → W → S → E → N
+const ROTATE_ORDER = [1, 8, 4, 2]
+
+/** 開口遮罩轉 steps 次 90° */
+export function rotateMask(mask, steps) {
+  let out = 0
+  ROTATE_ORDER.forEach((bit, k) => {
+    if (mask & bit) out |= ROTATE_ORDER[(k + steps) % 4]
+  })
+  return out
+}
+
+/** 開口遮罩 → { type, rotation }（4 種圖塊之一 + 轉幾次 90°）；開口不到 2 個 = null */
+export function classifyMask(mask) {
+  for (const [type, base] of Object.entries(TILE_TYPES)) {
+    for (let rotation = 0; rotation < 4; rotation++) {
+      if (rotateMask(base, rotation) === mask) return { type, rotation }
+    }
+  }
+  return null
+}
+
+/** 開口數 */
+export function countOpenings(mask) {
+  return DIRS.filter(d => mask & d.bit).length
+}
+
+/**
+ * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、每塊 2 ~ 4 個開口、全部連通
+ * @returns {{ size, tileSize, seed, cells: { i, j, n, mask, type, rotation, x, z }[] }}
+ *   cells 依編號排列（n = j × size + i + 1）；x / z = 圖塊中心的世界座標
+ */
+export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance = 0.25 } = {}) {
+  const rng = createRandom(seed)
+  const index = (i, j) => j * size + i
+
+  // 1. 內部的邊：往東（a 的東邊 = b 的西邊）、往北（a 的北邊 = b 的南邊）
+  const edges = []
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      if (i + 1 < size) edges.push({ a: index(i, j), b: index(i + 1, j), bitA: 2, bitB: 8, isOpen: false })
+      if (j + 1 < size) edges.push({ a: index(i, j), b: index(i, j + 1), bitA: 1, bitB: 4, isOpen: false })
+    }
+  }
+  rng.shuffle(edges)
+
+  // 2. 隨機生成樹：保證全部連通
+  const parent = Array.from({ length: size * size }, (_, k) => k)
+  const find = k => (parent[k] === k ? k : (parent[k] = find(parent[k])))
+  edges.forEach(edge => {
+    const ra = find(edge.a)
+    const rb = find(edge.b)
+    if (ra === rb) return
+    parent[ra] = rb
+    edge.isOpen = true
+  })
+
+  // 3. 其他的邊有機率打開：形成環路
+  edges.forEach(edge => {
+    if (!edge.isOpen && rng.chance(loopChance)) edge.isOpen = true
+  })
+
+  // 4. 開口不到 2 個的圖塊：再打開一條通往鄰居的邊（優先接到同樣開口不夠的鄰居）
+  const masks = new Array(size * size).fill(0)
+  const openEdge = edge => {
+    edge.isOpen = true
+    masks[edge.a] |= edge.bitA
+    masks[edge.b] |= edge.bitB
+  }
+  edges.filter(edge => edge.isOpen).forEach(openEdge)
+  let isChanged = true
+  while (isChanged) {
+    isChanged = false
+    masks.forEach((mask, k) => {
+      if (countOpenings(mask) >= 2) return
+      const closed = edges.filter(edge => !edge.isOpen && (edge.a === k || edge.b === k))
+      const other = edge => (edge.a === k ? edge.b : edge.a)
+      const needy = closed.filter(edge => countOpenings(masks[other(edge)]) < 2)
+      openEdge(rng.pick(needy.length ? needy : closed))
+      isChanged = true
+    })
+  }
+
+  // 5. 每塊的種類、轉向、世界座標
+  const cells = masks.map((mask, k) => {
+    const i = k % size
+    const j = Math.floor(k / size)
+    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize }
+  })
+  return { size, tileSize, seed, cells }
+}

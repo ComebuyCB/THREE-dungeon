@@ -1,0 +1,189 @@
+import * as THREE from 'three'
+
+/**
+ * FirstPersonController：第一人稱走路（沒有跳躍、沒有戰鬥）
+ * - 滑鼠鎖定（Pointer Lock）後用滑鼠看四周；WASD 移動、Shift 跑步、C 切換蹲著慢走（再按一次或跑步就站起來）
+ * - 地板平坦（y = 0），碰撞只算水平面：玩家是半徑 radius 的圓，跟方框（牆）、圓（擺設）推開
+ * - 走路時鏡頭微微上下晃
+ */
+export class FirstPersonController {
+  constructor(options) {
+    const def = {
+      camera: null, // THREE.PerspectiveCamera
+      domElement: null, // 點了要鎖定滑鼠的元素（renderer 的 canvas）
+      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r }]
+      onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
+      onStep: null, // ({ isRun, isCrouch }) → 踩一步（鏡頭晃動每個週期一次、在最低點；腳步聲用）
+      onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
+      eyeHeight: 1.65, // 眼睛高度（公尺）
+      radius: 0.3, // 身體半徑（公尺）
+      walkSpeed: 2.2, // 走路速度（公尺 / 秒）
+      runSpeed: 4.2, // 跑步速度（公尺 / 秒）
+      crouchKey: 'KeyC', // 切換蹲著慢走
+      crouchEyeHeight: 1.1, // 蹲著時的眼睛高度（公尺）
+      crouchSpeedScale: 0.75, // 蹲著走的速度 = 走路速度 × 這個倍率（步伐節奏也跟著變慢）
+      accel: 10, // 加速、減速的快慢
+      sensitivity: 0.0022, // 滑鼠靈敏度（弧度 / 像素）
+      bob: { amount: 0.035, stride: 0.75 }, // 走路晃動：上下幅度（公尺）、一步多長（公尺）
+    }
+
+    // 1. merge options
+    Object.keys(def).forEach(k => {
+      if (def[k]?.constructor === Object) {
+        Object.assign(def[k], options?.[k])
+      } else if (options?.[k] !== undefined) {
+        def[k] = options[k]
+      }
+    })
+
+    // 2. assign public config
+    Object.assign(this, def)
+
+    // 4. setup runtime state
+    this.position = new THREE.Vector3() // 腳底位置
+    this.velocity = new THREE.Vector3()
+    this.yaw = 0 // 0 = 看 -z（南）；往左轉為正
+    this.pitch = 0
+    this.keys = new Set()
+    this.isLocked = false
+    this.bobPhase = 0
+    this.isCrouch = false
+    this.eye = this.eyeHeight // 目前的眼睛高度（蹲下 / 站起來時平滑過去）
+    this._move = new THREE.Vector3()
+
+    // 5. init
+    this.init()
+  }
+
+  init() {
+    this.camera.rotation.order = 'YXZ'
+    this.bindEvents()
+  }
+
+  bindEvents() {
+    document.addEventListener('keydown', e => {
+      const tag = e.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return // 在設定面板打字
+      this.keys.add(e.code)
+      if (e.code === this.crouchKey && !e.repeat) this.setCrouch(!this.isCrouch)
+    })
+    document.addEventListener('keyup', e => this.keys.delete(e.code))
+    window.addEventListener('blur', () => this.keys.clear())
+    document.addEventListener('mousemove', e => {
+      if (!this.isLocked) return
+      this.yaw -= e.movementX * this.sensitivity
+      this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * this.sensitivity, -1.45, 1.45)
+    })
+    document.addEventListener('pointerlockchange', () => {
+      this.isLocked = document.pointerLockElement === this.domElement
+      if (!this.isLocked) this.keys.clear()
+      this.onLockChange?.(this.isLocked)
+    })
+  }
+
+  // public
+
+  /** 鎖定滑鼠（要由點擊等使用者操作觸發） */
+  lock() {
+    this.domElement.requestPointerLock()
+  }
+
+  /** 蹲下（慢走、鏡頭變低、腳步聲小）/ 站起來 */
+  setCrouch(isCrouch) {
+    if (this.isCrouch === isCrouch) return
+    this.isCrouch = isCrouch
+    this.onCrouchChange?.(isCrouch)
+  }
+
+  /** 直接放到 (x, z)，面向 yaw */
+  setPose(x, z, yaw = this.yaw, pitch = 0) {
+    this.position.set(x, 0, z)
+    this.velocity.set(0, 0, 0)
+    this.yaw = yaw
+    this.pitch = pitch
+    this._applyCamera(0)
+  }
+
+  /** 每個畫面：移動、碰撞、更新鏡頭 */
+  update(delta) {
+    const k = this.keys
+    const forward = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0)
+    const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0)
+    const isRun = (k.has('ShiftLeft') || k.has('ShiftRight')) && forward > 0
+    if (isRun) this.setCrouch(false) // 跑步就站起來
+    const sin = Math.sin(this.yaw)
+    const cos = Math.cos(this.yaw)
+    // 前方 = (-sin, -cos)、右方 = (cos, -sin)
+    const move = this._move.set(-sin * forward + cos * strafe, 0, -cos * forward - sin * strafe)
+    const speed = isRun ? this.runSpeed : this.isCrouch ? this.walkSpeed * this.crouchSpeedScale : this.walkSpeed
+    if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed)
+    this.velocity.lerp(move, 1 - Math.exp(-this.accel * delta))
+
+    const before = this.position.clone()
+    this.position.addScaledVector(this.velocity, delta)
+    this._collide()
+    const moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
+    // 步伐節奏：走路 = 每 bob.stride 公尺半個週期；蹲著走速度慢，節奏自然變慢（0.75 倍）
+    // 跑步：步幅放大，讓節奏剛好是走路的 2 倍（不管跑步、走路速度設多少）
+    const runFactor = THREE.MathUtils.clamp((this.velocity.length() - this.walkSpeed) / Math.max(0.01, this.runSpeed - this.walkSpeed), 0, 1)
+    const runStride = this.runSpeed / this.walkSpeed / 2
+    this.bobPhase += (moved / (this.bob.stride * THREE.MathUtils.lerp(1, runStride, runFactor))) * Math.PI
+    const step = Math.floor((this.bobPhase - Math.PI * 1.5) / (Math.PI * 2)) // 晃動每一個週期踩一步，落在最低點
+    if (step !== this._lastStep) {
+      this._lastStep = step
+      this.onStep?.({ isRun: runFactor > 0.5, isCrouch: this.isCrouch })
+    }
+    const eyeTarget = this.isCrouch ? this.crouchEyeHeight : this.eyeHeight
+    this.eye += (eyeTarget - this.eye) * (1 - Math.exp(-8 * delta))
+    this._applyCamera(Math.min(1, this.velocity.length() / this.walkSpeed) * (this.isCrouch ? 0.6 : 1))
+  }
+
+  // internal
+
+  _applyCamera(bobWeight) {
+    const bob = Math.sin(this.bobPhase) * this.bob.amount * bobWeight
+    this.camera.position.set(this.position.x, this.eye + bob, this.position.z)
+    this.camera.rotation.set(this.pitch, this.yaw, 0)
+  }
+
+  /** 跟附近的碰撞推開（重複幾次，夾在兩個東西之間也推得乾淨） */
+  _collide() {
+    const list = this.getColliders?.(this.position.x, this.position.z) ?? []
+    const p = this.position
+    const r = this.radius
+    for (let iter = 0; iter < 3; iter++) {
+      list.forEach(c => {
+        if (c.type === 'circle') {
+          const dx = p.x - c.x
+          const dz = p.z - c.z
+          const min = r + c.r
+          const d = Math.hypot(dx, dz)
+          if (d >= min || d < 1e-6) return
+          p.x += (dx / d) * (min - d)
+          p.z += (dz / d) * (min - d)
+          return
+        }
+        const cx = THREE.MathUtils.clamp(p.x, c.minX, c.maxX)
+        const cz = THREE.MathUtils.clamp(p.z, c.minZ, c.maxZ)
+        const dx = p.x - cx
+        const dz = p.z - cz
+        const d = Math.hypot(dx, dz)
+        if (d >= r) return
+        if (d > 1e-6) {
+          p.x += (dx / d) * (r - d)
+          p.z += (dz / d) * (r - d)
+          return
+        }
+        // 中心已經在方框裡：往最近的邊推出去
+        const out = [
+          [c.minX - r - p.x, 0],
+          [c.maxX + r - p.x, 0],
+          [0, c.minZ - r - p.z],
+          [0, c.maxZ + r - p.z],
+        ].sort((a, b) => Math.abs(a[0] + a[1]) - Math.abs(b[0] + b[1]))[0]
+        p.x += out[0]
+        p.z += out[1]
+      })
+    }
+  }
+}

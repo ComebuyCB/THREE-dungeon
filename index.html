@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dungeon</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="src/common/css/index.css">
+  <!-- importmap：讓 import 'three' 指向 CDN，不需打包工具 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D 畫面（main.js 把 renderer 的 canvas 放進來） -->
+  <div id="stage" class="index_stage"></div>
+
+  <!-- 開始畫面：點按鈕鎖定滑鼠進入第一人稱；按 Esc 解除鎖定時再顯示 -->
+  <div id="startScreen" class="index_start">
+    <div class="index_start-box">
+      <h1 class="index_start-title">地下城</h1>
+      <ul class="index_start-keys">
+        <li><kbd>W A S D</kbd>移動</li>
+        <li><kbd>Shift</kbd>跑步</li>
+        <li><kbd>C</kbd>蹲著慢走（切換）</li>
+        <li><kbd>滑鼠</kbd>看四周</li>
+        <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
+        <li><kbd>R</kbd>重新生成地下城</li>
+        <li><kbd>Esc</kbd>暫停</li>
+      </ul>
+      <button id="startButton" class="index_start-btn" type="button">進入</button>
+    </div>
+  </div>
+
+  <!-- 左上角：小地圖（北在上、東在右）、種子與目前所在的圖塊；右側是設定面板（settingsPanel.js） -->
+  <div class="index_hud">
+    <canvas id="minimap" class="index_hud-map" width="180" height="180"></canvas>
+    <p class="index_hud-info js-hud-info"></p>
+  </div>
+
+  <script type="module" src="src/common/js/main.js"></script>
+</body>
+</html>
