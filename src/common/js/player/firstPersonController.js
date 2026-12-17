@@ -13,7 +13,7 @@ export class FirstPersonController {
       domElement: null, // 點了要鎖定滑鼠的元素（renderer 的 canvas）
       getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
-      onStep: null, // ({ isRun, isCrouch }) → 踩一步（鏡頭晃動每個週期一次、在最低點；腳步聲用）
+      onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（鏡頭晃動每個週期一次、在最低點；腳步聲用）
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
       eyeHeight: 1.65, // 眼睛高度（公尺）
       radius: 0.3, // 身體半徑（公尺）
@@ -21,10 +21,14 @@ export class FirstPersonController {
       runSpeed: 4.2, // 跑步速度（公尺 / 秒）
       crouchKey: 'KeyC', // 切換蹲著慢走
       crouchEyeHeight: 1.1, // 蹲著時的眼睛高度（公尺）
-      crouchSpeedScale: 0.75, // 蹲著走的速度 = 走路速度 × 這個倍率（步伐節奏也跟著變慢）
+      crouchSpeedScale: 0.65, // 蹲著走的速度 = 走路速度 × 這個倍率
+      // 每秒幾步（全速時；走得比較慢、被擋住時按比例變慢）
+      walkStepRate: 1.75,
+      runStepRate: 3.5,
+      crouchStepRate: 1.15,
       accel: 10, // 加速、減速的快慢
       sensitivity: 0.0022, // 滑鼠靈敏度（弧度 / 像素）
-      bob: { amount: 0.035, stride: 0.75 }, // 走路晃動：上下幅度（公尺）、一步多長（公尺）
+      bob: { amount: 0.035 }, // 走路晃動：上下幅度（公尺）；頻率跟著步伐
     }
 
     // 1. merge options
@@ -123,15 +127,17 @@ export class FirstPersonController {
     this.position.addScaledVector(this.velocity, delta)
     this._collide()
     const moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
-    // 步伐節奏：走路 = 每 bob.stride 公尺半個週期；蹲著走速度慢，節奏自然變慢（0.75 倍）
-    // 跑步：步幅放大，讓節奏剛好是走路的 2 倍（不管跑步、走路速度設多少）
+    // 步伐節奏：每種狀態「全速時每秒幾步」換算成「每公尺幾步」，再乘上實際移動的距離
+    // 走路 ↔ 跑步之間（加速、減速）用速度內插，節奏平順變化
     const runFactor = THREE.MathUtils.clamp((this.velocity.length() - this.walkSpeed) / Math.max(0.01, this.runSpeed - this.walkSpeed), 0, 1)
-    const runStride = this.runSpeed / this.walkSpeed / 2
-    this.bobPhase += (moved / (this.bob.stride * THREE.MathUtils.lerp(1, runStride, runFactor))) * Math.PI
+    const perMeter = this.isCrouch
+      ? this.crouchStepRate / Math.max(0.01, this.walkSpeed * this.crouchSpeedScale)
+      : THREE.MathUtils.lerp(this.walkStepRate / Math.max(0.01, this.walkSpeed), this.runStepRate / Math.max(0.01, this.runSpeed), runFactor)
+    this.bobPhase += moved * perMeter * Math.PI * 2
     const step = Math.floor((this.bobPhase - Math.PI * 1.5) / (Math.PI * 2)) // 晃動每一個週期踩一步，落在最低點
     if (step !== this._lastStep) {
       this._lastStep = step
-      this.onStep?.({ isRun: runFactor > 0.5, isCrouch: this.isCrouch })
+      this.onStep?.({ mode: this.isCrouch ? 'crouch' : runFactor > 0.5 ? 'run' : 'walk' })
     }
     const eyeTarget = this.isCrouch ? this.crouchEyeHeight : this.eyeHeight
     this.eye += (eyeTarget - this.eye) * (1 - Math.exp(-8 * delta))

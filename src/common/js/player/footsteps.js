@@ -15,7 +15,8 @@ export class Footsteps {
   constructor(options) {
     const def = {
       urls: [], // 腳步音檔（例如 ['./src/sound/step_01.mp3', ...]）；空 = 用合成的
-      volume: 1, // 音量倍率
+      volume: 1, // 整體音量
+      levels: { walk: 1, run: 1.25, crouch: 0.4 }, // 每種狀態的音量倍率
     }
 
     // 1. merge options
@@ -50,15 +51,16 @@ export class Footsteps {
   }
 
   /**
-   * 踩一步：isRun = 跑步（音量 1.25 倍、碎石聲多一點）、isCrouch = 蹲著慢走（音量 0.2 倍）
+   * 踩一步：mode = 'walk' | 'run' | 'crouch'；音量依 levels，跑步的碎石聲多一點
    */
-  step({ isRun = false, isCrouch = false } = {}) {
+  step({ mode = 'walk' } = {}) {
+    const isRun = mode === 'run'
     if (this.ctx.state !== 'running') return
     this.isLeft = !this.isLeft
     const pan = this.ctx.createStereoPanner()
     pan.pan.value = (this.isLeft ? -1 : 1) * rand(0.08, 0.18)
     const level = this.ctx.createGain()
-    level.gain.value = isCrouch ? 0.2 : isRun ? 1.25 : 1
+    level.gain.value = this.levels[mode] ?? 1
     const t = this.ctx.currentTime + 0.005
     const isSample = this.buffers.length > 0
     pan.connect(level).connect(isSample ? this.master : this.muffle)

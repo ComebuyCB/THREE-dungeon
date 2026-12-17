@@ -49,12 +49,20 @@ class DungeonGame {
         torchColor: '#ffa25a',
         flameScale: 1,
         fireVolume: 1, // 火聲音量倍率（0 = 靜音）
+        // 移動：走路 / 跑步（Shift）/ 蹲走（C）各自的速度、每秒步數、腳步音量
         walkSpeed: 2.2,
+        walkStepRate: 1.75,
+        walkStepVolume: 1,
         runSpeed: 4.2,
+        runStepRate: 3.5,
+        runStepVolume: 1.25,
+        crouchSpeedScale: 0.65, // 走路速度的倍率
+        crouchStepRate: 1.15,
+        crouchStepVolume: 0.4,
         eyeHeight: 1.65,
         mouseSpeed: 1, // 滑鼠靈敏度倍率
         bobAmount: 0.035, // 走路時鏡頭上下晃的幅度（公尺）
-        stepVolume: 0.5, // 腳步聲音量（0 = 靜音）
+        stepVolume: 0.5, // 腳步聲總音量（0 = 靜音）
         crouchEyeHeight: 1.1, // 蹲著慢走（C）時的眼睛高度（公尺）
         loopChance: 0.25, // 地下城的環路機率（見 layout.js）
         tileSize: 16, // 每塊圖塊的大小（公尺）：16、20、24、28、32（4 的倍數，貼圖才接得上）
@@ -190,9 +198,10 @@ class DungeonGame {
     this.scene.background.set(s.fogColor)
     this.torchLights.configure({ intensity: s.torchIntensity, distance: s.torchDistance, decay: s.torchDecay, fade: s.torchFade, count: s.torchCount, color: s.torchColor, flameScale: s.flameScale })
     this.torchSounds?.setMaster(s.fireVolume)
-    Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, crouchEyeHeight: s.crouchEyeHeight, sensitivity: 0.0022 * s.mouseSpeed })
+    Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, crouchEyeHeight: s.crouchEyeHeight, crouchSpeedScale: s.crouchSpeedScale, walkStepRate: s.walkStepRate, runStepRate: s.runStepRate, crouchStepRate: s.crouchStepRate, sensitivity: 0.0022 * s.mouseSpeed })
     this.player.bob.amount = s.bobAmount
     this.footsteps.setVolume(s.stepVolume)
+    Object.assign(this.footsteps.levels, { walk: s.walkStepVolume, run: s.runStepVolume, crouch: s.crouchStepVolume })
     this.layout.loopChance = s.loopChance
     this.layout.tileSize = s.tileSize
   }
