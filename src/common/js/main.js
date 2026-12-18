@@ -12,17 +12,22 @@ import { MenuSettings } from './ui/menuSettings.js'
 import { LoadingScreen, nextFrame } from './ui/loadingScreen.js'
 import { Tutorial } from './ui/tutorial.js'
 import { BagWindow } from './ui/bagWindow.js'
+import { QuestPanel } from './ui/questPanel.js'
 import { ItemManager } from './items/itemManager.js'
 import { Inventory } from './items/inventory.js'
 import { ItemSounds } from './items/itemSounds.js'
 import { createItemIcons } from './items/itemIcons.js'
 import { Physics } from './items/physics.js'
+import { QuestManager } from './quests/questManager.js'
 import { QUALITY } from './quality.js'
+
+const ESCAPE_TIME = 5 // 逃生成功之後可以看四周幾秒
 
 /**
  * DungeonGame：第一人稱走在隨機拼接的地下城裡（規格見 SPEC.md）
  * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「重新開始」換一個新的
- * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出，Q 丟出，E 背包，1 ~ 5 快捷鍵
+ * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出（武器 = 揮砍），Q 丟出，E 背包，1 ~ 5 快捷鍵
+ * - 任務（quests/）：左邊的清單；打開出口的鐵柵欄、走上樓梯 = 逃生成功，看四周 5 秒後換一座新的地下城
  * - 每次開啟都先問要不要教學（ui/tutorial.js）：開一張小地圖，做完換成正式的地下城；選單也可以再玩一次
  * - 從 1 號圖塊（西南角）的中央出發
  */
@@ -41,6 +46,7 @@ class DungeonGame {
       promptEl: '.js-prompt',
       holdEl: '.js-hold', // 按住滑鼠的讀條
       aimEl: '.js-aim',
+      staminaEl: '.js-stamina',
       qualityEl: '.js-quality',
       seed: null, // null = 網址的 ?seed=，沒有就隨機
       layout: { size: 5 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
@@ -52,7 +58,8 @@ class DungeonGame {
       items: [
         { type: 'redPotion', tile: 1, near: { east: 0.7, north: 2.2 } },
         { type: 'redPotion', tile: 'nearest', near: 'wholeTable' },
-        { type: 'redPotion', tile: 'nearest', near: 'brokenBarrel' },
+        { type: 'redPotion', tile: 'needsBarrel', near: 'brokenBarrel' }, // 標記的圖塊（questPlan.js）各一瓶
+        { type: 'redPotion', tile: 'needsSkeleton', near: 'skeleton' },
         { type: 'redPotion', tile: 'nearest', near: 'tomb' },
       ],
       bag: [{ type: 'redPotion', count: 3 }], // 一開始背包裡有什麼（測試用）
@@ -104,6 +111,7 @@ class DungeonGame {
         bobAmount: 0.03, // 走路時鏡頭上下晃的幅度（公尺）
         swayAmount: 0.015, // 走路時鏡頭左右擺的幅度（公尺）
         stepVolume: 0.6, // 腳步聲總音量（0 = 靜音）
+        jumpHeight: 0.9, // 跳多高（公尺，0 = 不能跳）
         crouchEyeHeight: 1.1, // 蹲著慢走（C）時的眼睛高度（公尺）
         loopChance: 0.25, // 地下城的環路機率（見 layout.js）
         tileSize: 24, // 每塊圖塊的大小（公尺）：16、20、24、28、32（4 的倍數，貼圖才接得上）
@@ -130,6 +138,7 @@ class DungeonGame {
     this.askYesEl = document.querySelector(def.askYesEl)
     this.askNoEl = document.querySelector(def.askNoEl)
     this.aimEl = document.querySelector(def.aimEl)
+    this.staminaEl = document.querySelector(def.staminaEl)
     this.infoEl = document.querySelector(def.infoEl)
     this.promptEl = document.querySelector(def.promptEl)
     this.holdEl = document.querySelector(def.holdEl)
@@ -144,6 +153,7 @@ class DungeonGame {
     this.isAsking = false // 正在問要不要教學
     this.menuTime = 0 // 上次開關選單的時間（毫秒）
     this.isBagOpen = false // 背包視窗打開中（不暫停，可以走動）
+    this.escapeTime = 0 // 逃生成功：還可以看四周幾秒（0 = 還沒逃出去）
     this.isMouseFree = false // Alt 放開滑鼠（不暫停，可以操作設定面板）
     this.clock = new THREE.Clock()
     this.currentSeed = null
@@ -229,6 +239,17 @@ class DungeonGame {
       },
       onAction: name => this.tutorial.complete(name),
     })
+    this.questPanel = new QuestPanel()
+    this.quests = new QuestManager({
+      scene: this.scene,
+      dungeon: this.dungeon,
+      player: this.player,
+      itemManager: this.itemManager,
+      sounds: this.itemSounds,
+      onProgress: list => this.questPanel.render(list),
+      onEscape: () => this.escape(),
+    })
+    this.itemManager.quests = this.quests
     this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons: createItemIcons(), onAction: name => this.tutorial.complete(name) })
     this.tutorial = new Tutorial({ player: this.player, onComplete: () => this.regenerate(randomSeed()) })
     this.minimapCanvas = document.querySelector(this.minimapEl)
@@ -277,7 +298,8 @@ class DungeonGame {
       if (!this.isPlaying) return
       if (!this.player.isLocked) {
         if (e.button === 0) this.player.lock()
-      } else if (e.button === 0) this.itemManager.startThrow()
+      } else if (this.escapeTime) return
+      else if (e.button === 0) this.itemManager.startThrow()
       else if (e.button === 2) this.itemManager.press()
     })
     document.addEventListener('mouseup', e => {
@@ -286,7 +308,7 @@ class DungeonGame {
     // 滾輪：切換手上的物件（觸控板的捲動量很小，累積夠了才算一格）
     let wheel = 0
     this.renderer.domElement.addEventListener('wheel', e => {
-      if (!this.isPlaying || !this.player.isLocked) return
+      if (!this.isPlaying || !this.player.isLocked || this.escapeTime) return
       wheel += e.deltaY
       if (Math.abs(wheel) < 50) return
       const { size } = this.inventory
@@ -305,7 +327,7 @@ class DungeonGame {
         else this.toggleMenu()
         return
       }
-      if (!this.isPlaying) return
+      if (!this.isPlaying || this.escapeTime) return
       if (e.code === 'KeyE') {
         this.toggleBag(!this.isBagOpen)
         return
@@ -350,6 +372,16 @@ class DungeonGame {
       if (this.player.isLocked) document.exitPointerLock()
     } else if (this.isPlaying && isLock) this.player.lock()
     this._updateMode()
+  }
+
+  /** 走上出口的樓梯：人物消失、只能看四周，過一下子換一座新的地下城 */
+  escape() {
+    if (this.isBagOpen) this.toggleBag(false)
+    this.escapeTime = ESCAPE_TIME
+    this.player.isFrozen = true
+    this.itemManager.vanish()
+    this.itemSounds.escape()
+    document.body.classList.add('is_escaped')
   }
 
   /** 關掉選單、回到遊戲 */
@@ -409,6 +441,7 @@ class DungeonGame {
       await this.dungeon.build(this.dungeon.layout, ratio => this.loading.set(ratio * 0.8))
       this.torchLights.setTorches(this.dungeon.torches, this.dungeon.layout)
       this.itemManager.refreshStatics()
+      this.quests.refresh()
       await this._warmUp()
       this.loading.set(1)
       this._finishLoading()
@@ -435,7 +468,7 @@ class DungeonGame {
     this.scene.background.set(s.fogColor)
     this.torchLights.configure({ intensity: s.torchIntensity, distance: s.torchDistance, decay: s.torchDecay, color: s.torchColor, flameScale: s.flameScale })
     this.torchSounds.setMaster(s.fireVolume * s.volume)
-    Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, stepHeight: s.stepHeight, crouchEyeHeight: s.crouchEyeHeight, crouchSpeedScale: s.crouchSpeedScale, walkStepRate: s.walkStepRate, runStepRate: s.runStepRate, crouchStepRate: s.crouchStepRate, sensitivity: 0.0022 * s.mouseSpeed })
+    Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, stepHeight: s.stepHeight, crouchEyeHeight: s.crouchEyeHeight, jumpHeight: s.jumpHeight, crouchSpeedScale: s.crouchSpeedScale, walkStepRate: s.walkStepRate, runStepRate: s.runStepRate, crouchStepRate: s.crouchStepRate, sensitivity: 0.0022 * s.mouseSpeed })
     this.player.bob.amount = s.bobAmount
     this.player.bob.sway = s.swayAmount
     this.footsteps.setVolume(s.stepVolume * s.volume)
@@ -452,7 +485,7 @@ class DungeonGame {
     try {
       await this.loading.show('堆砌石牆')
       await this._generate(seed, 0, isTutorial)
-      if (isTutorial) this.tutorial.start(this.dungeon.torches.some(t => !t.prop) ? [] : ['relight']) // 小圖塊可能沒有篝火
+      if (isTutorial) this.tutorial.start()
       else this.tutorial.stop()
       this._finishLoading()
     } catch (err) {
@@ -506,7 +539,10 @@ class DungeonGame {
     const half = layout.tileSize / 2
     this.player.setPose(start.x, start.z, Math.atan2(-dir.x * half - dir.z * door, dir.x * door - dir.z * half))
     if (this.isBagOpen) this.toggleBag(false)
+    this.escapeTime = 0
+    document.body.classList.remove('is_escaped')
     this.itemManager.spawn(items, bag)
+    this.quests.setup()
     if (!isTutorial) {
       // 教學的地圖不留在網址上
       const url = new URL(location.href)
@@ -547,17 +583,32 @@ class DungeonGame {
     const elapsed = this.clock.getDelta() // 暫停時也要讀，回來才不會跳一大段
     const delta = this.isPaused ? 0 : Math.min(elapsed, 0.05)
     this.player.update(delta)
-    this.itemManager.update(delta, this.isPlaying && !this.isMouseFree && !this.isBagOpen)
-    this.torchLights.update(delta, this.dungeon.updateVisibility(this.camera.position.x, this.camera.position.z, this.scene.fog.density))
+    this.itemManager.update(delta, this.isPlaying && !this.isMouseFree && !this.isBagOpen && !this.escapeTime)
+    const isVisible = this.dungeon.updateVisibility(this.camera.position.x, this.camera.position.z, this.scene.fog.density)
+    this.torchLights.update(delta, isVisible)
+    this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
+    this.quests.update(delta, isVisible)
+    this._updateStamina()
     this.torchSounds.update(this.camera.position)
     this.tutorial.update(delta)
     const cell = this.dungeon.getCell(this.player.position.x, this.player.position.z)
     this.minimap.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell)
     if (cell !== this.currentCell) {
       this.currentCell = cell
-      this.infoEl.textContent = `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.type} 型，轉 ${cell.rotation * 90}°）` : '—'}`
+      this.infoEl.textContent = `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '出口'}）` : '—'}`
     }
     this.renderer.render(this.scene, this.camera)
+    if (!this.escapeTime) return
+    this.escapeTime = Math.max(0, this.escapeTime - delta)
+    if (!this.escapeTime) this.regenerate(randomSeed())
+  }
+
+  /** 體力條：滿的時候不顯示 */
+  _updateStamina() {
+    const { energy, isExhausted } = this.player
+    this.staminaEl.classList.toggle('is_on', energy < 1)
+    this.staminaEl.classList.toggle('is_empty', isExhausted)
+    this.staminaEl.style.setProperty('--ratio', energy.toFixed(3))
   }
 }
 

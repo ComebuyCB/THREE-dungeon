@@ -16,7 +16,8 @@ export function createItemIcons(size = 128) {
     const materials = (def.iconMaterials ?? def.materials)()
     if (materials.glass) materials.glass.opacity = 0.3
     const object = def.build(materials)
-    object.rotation.z = -0.5
+    object.rotation.z = def.iconWidth ? -0.75 : -0.5
+    object.scale.set(def.iconWidth ?? 1, 1, def.iconWidth ?? 1)
     scene.add(object)
     // 剛好放滿畫面（外框不算）
     const outline = object.getObjectByName('outline')

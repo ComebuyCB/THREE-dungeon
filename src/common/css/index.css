@@ -64,7 +64,7 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 
 /* 教學的指引清單：在小地圖下面，打開選單時換成操作說明；做完的打勾、整行綠色 */
 .index_tutorial { position: fixed; top: 248px; left: 16px; z-index: 15; display: none; padding: 12px 16px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; font-size: 13px; pointer-events: none; }
-.is_tutorial .index_tutorial { display: block; }
+.is_tutorial .index_tutorial:not(.index_quest), .has_quest .index_quest { display: block; }
 .is_menu .index_tutorial { display: none; }
 .index_tutorial-title { margin: 0 0 10px; color: var(--accent); font-size: 15px; font-weight: 600; }
 .index_tutorial-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -74,7 +74,7 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_tutorial-list > .is_done, .index_tutorial-list > .is_done kbd, .is_complete .index_tutorial-title { color: #7ddc6a; }
 .index_tutorial-list > .is_done kbd, .index_tutorial-list > .is_done i { border-color: #7ddc6a; }
 .index_tutorial-list > .is_done i::after { content: ''; position: absolute; top: 0; left: 4px; width: 3px; height: 8px; border: solid #7ddc6a; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-@media (max-height: 940px) {
+@media (max-height: 980px) {
   .index_tutorial { padding: 8px 12px; font-size: 12px; }
   .index_tutorial-title { margin-bottom: 6px; }
   .index_tutorial-list { gap: 2px; }
@@ -83,6 +83,23 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 @media (max-height: 690px) {
   .index_tutorial { top: 16px; left: 216px; }
 }
+
+/* 任務清單：樣子跟教學一樣，右邊是完成的數量 */
+.index_quest b { margin-left: auto; padding-left: 12px; color: var(--accent); font-weight: 600; }
+.index_quest .is_done b { color: inherit; }
+
+/* 體力條：在快捷列上面；用完時變紅 */
+.index_stamina { position: fixed; bottom: 78px; left: 50%; z-index: 5; width: 284px; height: 5px; box-sizing: border-box; transform: translateX(-50%); background: linear-gradient(var(--fill, #d8c27a), var(--fill, #d8c27a)) no-repeat 50% / calc(var(--ratio, 1) * 100%) 100% rgba(0, 0, 0, .6); border-radius: 3px; opacity: 0; pointer-events: none; transition: opacity .4s ease; }
+.index_stamina.is_on { opacity: 1; }
+.index_stamina.is_empty { --fill: #d0503c; }
+.is_menu .index_stamina { opacity: 0; }
+
+/* 逃生成功：人物消失，其他介面都藏起來 */
+.index_escape { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: radial-gradient(circle, rgba(0, 0, 0, .45), transparent 60%); text-shadow: 0 2px 12px #000; visibility: hidden; opacity: 0; pointer-events: none; }
+.is_escaped .index_escape { visibility: visible; opacity: 1; transition: opacity 1s ease; }
+.index_escape-title { margin: 0; color: #ffe2ae; font-size: 64px; font-weight: 600; letter-spacing: .3em; text-indent: .3em; }
+.index_escape-text { margin: 0; font-size: 18px; letter-spacing: .1em; }
+.is_escaped :is(.index_hotbar, .index_hud, .index_quest, .index_aim, .index_hold, .index_prompt, .index_stamina) { visibility: hidden; }
 
 /* 物品格：快捷列、背包共用；左上角是快捷鍵的數字 */
 .index_cell { position: relative; width: 64px; height: 64px; box-sizing: border-box; background: rgba(0, 0, 0, .45); border: 1px solid rgba(232, 184, 112, .3); border-radius: 4px; }

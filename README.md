@@ -1,6 +1,6 @@
 # dungeonMake
 
-第一人稱、只能走路的中世紀地下城（隨機拼接的 5 × 5 圖塊）。規格見 [SPEC.md](SPEC.md)。
+第一人稱的中世紀地下城（隨機拼接的 5 × 5 圖塊）：完成左邊的任務，找到出口逃出去。規格見 [SPEC.md](SPEC.md)。
 
 ## 執行
 
@@ -20,13 +20,14 @@ npx serve .
 |---|---|
 | 點「繼續」 | 鎖定滑鼠 |
 | W A S D | 移動 |
-| Shift | 跑步（蹲著時按住跑步會站起來） |
+| Shift | 跑步（蹲著時按住跑步會站起來）；消耗體力，約 10 秒見底，停下 0.5 秒後開始回復 |
+| 空白鍵 | 跳躍（按住會連續跳），跳得上石頭、桌子、木桶、墓碑、篝火等擺設；高度在設定面板「玩家」可調 |
 | C | 切換蹲著慢走：鏡頭變低、速度 0.6 倍、腳步聲 0.4 倍（設定面板「玩家」可調） |
 | 滑鼠 | 看四周 |
 | Alt | 切換滑鼠：放開滑鼠操作右側設定面板（遊戲不暫停），再按一次或點畫面回到視角控制 |
 | 滑鼠右鍵 | 互動、放置：拿起對準的物件、牆上的火把（手上有東西就直接交換），拿著火把對準空的火把台 = 放上去；在背包裡 = 把指著的物件拿在手上 |
-| 按住右鍵 0.5 秒 | 使用手上的物件（有讀條）：喝藥水（喝完變空瓶）、熄滅火把；拿著熄滅的火把對準篝火、火盆 = 點燃 |
-| 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作（之後的武器、工具 = 攻擊、挖掘） |
+| 按住右鍵 | 讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；點火 5 秒：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（篝火、火盆也可以）；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
+| 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作。拿著鐵劍 = 揮砍：點一下普通揮，按住蓄力（1.2 秒蓄滿）再放開更有力 |
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
 | Q | 輕輕丟出手上的物件；在背包裡 = 丟掉指著的物件 |
 | E | 開關背包（遊戲不暫停，可以邊走邊開） |
@@ -46,16 +47,20 @@ npx serve .
 | `src/common/js/dungeon/rocks.js` | 地上的石頭：大石頭、碎石、掉下來的方石塊、碎屑 |
 | `src/common/js/dungeon/geometry.js` | 幾何工具：擺放、貼圖座標、石塊、石頭 |
 | `src/common/js/dungeon/parts.js` | 擺設的零件：木板、原木、骨頭、管子、曲面 |
-| `src/common/js/dungeon/monuments.js` | 雕像（騎士、戴面罩的修士）、墓碑、鏟子 |
+| `src/common/js/dungeon/monuments.js` | 雕像（騎士、鐵甲騎士、祈禱的修士、拿書的修士）、墓碑、鏟子 |
+| `src/common/js/dungeon/shrines.js` | 雕像前面的水池、書台桌與魔法書；出口的樓梯、鐵柵欄 |
+| `src/common/js/dungeon/questPlan.js` | 任務的東西放在哪些圖塊（整張地圖各幾處） |
+| `src/common/js/quests/questManager.js`、`motes.js` | 任務：進度、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
+| `src/common/js/ui/questPanel.js` | 左邊的任務清單 |
 | `src/common/js/dungeon/soil.js` | 墓地的土：取代石板的整片泥土 |
 | `src/common/js/dungeon/fires.js`、`flames.js` | 火把、火盆、營火的模型；火焰與火星（shader） |
 | `src/common/js/dungeon/furniture.js` | 破木桌、木板堆、靠牆木板、木桶、木箱 |
 | `src/common/js/dungeon/skeleton.js` | 人形骷髏 |
 | `src/common/js/dungeon/propPool.js` | 擺設樣板：每種做好幾款再複製，生成才快 |
-| `src/common/js/items/itemManager.js` | 遊戲物件：放置、拿起、丟出、拿在手上、喝藥水、火把的火 |
-| `src/common/js/items/itemTypes.js` | 遊戲物件的種類（紅色藥水、空瓶、火把、火把（熄滅）） |
+| `src/common/js/items/itemManager.js` | 遊戲物件：放置、拿起、丟出、拿在手上、喝藥水、點火、揮砍 |
+| `src/common/js/items/itemTypes.js` | 遊戲物件的種類（紅色藥水、空瓶、聖水瓶、有生命氣息的土壤、鐵劍、火把、火把（熄滅）） |
 | `src/common/js/items/inventory.js`、`ui/bagWindow.js` | 背包的資料；背包視窗與畫面下方的快捷列 |
-| `src/common/js/items/itemIcons.js`、`itemSounds.js` | 背包圖示（拍 3D 模型）；喝藥水的聲音（即時合成） |
+| `src/common/js/items/itemIcons.js`、`itemSounds.js` | 背包圖示（拍 3D 模型）；喝藥水、點火、揮劍、鐵柵欄等聲音（即時合成） |
 | `src/common/js/items/physics.js` | 遊戲物件的物理（重力、滾動、碰撞） |
 | `src/common/js/dungeon/textures.js` | 程式畫的貼圖（石塊表面、石頭），包含岩石裂痕 |
 | `src/common/js/dungeon/stoneBlocks.js` | 牆、地板、天花板的立體大石塊（大小、凸出、歪斜、缺角都不同） |
@@ -85,4 +90,4 @@ items: [
 ]
 ```
 
-`near` 可以是 `'center'`、`'wall'`、`'corner'`、`'table'`、`'wholeTable'`（完整的桌子上）、`'brokenBarrel'`（破木桶裡）、`'tomb'`（墓碑前面）或 `{ east, north }`。一開始背包裡的東西在 `bag`（目前 8 瓶藥水，測試用）。新的種類加在 `items/itemTypes.js`。
+`near` 可以是 `'center'`、`'wall'`、`'corner'`、`'table'`、`'wholeTable'`（完整的桌子上）、`'brokenBarrel'`（破木桶裡）、`'tomb'`（墓碑前面）、`'skeleton'`（骷髏旁邊）或 `{ east, north }`。一開始背包裡的東西在 `bag`（目前 3 瓶藥水，測試用）；`tile` 也可以寫 `questPlan.js` 的標記（`'needsBarrel'`、`'needsSkeleton'`）= 有標記的圖塊都放。新的種類加在 `items/itemTypes.js`。

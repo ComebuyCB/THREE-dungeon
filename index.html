@@ -72,11 +72,12 @@
   <!-- 左下角：操作說明（按 Esc 打開選單時才顯示） -->
   <ul class="index_keys">
     <li><kbd>W A S D</kbd>移動</li>
-    <li><kbd>Shift</kbd>跑步</li>
+    <li><kbd>Shift</kbd>跑步（消耗體力）</li>
+    <li><kbd>空白鍵</kbd>跳躍</li>
     <li><kbd>C</kbd>蹲著慢走（切換）</li>
     <li><kbd>右鍵</kbd>拿起、交換、放置</li>
     <li><kbd>按住右鍵</kbd>使用手上的物品</li>
-    <li><kbd>按住左鍵</kbd>扔出（越久越遠）</li>
+    <li><kbd>按住左鍵</kbd>扔出（越久越遠）；拿著劍 = 揮砍</li>
     <li><kbd>Q</kbd>丟下手上的物品</li>
     <li><kbd>E</kbd>背包</li>
     <li><kbd>1 ～ 5</kbd>切換手上的物品（或滾輪）</li>
@@ -87,6 +88,21 @@
   <div class="index_tutorial js-tutorial">
     <h2 class="index_tutorial-title js-tutorial-title" aria-live="polite"></h2>
     <ul class="index_tutorial-list js-tutorial-list"></ul>
+  </div>
+
+  <!-- 任務清單（questPanel.js）：教學以外的地圖才有 -->
+  <div class="index_tutorial index_quest js-quest">
+    <h2 class="index_tutorial-title">任務</h2>
+    <ul class="index_tutorial-list js-quest-list"></ul>
+  </div>
+
+  <!-- 體力條（跑步時減少，滿的時候不顯示） -->
+  <div class="index_stamina js-stamina" aria-hidden="true"></div>
+
+  <!-- 逃生成功 -->
+  <div class="index_escape" aria-live="polite">
+    <p class="index_escape-title">逃生成功</p>
+    <p class="index_escape-text">你走出了地下城，重見天日</p>
   </div>
 
   <!-- 快捷列與背包（bagWindow.js）：格子由程式產生 -->

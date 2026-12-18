@@ -58,11 +58,12 @@ export class Minimap {
         if (!(c.mask & d.bit)) return
         // 洞口沿著牆偏多少：畫面的右 = 東 = -x、下 = 南 = -z
         const u = (c.openings[d.key].door / tileSize) * cell
-        const mid = cell / 2 - lane + Math.max(-most, Math.min(most, d.x ? d.x * u : -d.z * u))
-        if (d.key === 'N') ctx.fillRect(x + mid, y, lane * 2, inset)
-        if (d.key === 'S') ctx.fillRect(x + mid, y + cell - inset, lane * 2, inset)
-        if (d.key === 'E') ctx.fillRect(x + cell - inset, y + mid, inset, lane * 2)
-        if (d.key === 'W') ctx.fillRect(x, y + mid, inset, lane * 2)
+        const wide = lane * (c.openings[d.key].extra ? 2 : 1) // 出口的門兩倍寬
+        const mid = cell / 2 - wide + Math.max(-most, Math.min(most, d.x ? d.x * u : -d.z * u))
+        if (d.key === 'N') ctx.fillRect(x + mid, y, wide * 2, inset)
+        if (d.key === 'S') ctx.fillRect(x + mid, y + cell - inset, wide * 2, inset)
+        if (d.key === 'E') ctx.fillRect(x + cell - inset, y + mid, inset, wide * 2)
+        if (d.key === 'W') ctx.fillRect(x, y + mid, inset, wide * 2)
       })
       ctx.fillStyle = 'rgba(233, 226, 214, .45)'
       ctx.font = '9px sans-serif'

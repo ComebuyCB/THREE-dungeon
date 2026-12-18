@@ -52,7 +52,8 @@ export function countOpenings(mask) {
 
 /**
  * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、每塊 2 ~ 4 個開口、全部連通
- * @returns {{ size, tileSize, seed, cells: { i, j, n, mask, type, rotation, x, z }[] }}
+ * 4 × 4 以上另外有一塊出口（exit，只有 1 個開口），離出發點遠一點
+ * @returns {{ size, tileSize, seed, exit: object | null, cells: { i, j, n, mask, type, rotation, x, z }[] }}
  *   cells 依編號排列（n = j × size + i + 1）；x / z = 圖塊中心的世界座標
  */
 export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance = 0.25 } = {}) {
@@ -69,10 +70,17 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
   }
   rng.shuffle(edges)
 
+  // 出口：只開一條邊。不能在角落旁邊（角落會只剩 1 個開口）
+  const isCorner = (i, j) => (i === 0 || i === size - 1) && (j === 0 || j === size - 1)
+  const places = Array.from({ length: size * size }, (_, k) => [k % size, Math.floor(k / size)])
+    .filter(([i, j]) => i + j >= size - 1 && !DIRS.some(d => isCorner(i + d.di, j + d.dj)))
+  const exit = size >= 4 ? index(...rng.pick(places)) : -1
+  const isExitEdge = edge => edge.a === exit || edge.b === exit
+
   // 2. 隨機生成樹：保證全部連通
   const parent = Array.from({ length: size * size }, (_, k) => k)
   const find = k => (parent[k] === k ? k : (parent[k] = find(parent[k])))
-  edges.forEach(edge => {
+  edges.filter(edge => !isExitEdge(edge)).forEach(edge => {
     const ra = find(edge.a)
     const rb = find(edge.b)
     if (ra === rb) return
@@ -82,8 +90,9 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
 
   // 3. 其他的邊有機率打開：形成環路
   edges.forEach(edge => {
-    if (!edge.isOpen && rng.chance(loopChance)) edge.isOpen = true
+    if (!edge.isOpen && !isExitEdge(edge) && rng.chance(loopChance)) edge.isOpen = true
   })
+  if (exit >= 0) edges.find(isExitEdge).isOpen = true // 已經打亂過，第一條就是隨機的
 
   // 4. 開口不到 2 個的圖塊：再打開一條通往鄰居的邊（優先接到同樣開口不夠的鄰居）
   const masks = new Array(size * size).fill(0)
@@ -97,8 +106,8 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
   while (isChanged) {
     isChanged = false
     masks.forEach((mask, k) => {
-      if (countOpenings(mask) >= 2) return
-      const closed = edges.filter(edge => !edge.isOpen && (edge.a === k || edge.b === k))
+      if (countOpenings(mask) >= 2 || k === exit) return
+      const closed = edges.filter(edge => !edge.isOpen && !isExitEdge(edge) && (edge.a === k || edge.b === k))
       const other = edge => (edge.a === k ? edge.b : edge.a)
       const needy = closed.filter(edge => countOpenings(masks[other(edge)]) < 2)
       openEdge(rng.pick(needy.length ? needy : closed))
@@ -112,5 +121,5 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
     const j = Math.floor(k / size)
     return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize }
   })
-  return { size, tileSize, seed, cells }
+  return { size, tileSize, seed, exit: cells[exit] ?? null, cells }
 }

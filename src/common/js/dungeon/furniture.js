@@ -6,7 +6,7 @@ import { plank, paint, solid } from './parts.js'
  * 廢墟裡的破木頭擺設：長桌、木板堆、靠牆的木板、木桶、木箱
  * 每個函式回傳（原點在地板上，+z = 正面）：
  *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]
- *   circles：碰撞的圓 [{ x, z, r, dome? }]；只有 isClear = 不擋路，但其他擺設不能放在這裡
+ *   circles：碰撞的圓 [{ x, z, r, dome?, top? }]，top = 跳上去站多高（不填 = 最高點）；只有 isClear = 不擋路，但其他擺設不能放在這裡
  *   slopes：走得上去的斜面 [{ x, z, dx, dz, half, side, y0, y1 }]（見 firstPersonController.js）
  *   spots：可以放東西的地方 [{ kind, position }]（itemManager.js 用）；kind：'table' = 完整的桌面、'barrel' = 破木桶裡面、'top' = 其他平面
  */

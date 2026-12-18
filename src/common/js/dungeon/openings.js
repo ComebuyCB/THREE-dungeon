@@ -6,24 +6,27 @@ import { createRandom, mixSeed } from './random.js'
  */
 
 export const DOOR_MAX = 2.75 // 洞口最寬的地方離洞口中心多遠（公尺）
+const EXIT_EXTRA = 1.5 // 出口的門兩倍寬：洞口每一側再多開多少
 const CORNER = 1.7 // 洞口再怎麼偏，跟牆角之間至少留一塊大石頭的寬度
 const MARGIN = 0.6 // 洞口與破洞之間至少留多寬的石頭
 
 /**
- * @param {{ seed: number }} layout
+ * @param {{ seed: number, exit: object }} layout
  * @param {{ i: number, j: number }} cell
  * @param {object} dir layout.js 的 DIRS
  * @param {{ half: number, wall: number, height: number, holeHalf: number, holeHeight: number }} size TileBuilder 的尺寸
- * @returns {{ door: number, rows: number[][], lintel: number, voids: object[], holes: object[] }}
- *   door：洞口中心的 u（0 = 牆的正中間，每個洞口隨機偏移）；rows：每排石頭的 [y0, y1]；lintel：洞口上緣；voids：沒有石頭的長方形 { u0, u1, y0, y1 }（洞口也是一排一個）；
+ * @returns {{ door: number, extra: number, rows: number[][], lintel: number, voids: object[], holes: object[] }}
+ *   door：洞口中心的 u（0 = 牆的正中間，每個洞口隨機偏移；出口的門固定在正中間）；extra：每一側比一般的洞口寬多少；rows：每排石頭的 [y0, y1]；lintel：洞口上緣；voids：沒有石頭的長方形 { u0, u1, y0, y1 }（洞口也是一排一個）；
  *   holes：破洞的外框（火光、看得到哪些圖塊用）；u = 這個圖塊自己的座標框（tileBuilder.js 的 _frame）
  */
-export function planOpening({ seed }, cell, dir, { half, wall, height, holeHalf, holeHeight }) {
+export function planOpening({ seed, exit }, cell, dir, { half, wall, height, holeHalf, holeHeight }) {
   // 同一條邊：我的南 / 西邊 = 鄰居的北 / 東邊；兩邊的 u 方向相反
   const isOwn = dir.bit <= 2
   const [i, j] = isOwn ? [cell.i, cell.j] : [cell.i + dir.di, cell.j + dir.dj]
   const rng = createRandom(mixSeed(seed, 5000 + (j * 64 + i) * 2 + (dir.x ? 1 : 0)))
-  const most = Math.max(0, half - wall - DOOR_MAX - CORNER)
+  const isExit = !!exit && [cell, { i: cell.i + dir.di, j: cell.j + dir.dj }].some(c => c.i === exit.i && c.j === exit.j)
+  const extra = isExit ? EXIT_EXTRA : 0
+  const most = isExit ? 0 : Math.max(0, half - wall - DOOR_MAX - CORNER)
   const door = rng.range(-most, most)
   // 下面的 u 先以洞口中心為 0，最後再一起移過去
   const lintel = holeHeight + rng.range(0.05, 0.25)
@@ -40,7 +43,7 @@ export function planOpening({ seed }, cell, dir, { half, wall, height, holeHalf,
       const u = kind < 0.24 ? rng.range(1.32, 1.46) : kind < 0.56 ? rng.range(2.05, DOOR_MAX - 0.22) : holeHalf + rng.range(0.04, 0.3) + t * rng.range(0, 0.45)
       return Math.abs(u - before) < 0.12 ? u + 0.22 : u // 不要連續兩排對齊，邊緣才會參差不齊
     })
-    voids.push({ u0: -last[0], u1: last[1], y0, y1 })
+    voids.push({ u0: -last[0] - extra, u1: last[1] + extra, y0, y1 })
   })
   // 洞口上緣：常常掉了一塊
   if (rng.chance(0.75)) {
@@ -55,7 +58,7 @@ export function planOpening({ seed }, cell, dir, { half, wall, height, holeHalf,
   const level = lower.map((_, k) => k).filter(k => lower[k][0] > 0.6 && lower[k][0] < 1.65)
   const roomOn = side => half - wall - 0.6 - side * door // 這一側到牆角有多遠
   const wide = [-1, 1].filter(side => roomOn(side) - from > 1.9) // 洞口偏到一邊時，窄的那側放不下
-  const sides = rng.chance(0.6) || wide.length < 2 ? wide : [rng.pick(wide)]
+  const sides = isExit ? [] : rng.chance(0.6) || wide.length < 2 ? wide : [rng.pick(wide)]
   sides.forEach(side => {
     const to = roomOn(side)
     const w = rng.range(0.95, 1.4)
@@ -77,7 +80,7 @@ export function planOpening({ seed }, cell, dir, { half, wall, height, holeHalf,
     holes.push({ u0: Math.min(...list.map(v => v.u0)), u1: Math.max(...list.map(v => v.u1)), y0: Math.min(...list.map(v => v.y0)), y1: Math.max(...list.map(v => v.y1)) })
   })
   const move = ({ u0, u1, ...v }) => (isOwn ? { ...v, u0: u0 + door, u1: u1 + door } : { ...v, u0: -u1 - door, u1: -u0 - door })
-  return { door: isOwn ? door : -door, rows: [...lower, ...upper], lintel, voids: voids.map(move), holes: holes.map(move) }
+  return { door: isOwn ? door : -door, extra, rows: [...lower, ...upper], lintel, voids: voids.map(move), holes: holes.map(move) }
 }
 
 /** 把 a ~ b 切成一段段，每段長 min ~ max（最後剩下太短就併進前一段） */

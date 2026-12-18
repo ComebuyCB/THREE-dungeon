@@ -5,7 +5,7 @@ import { solid, paint, surface, tube, log } from './parts.js'
 
 /**
  * 火具：牆上的火把、三腳火盆、地上的營火（火焰本身見 flames.js）
- * 每個函式回傳 { parts: [材質名稱, 幾何][], flame: 火焰底部的位置, radius: 碰撞半徑 }（托架沒有火焰；牆上的火把沒有碰撞）
+ * 每個函式回傳 { parts: [材質名稱, 幾何][], flame: 火焰底部的位置, radius: 碰撞半徑, top: 跳上去站多高 }（托架沒有火焰；牆上的火把沒有碰撞）
  */
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z)
@@ -93,7 +93,7 @@ export function brazierParts(rng) {
     iron(new THREE.SphereGeometry(0.014, 8, 6).translate(Math.cos(a) * 0.403, 0.945, Math.sin(a) * 0.403), 1.35)
   }
   fuel(parts, rng, { y: 0.93, r: 0.3, coals: 34, logs: 4 })
-  return { parts, flame: V(0, 1.0, 0), radius: 0.5 }
+  return { parts, flame: V(0, 1.0, 0), radius: 0.5, top: 1.08 }
 }
 
 /** 地上的營火：一圈石頭、灰燼、交疊的木柴（中間燒黑）、燒紅的炭；原點在地板上 */
@@ -117,7 +117,7 @@ export function campfireParts(rng) {
   })
   parts.push(['dirt', solid(ash, { isSmooth: true, color: new THREE.Color(0.8, 0.95, 1.2) })])
   fuel(parts, rng, { y: 0.07, r: 0.3, coals: 36, logs: 6 })
-  return { parts, flame: V(0, 0.1, 0), radius: 0.62 }
+  return { parts, flame: V(0, 0.1, 0), radius: 0.62, top: 0.3 }
 }
 
 /** 炭火堆與斜靠在一起的木柴 */

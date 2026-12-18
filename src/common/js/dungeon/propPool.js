@@ -18,10 +18,14 @@ export class PropPool {
    * @param {number} count 總共幾款
    * @param {ReturnType<typeof createRandom>} rng 挑款式用的亂數
    * @param {(rng: object, variant: number) => { parts: [string, THREE.BufferGeometry, (boolean | Float32Array)?][] }} make 做出第 variant 款；parts 的第三個值 = 物理形狀（true = 用幾何的凸包，或直接給凸包的點）
-   * @returns {object} make 回傳的其他欄位，加上 geometries（材質名稱 → 幾何）與 hulls（物理用的凸包點）
+   * @returns {object} make 回傳的其他欄位，加上 geometries（材質名稱 → 幾何）、hulls（物理用的凸包點）與 peak（最高點的高度）
    */
   pick(name, count, rng, make) {
-    const variant = rng.int(0, count - 1)
+    return this.get(name, rng.int(0, count - 1), make)
+  }
+
+  /** 指定第 variant 款 */
+  get(name, variant, make) {
     const key = `${name}_${variant}`
     if (!this.templates.has(key)) this.templates.set(key, this._create(make(createRandom(hash(key)), variant)))
     return this.templates.get(key)
@@ -39,7 +43,11 @@ export class PropPool {
       list.forEach(g => g.dispose())
       return [key, merged]
     })
-    return { ...rest, geometries, hulls }
+    const peak = Math.max(0, ...geometries.map(([, g]) => {
+      g.computeBoundingBox()
+      return g.boundingBox.max.y
+    }))
+    return { ...rest, geometries, hulls, peak }
   }
 }
 

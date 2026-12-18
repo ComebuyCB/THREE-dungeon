@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { createRandom, mixSeed } from './random.js'
 import { TileBuilder } from './tileBuilder.js'
 import { DIRS } from './layout.js'
+import { planQuests } from './questPlan.js'
 import { DOOR_MAX } from './openings.js'
 import { nextFrame } from '../ui/loadingScreen.js'
 
@@ -40,6 +41,7 @@ export class DungeonBuilder {
     this.layout = null
     this.tiles = [] // 依圖塊編號：{ cell, group, colliders, spots: { kind, position }[]（世界座標）, solids（圖塊座標） }
     this.torches = [] // 全部火把（世界座標）：{ position, normal, cell }；牆上的另外有 prop、matrix、isTaken（被拿走了）
+    this.features = [] // 任務用的東西（世界座標，見 tileBuilder.js 的 features）：{ kind, position, cell, matrix?, torches?, collider? }
     this.taken = new Set() // 被拿走的火把（torches 的第幾個）：換畫質重建時還是拿走的
     this._near = []
 
@@ -60,19 +62,23 @@ export class DungeonBuilder {
     this.layout = layout
     this.tileBuilder.half = layout.tileSize / 2
     this.tileBuilder.planOpenings(layout)
+    planQuests(layout)
     let last = performance.now()
     for (const cell of layout.cells) {
       const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches, spots, solids } = this.tileBuilder.build(cell, rng)
+      const { group, colliders, torches, spots, solids, features } = this.tileBuilder.build(cell, rng)
       group.position.set(cell.x, 0, cell.z)
       group.name = `tile_${cell.n}`
       this.root.add(group)
       const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
       this.tiles.push({ cell, group, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
-      torches.forEach(t => {
-        this.torches.push({ ...t, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
+      const made = torches.map(t => {
+        this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
         if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
+        return this.torches.at(-1)
       })
+      const toWorld = new THREE.Matrix4().makeTranslation(group.position)
+      features.forEach(f => this.features.push({ ...f, cell, position: f.position.clone().add(group.position), matrix: f.matrix?.clone().premultiply(toWorld), torches: f.torches?.map(t => made[torches.indexOf(t)]), collider: world[colliders.indexOf(f.collider)] }))
       onProgress(cell.n / layout.cells.length)
       if (performance.now() - last > 120) {
         await nextFrame()
@@ -85,6 +91,12 @@ export class DungeonBuilder {
   takeTorch(torch) {
     this.taken.add(this.torches.indexOf(torch))
     this._hideTorch(torch)
+  }
+
+  /** 拿掉一個碰撞（柵欄打開） */
+  removeCollider(cell, collider) {
+    const tile = this.tiles[cell.n - 1]
+    tile.colliders = tile.colliders.filter(c => c !== collider)
   }
 
   /** 世界座標 (x, z) 在哪個圖塊；在地下城外 = null */
@@ -131,15 +143,15 @@ export class DungeonBuilder {
         const half = tileSize / 2
         const px = cell.x + d.x * half - x // 這一邊的中點（相對於眼睛）
         const pz = cell.z + d.z * half - z
-        const { door, holes } = cell.openings[d.key]
+        const { door, extra, holes } = cell.openings[d.key]
         const ahead = px * d.x + pz * d.z
         const next = cells[(cell.j + d.dj) * size + cell.i + d.di]
         if (ahead < 1.5) {
           // 就在洞口裡：整個隔壁都看得到；已經在身後的洞口不算
-          if (ahead > -1.5 && Math.abs(px * d.z - pz * d.x + door) < DOOR_HALF && !visible.has(next)) visit(next, null, depth + 1)
+          if (ahead > -1.5 && Math.abs(px * d.z - pz * d.x + door) < DOOR_HALF + extra && !visible.has(next)) visit(next, null, depth + 1)
           return
         }
-        ;[{ u0: door - DOOR_HALF, u1: door + DOOR_HALF }, ...holes].forEach(({ u0, u1 }) => {
+        ;[{ u0: door - DOOR_HALF - extra, u1: door + DOOR_HALF + extra }, ...holes].forEach(({ u0, u1 }) => {
           // 牆很厚（兩塊加起來 2.25 m）：視線要同時穿過牆的前後兩面，斜著看就看不穿破洞
           let out = view
           for (const v of [-WALL, WALL]) {
@@ -183,6 +195,7 @@ export class DungeonBuilder {
     })
     this.tiles = []
     this.torches = []
+    this.features = []
     this.layout = null
   }
 }

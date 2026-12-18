@@ -74,6 +74,7 @@ export class SettingsPanel {
     const player = gui.addFolder('玩家')
     add(player, 'eyeHeight', 1, 2.2, 0.01).name('眼睛高度（m）')
     add(player, 'stepHeight', 0, 1.6, 0.05).name('可走上的石頭高度（m）')
+    add(player, 'jumpHeight', 0, 2, 0.05).name('跳躍高度（m）')
     add(player, 'bobAmount', 0, 0.1, 0.005).name('走路上下晃動')
     add(player, 'swayAmount', 0, 0.12, 0.005).name('走路左右搖晃')
     add(player, 'stepVolume', 0, 2, 0.05).name('腳步聲總音量')

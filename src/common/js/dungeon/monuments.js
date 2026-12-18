@@ -2,20 +2,22 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { makeMatrix, rockGeometry } from './geometry.js'
 import { solid, surface, tube, log } from './parts.js'
+import { poolParts, lecternParts, openBook } from './shrines.js'
 
 /**
  * 石雕：雕像（騎士、戴面罩的兜帽修士）、墓碑、鏟子；墓碑下面整片的土見 soil.js
  * 每個函式回傳（原點在地板上，+z = 正面）：
- *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]；circles：碰撞的圓 [{ x, z, r, dome?, isTall? }]
- * variant = 第幾款（propPool.js），決定是騎士還是修士、哪一種墓碑
+ *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]；circles：碰撞的圓 [{ x, z, r, dome?, top?, isTall? }]，top = 跳上去站多高（不填 = 最高點）
+ * variant = 第幾款（propPool.js），決定哪一種墓碑、雕像的頭有沒有斷
  * 沒有影子，所以凹處（衣褶、頭盔的縫、碑面的凹版）直接用頂點顏色壓暗
  */
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z)
 const { smoothstep, lerp, clamp } = THREE.MathUtils
 const TAU = Math.PI * 2
-const STATUE_SCALE = 1.28 // 雕像整座放大多少（下面的數字是 2.6 m 高的尺寸）
+export const STATUE_SCALE = 1.28 // 雕像整座放大多少（下面的數字是 2.6 m 高的尺寸）
 export const STATUE_RADIUS = 0.7 * STATUE_SCALE // 碰撞半徑
+export const SHRINE_FRONT = 1.72 // 水池、書台桌的中心在雕像前面多遠（公尺）
 
 /** 依 [高度比例 0 ~ 1, 值] 的表內插 */
 function curve(table) {
@@ -46,12 +48,16 @@ function cloth(y0, y1, rx, rz, fold, rng, { pleats = 9, z = () => 0 } = {}) {
 // ================= 雕像 =================
 
 /**
- * 雕像：刻著線腳的台座 + 石像，高約 3.3 m
- * 騎士 = 頭盔、板甲、披風、雙手拄劍；修士 = 低著頭、雙手合十。有些頭斷了，掉在台座旁邊
+ * 雕像：刻著線腳的台座 + 石像，高約 3.3 m；kind：
+ *   'knight'：雙手拄著石劍的騎士、'swordKnight'：手裡是真的鐵劍（遊戲物件，這裡沒有劍）、'ironKnight'：鐵做的盔甲、手裡沒有劍
+ *   'monk'：祈禱的修士，前面有乾的水池、'fountain'：水池有水、'scholar'：拿著書的修士，前面有書台桌
+ * 騎士、修士有些頭斷了，掉在台座旁邊（variant % 3 === 2）
+ * 另外回傳 focus：互動的位置（劍柄、水面、桌面的中央）
  */
-export function statueParts(rng, variant) {
+export function statueParts(kind, rng, variant = 0) {
   const parts = []
-  const add = (geometry, { isSmooth = true, tone = 1, isSolid = false, matrix = null } = {}) => parts.push(['statue', solid(geometry, { matrix, tone: tone * rng.range(0.93, 1.05), isSmooth }), isSolid])
+  const isIron = kind === 'ironKnight'
+  const add = (geometry, { isSmooth = true, tone = 1, isSolid = false, matrix = null, key = 'statue' } = {}) => parts.push([key, solid(geometry, { matrix, tone: tone * rng.range(0.93, 1.05), isSmooth }), isSolid])
   const box = (w, h, d, x, y, z, options) => add(new RoundedBoxGeometry(w, h, d, 2, Math.min(w, h, d) * 0.14).translate(x, y, z), { isSmooth: false, ...options })
 
   // 台座：兩階、腰身、上面的線腳；正面一塊凹下去的銘牌
@@ -65,9 +71,10 @@ export function statueParts(rng, variant) {
 
   const top = new THREE.Matrix4().makeTranslation(0, 0.71, 0)
   const put = (geometry, options = {}) => add(geometry, { ...options, matrix: options.matrix ? top.clone().multiply(options.matrix) : top })
-  const isBroken = variant % 3 === 2
-  const head = variant % 2 === 0 ? knight(put, rng) : monk(put, rng)
-  const circles = [{ x: 0, z: 0, r: 0.7, isTall: true }]
+  const isKnight = kind.toLowerCase().includes('knight')
+  const isBroken = ['knight', 'monk'].includes(kind) && variant % 3 === 2
+  const head = isKnight ? knight(put, rng, { hasSword: kind === 'knight', key: isIron ? 'steel' : 'statue' }) : monk(put, rng, kind === 'scholar')
+  const circles = [{ x: 0, z: 0, r: 0.7, top: 0.71, isTall: true }, { x: 0, z: 0, r: 0.24, top: 2.5 }] // 台座站得上去，中間的石像會擋住
   if (isBroken) {
     // 斷頭：脖子留下粗糙的斷面，頭滾在台座前面
     put(rockGeometry(0.085, rng, { detail: 1, flat: 0.5 }), { matrix: makeMatrix(V(0, 1.5, 0.01)), isSmooth: false, tone: 1.15 })
@@ -75,15 +82,22 @@ export function statueParts(rng, variant) {
     const at = V(side * 0.32, 0.15, 0.82)
     const fallen = makeMatrix(at, { y: side * rng.range(0.2, 0.9), z: side * 1.35, x: rng.range(-0.2, 0.2) }).multiply(new THREE.Matrix4().makeTranslation(0, -1.68, 0))
     head.forEach(([g, options]) => add(g, { ...options, matrix: fallen }))
-    circles.push({ x: at.x, z: at.z, r: 0.2 })
+    circles.push({ x: at.x, z: at.z, r: 0.2, top: 0.28 })
     for (let k = 0; k < 5; k++) add(rockGeometry(rng.range(0.025, 0.06), rng, { detail: 0 }), { isSmooth: false, matrix: makeMatrix(V(at.x + rng.range(-0.35, 0.3), 0.02, at.z + rng.range(-0.12, 0.2))) })
   } else head.forEach(([g, options]) => put(g, options))
   parts.forEach(([, g]) => g.scale(STATUE_SCALE, STATUE_SCALE, STATUE_SCALE))
-  return { parts, circles: circles.map(c => ({ ...c, x: c.x * STATUE_SCALE, z: c.z * STATUE_SCALE, r: c.r * STATUE_SCALE })) }
+  const all = circles.map(c => ({ ...c, x: c.x * STATUE_SCALE, z: c.z * STATUE_SCALE, r: c.r * STATUE_SCALE, top: c.top * STATUE_SCALE }))
+  if (isKnight) return { parts, circles: all, focus: V(0, 1.79, 0.35).multiplyScalar(STATUE_SCALE) }
+  // 修士前面的水池、書台桌
+  const front = kind === 'scholar' ? lecternParts(rng) : poolParts(rng, kind === 'fountain')
+  front.parts.forEach(([key, g, isSolid]) => parts.push([key, g.translate(0, 0, SHRINE_FRONT), isSolid]))
+  front.circles.forEach(c => all.push({ ...c, z: c.z + SHRINE_FRONT }))
+  return { parts, circles: all, focus: front.focus.clone().setZ(front.focus.z + SHRINE_FRONT) }
 }
 
 /** 騎士（腳底 y = 0，高約 1.9 m）；回傳頭的零件 [幾何, 選項][] */
-function knight(put, rng) {
+function knight(putPart, rng, { hasSword, key }) {
+  const put = (geometry, options = {}) => putPart(geometry, { key, ...options })
   // 戰袍的下襬、腳、腰帶
   put(cloth(0.06, 1.04, curve([[0, 0.29], [0.6, 0.235], [1, 0.185]]), curve([[0, 0.23], [0.6, 0.185], [1, 0.14]]), v => 0.026 * (1 - v) ** 0.7, rng), { isSolid: true })
   ;[-1, 1].forEach(s => {
@@ -128,12 +142,14 @@ function knight(put, rng) {
     put(new THREE.SphereGeometry(0.045, 12, 8).scale(0.8, 1.05, 0.9).translate(s * 0.05, (s > 0 ? 1.135 : 1.05), 0.325))
   })
   // 劍：菱形劍身插在台座上、護手兩端有球、握柄、劍首
-  const blade = new THREE.CylinderGeometry(0.052, 0.034, 0.93, 4).rotateY(Math.PI / 4).scale(1, 1, 0.34)
-  put(blade.translate(0, 0.47, 0.35), { isSmooth: false, tone: 0.95 })
-  put(tube([V(-0.17, 0.925, 0.35), V(-0.08, 0.945, 0.35), V(0.08, 0.945, 0.35), V(0.17, 0.925, 0.35)], 0.019, { steps: 10 }))
-  ;[-1, 1].forEach(s => put(new THREE.SphereGeometry(0.028, 12, 8).translate(s * 0.175, 0.925, 0.35)))
-  put(new THREE.CylinderGeometry(0.018, 0.02, 0.28, 10).translate(0, 1.08, 0.35))
-  put(new THREE.SphereGeometry(0.036, 14, 10).scale(1, 1, 0.65).translate(0, 1.235, 0.35))
+  if (hasSword) {
+    const blade = new THREE.CylinderGeometry(0.052, 0.034, 0.93, 4).rotateY(Math.PI / 4).scale(1, 1, 0.34)
+    put(blade.translate(0, 0.47, 0.35), { isSmooth: false, tone: 0.95 })
+    put(tube([V(-0.17, 0.925, 0.35), V(-0.08, 0.945, 0.35), V(0.08, 0.945, 0.35), V(0.17, 0.925, 0.35)], 0.019, { steps: 10 }))
+    ;[-1, 1].forEach(s => put(new THREE.SphereGeometry(0.028, 12, 8).translate(s * 0.175, 0.925, 0.35)))
+    put(new THREE.CylinderGeometry(0.018, 0.02, 0.28, 10).translate(0, 1.08, 0.35))
+    put(new THREE.SphereGeometry(0.036, 14, 10).scale(1, 1, 0.65).translate(0, 1.235, 0.35))
+  }
 
   // 頭盔：桶形、正面有稜、一道黑色的眼縫、透氣孔
   const head = []
@@ -155,25 +171,36 @@ function knight(put, rng) {
     const a = (r ? 1 : -1) * (0.28 + (c % 3) * 0.17 + (c > 2 ? 0.08 : 0))
     head.push([new THREE.SphereGeometry(0.0075, 6, 5).translate(Math.sin(a) * 0.127, 1.6 + (c > 2 ? 0.032 : 0), Math.cos(a) * 0.146 + 0.004), { tone: 0.05 }])
   }
-  return head
+  return head.map(([g, options]) => [g, { key, ...options }])
 }
 
-/** 兜帽修士（高約 1.85 m）；回傳頭的零件 */
-function monk(put, rng) {
+/** 兜帽修士（高約 1.85 m），雙手合十或捧著一本打開的書；回傳頭的零件 */
+function monk(put, rng, hasBook = false) {
   put(cloth(0, 1.46, curve([[0, 0.36], [0.35, 0.27], [0.7, 0.225], [0.88, 0.255], [1, 0.1]]), curve([[0, 0.31], [0.35, 0.235], [0.7, 0.185], [0.88, 0.165], [1, 0.1]]), v => 0.036 * (1 - v) ** 0.8 + 0.004 * (1 - v), rng, { pleats: 10 }), { isSolid: true })
   put(tube(Array.from({ length: 13 }, (_, k) => {
     const a = (k / 12) * TAU
     return V(Math.sin(a) * 0.252, 0.93 + Math.cos(a) * -0.012, Math.cos(a) * 0.212)
   }), 0.015, { steps: 48 }), { tone: 0.9 }) // 腰繩
   ;[0.03, 0.065].forEach((x, k) => put(tube([V(x, 0.92, 0.215), V(x + 0.01, 0.7, 0.262), V(x + 0.005, 0.5 + k * 0.08, 0.292)], t => 0.011 + (t > 0.93 ? 0.01 : 0), { steps: 16 }), { tone: 0.9 }))
-  // 寬袖子垂下來，雙手合十
-  ;[-1, 1].forEach(s => {
-    put(tube([V(s * 0.13, 1.35, -0.01), V(s * 0.25, 1.29, 0), V(s * 0.3, 1.14, 0.06), V(s * 0.23, 1.04, 0.18), V(s * 0.085, 1.1, 0.275)], t => 0.05 + 0.035 * smoothstep(t, 0, 0.3) + t * 0.006, { segments: 18, steps: 20 }))
-    put(tube([V(s * 0.21, 1.02, 0.18), V(s * 0.17, 0.87, 0.19), V(s * 0.15, 0.76, 0.2)], t => 0.066 * (1 - t) + 0.012, { segments: 12, steps: 10 }), { tone: 0.85 }) // 垂下的袖口
-    put(new THREE.SphereGeometry(0.062, 12, 8).scale(1, 1, 0.3).rotateY(s * 1.1).translate(s * 0.074, 1.105, 0.29), { tone: 0.12 }) // 袖口裡面
-    put(new THREE.SphereGeometry(1, 14, 10).scale(0.02, 0.062, 0.04).rotateX(0.35).translate(s * 0.02, 1.16, 0.315))
-    for (let f = 0; f < 4; f++) put(tube([V(s * 0.016, 1.19, 0.305 + f * 0.015), V(s * 0.013, 1.265 - Math.abs(f - 1.4) * 0.01, 0.335 + f * 0.013)], 0.0095, { segments: 7, steps: 4 }))
-  })
+  if (hasBook) {
+    // 兩手往前捧著書
+    ;[-1, 1].forEach(s => {
+      put(tube([V(s * 0.13, 1.35, -0.01), V(s * 0.26, 1.28, 0), V(s * 0.31, 1.12, 0.07), V(s * 0.25, 1.02, 0.2), V(s * 0.15, 1.04, 0.31)], t => 0.05 + 0.035 * smoothstep(t, 0, 0.3) + t * 0.004, { segments: 18, steps: 20 }))
+      put(tube([V(s * 0.23, 1, 0.2), V(s * 0.2, 0.85, 0.2), V(s * 0.18, 0.74, 0.2)], t => 0.066 * (1 - t) + 0.012, { segments: 12, steps: 10 }), { tone: 0.85 })
+      put(new THREE.SphereGeometry(1, 14, 10).scale(0.034, 0.02, 0.06).translate(s * 0.13, 1.065, 0.36))
+      for (let f = 0; f < 4; f++) put(tube([V(s * 0.15, 1.05, 0.35 + f * 0.02), V(s * 0.18, 1.08, 0.37 + f * 0.02), V(s * 0.165, 1.115, 0.375 + f * 0.02)], 0.0095, { segments: 7, steps: 4 }))
+    })
+    openBook(0.3, 0.2).forEach(g => put(g.applyMatrix4(makeMatrix(V(0, 1.09, 0.375), { x: 0.5 })), { isSmooth: false, tone: 1.12 }))
+  } else {
+    // 寬袖子垂下來，雙手合十
+    ;[-1, 1].forEach(s => {
+      put(tube([V(s * 0.13, 1.35, -0.01), V(s * 0.25, 1.29, 0), V(s * 0.3, 1.14, 0.06), V(s * 0.23, 1.04, 0.18), V(s * 0.085, 1.1, 0.275)], t => 0.05 + 0.035 * smoothstep(t, 0, 0.3) + t * 0.006, { segments: 18, steps: 20 }))
+      put(tube([V(s * 0.21, 1.02, 0.18), V(s * 0.17, 0.87, 0.19), V(s * 0.15, 0.76, 0.2)], t => 0.066 * (1 - t) + 0.012, { segments: 12, steps: 10 }), { tone: 0.85 }) // 垂下的袖口
+      put(new THREE.SphereGeometry(0.062, 12, 8).scale(1, 1, 0.3).rotateY(s * 1.1).translate(s * 0.074, 1.105, 0.29), { tone: 0.12 }) // 袖口裡面
+      put(new THREE.SphereGeometry(1, 14, 10).scale(0.02, 0.062, 0.04).rotateX(0.35).translate(s * 0.02, 1.16, 0.315))
+      for (let f = 0; f < 4; f++) put(tube([V(s * 0.016, 1.19, 0.305 + f * 0.015), V(s * 0.013, 1.265 - Math.abs(f - 1.4) * 0.01, 0.335 + f * 0.013)], 0.0095, { segments: 7, steps: 4 }))
+    })
+  }
 
   // 兜帽：前面開口凹進去、很暗；裡面是沒有五官的面罩
   const bow = makeMatrix(V(0, 1.48, 0), { x: 0.24 }).multiply(new THREE.Matrix4().makeTranslation(0, -1.48, 0))

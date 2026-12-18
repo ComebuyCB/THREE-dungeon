@@ -115,7 +115,7 @@ function holeRects(cell) {
   DIRS.filter(d => cell.mask & d.bit).forEach(d => {
     const wall = d.x ? (d.x < 0 ? 0 : 1) : d.z < 0 ? 2 : 3
     const way = d.x ? -d.x : d.z // 牆的 u 方向是世界座標的正或負
-    data[wall] = way * cell.openings[d.key].door
+    data[wall] = way * cell.openings[d.key].door + (cell.openings[d.key].extra ? 1000 : 0) // 加了 1000 = 出口的門（兩倍寬）
     cell.openings[d.key].holes.forEach((h, k) => {
       data.set([(way * (h.u0 + h.u1)) / 2, (h.y0 + h.y1) / 2, (h.u1 - h.u0) / 2, (h.y1 - h.y0) / 2], 4 + (wall * HOLES_PER_SIDE + k) * 4)
     })
@@ -161,7 +161,9 @@ float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lS
   vec4 side = lSide + ( pSide - lSide ) * t;
   vec4 y = lY + ( pY - lY ) * t;
   vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
-  vec4 open = ( 1.0 - smoothstep( 1.7, 2.6, abs( side - ( wall == 0 ? doors.xxyy : doors.zzww ) ) ) ) * ( 1.0 - smoothstep( ${(DOOR_HEIGHT + 0.2).toFixed(2)}, ${(DOOR_HEIGHT + 0.7).toFixed(2)}, y ) ); // 洞口的邊緣參差不齊，所以柔和地過渡
+  vec4 door = wall == 0 ? doors.xxyy : doors.zzww;
+  vec4 isWide = step( vec4( 500.0 ), door );
+  vec4 open = ( 1.0 - smoothstep( 1.7, 2.6, abs( side - door + isWide * 1000.0 ) - isWide * 1.5 ) ) * ( 1.0 - smoothstep( ${(DOOR_HEIGHT + 0.2).toFixed(2)}, ${(DOOR_HEIGHT + 0.7).toFixed(2)}, y ) ); // 洞口的邊緣參差不齊，所以柔和地過渡
   if ( isCrossed.x + isCrossed.y > 0.0 ) open.xy = max( open.xy, torchThroughHoles( row, wall, side.xy, y.xy ) );
   if ( isCrossed.z + isCrossed.w > 0.0 ) open.zw = max( open.zw, torchThroughHoles( row, wall + 1, side.zw, y.zw ) );
   vec4 pass = mix( vec4( 1.0 ), open, isCrossed );

@@ -1,8 +1,11 @@
 import * as THREE from 'three'
 
 /**
- * FirstPersonController：第一人稱走路（沒有跳躍、沒有戰鬥）
+ * FirstPersonController：第一人稱走路、跳躍（沒有戰鬥）
  * - 滑鼠鎖定（Pointer Lock）後用滑鼠看四周；WASD 移動、Shift 跑步、C 切換蹲著慢走（再按一次或跑步就站起來）
+ * - 跑步消耗體力（stamina），用完就只能走路；停止跑步一下子之後慢慢回復
+ * - 空白鍵跳躍（按住會連續跳）：在空中腳比較高，所以跳得上平常走不上去的石頭
+ * - 擺設（有 top 的圓）都要跳才上得去，頂面當成平的；走出邊緣就掉下來
  * - 碰撞只算水平面：玩家是半徑 radius 的圓，跟方框（牆）、圓（擺設）推開
  * - 石頭（有 dome 的圓）頂端比腳高不到 stepHeight 就不擋，直接走上去；太高的才會被擋住
  * - 走路時鏡頭微微上下晃、左右擺（重心在兩腳之間移動），往哪邊擺就稍微往哪邊歪
@@ -12,16 +15,23 @@ export class FirstPersonController {
     const def = {
       camera: null, // THREE.PerspectiveCamera
       domElement: null, // 點了要鎖定滑鼠的元素（renderer 的 canvas）
-      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome? }]
+      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome?, top? }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
       onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（鏡頭晃動每個週期一次、在最低點；腳步聲用）
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
       eyeHeight: 1.65, // 眼睛高度（公尺）
       radius: 0.3, // 身體半徑（公尺）
       stepHeight: 1, // 可以走上去的石頭高度（公尺，從腳底算）
+      ledge: { ground: 0.25, air: 0.45 }, // 擺設的頂面比腳高多少以內上得去（公尺）：走路時、跳起來時
       slopeStep: 0.4, // 斜面（倒下的長桌）邊緣比腳高出這麼多就走不上去（公尺）
       walkSpeed: 2.2, // 走路速度（公尺 / 秒）
       runSpeed: 4.2, // 跑步速度（公尺 / 秒）
+      stamina: { run: 10, delay: 0.5, recover: 0.5 }, // 體力：跑幾秒見底、停止跑步多久後開始回復、回復速度是消耗的幾倍
+      jumpKey: 'Space',
+      jumpHeight: 0.9, // 跳多高（公尺，0 = 不能跳）
+      gravity: 16, // 比真實的 9.8 大，跳起來才俐落（公尺 / 秒²）
+      airControl: 0.35, // 在空中改變方向的能力（地上的倍率）
+      headLimit: 5, // 眼睛最高到哪裡（公尺，不要穿過天花板）
       crouchKey: 'KeyC', // 切換蹲著慢走
       crouchEyeHeight: 1.1, // 蹲著時的眼睛高度（公尺）
       crouchSpeedScale: 0.65, // 蹲著走的速度 = 走路速度 × 這個倍率
@@ -56,7 +66,16 @@ export class FirstPersonController {
     this.isLocked = false
     this.isEnabled = false // 可以走動、看四周（選單顯示時 = false）
     this.bobPhase = 0
+    this._bobWeight = 1
+    this.energy = 1 // 剩下的體力（0 ~ 1）
+    this.isExhausted = false // 體力用完：放開 Shift 或回復到三成才能再跑
+    this.restTime = 0 // 多久沒跑步了（秒）
+    this.isFrozen = false // 只能看四周，不能動（逃生成功之後）
     this.isCrouch = false
+    this.isAirborne = false // 跳起來、還沒落地
+    this.riseSpeed = 0 // 在空中往上的速度（公尺 / 秒）
+    this.isJumpQueued = false // 按了跳躍，下一個畫面起跳（按很短也不會漏掉）
+    this._passed = new Set() // 爬上去過的石頭、擺設：離開之前不當成牆，走下來才不會突然被彈開
     this.eye = this.eyeHeight // 目前的眼睛高度（蹲下 / 站起來時平滑過去）
     this._move = new THREE.Vector3()
     this._mouse = { recent: 0, time: 0, held: null } // 最近的滑鼠移動量（像素）、上次移動的時間、被擋下的那一次
@@ -76,6 +95,10 @@ export class FirstPersonController {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return // 在設定面板打字
       if (!this.isEnabled) return
       this.keys.add(e.code)
+      if (e.code === this.jumpKey) {
+        e.preventDefault() // 不要捲動頁面、按到有焦點的按鈕
+        if (!e.repeat) this.isJumpQueued = true
+      }
       if (e.code === this.crouchKey && !e.repeat) this.setCrouch(!this.isCrouch)
     })
     document.addEventListener('keyup', e => this.keys.delete(e.code))
@@ -104,7 +127,9 @@ export class FirstPersonController {
   setEnabled(isEnabled, isLookFree = false) {
     this.isEnabled = isEnabled
     this.isLookFree = isLookFree
-    if (!isEnabled) this.keys.clear()
+    if (isEnabled) return
+    this.keys.clear()
+    this.isJumpQueued = false
   }
 
   /** 蹲下（慢走、鏡頭變低、腳步聲小）/ 站起來 */
@@ -118,6 +143,12 @@ export class FirstPersonController {
   setPose(x, z, yaw = this.yaw, pitch = 0) {
     this.position.set(x, 0, z)
     this.velocity.set(0, 0, 0)
+    this.isAirborne = false
+    this.isJumpQueued = false
+    this.isFrozen = false
+    this.energy = 1
+    this.isExhausted = false
+    this._passed.clear()
     this.yaw = yaw
     this.pitch = pitch
     this._applyCamera(0)
@@ -125,10 +156,13 @@ export class FirstPersonController {
 
   /** 每個畫面：移動、碰撞、更新鏡頭 */
   update(delta) {
+    if (this.isFrozen) this.keys.clear()
     const k = this.keys
     const forward = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0)
     const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0)
-    const isRun = (k.has('ShiftLeft') || k.has('ShiftRight')) && forward > 0
+    const isShift = k.has('ShiftLeft') || k.has('ShiftRight')
+    const isRun = isShift && forward > 0 && !this.isExhausted
+    this._updateEnergy(delta, isRun, isShift)
     if (isRun) this.setCrouch(false) // 跑步就站起來
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
@@ -136,11 +170,12 @@ export class FirstPersonController {
     const move = this._move.set(-sin * forward + cos * strafe, 0, -cos * forward - sin * strafe)
     const speed = isRun ? this.runSpeed : this.isCrouch ? this.walkSpeed * this.crouchSpeedScale : this.walkSpeed
     if (move.lengthSq() > 0) move.normalize().multiplyScalar(speed)
-    this.velocity.lerp(move, 1 - Math.exp(-this.accel * delta))
+    this.velocity.lerp(move, 1 - Math.exp(-this.accel * (this.isAirborne ? this.airControl : 1) * delta))
+    if (delta > 0) this._jump()
 
     const before = this.position.clone()
     this.position.addScaledVector(this.velocity, delta)
-    this._collide()
+    this._collide(delta)
     this._followGround(delta)
     const moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
     // 步伐節奏：每種狀態「全速時每秒幾步」換算成「每公尺幾步」，再乘上實際移動的距離
@@ -149,18 +184,59 @@ export class FirstPersonController {
     const perMeter = this.isCrouch
       ? this.crouchStepRate / Math.max(0.01, this.walkSpeed * this.crouchSpeedScale)
       : THREE.MathUtils.lerp(this.walkStepRate / Math.max(0.01, this.walkSpeed), this.runStepRate / Math.max(0.01, this.runSpeed), runFactor)
-    this.bobPhase += moved * perMeter * Math.PI * 2
+    if (!this.isAirborne) this.bobPhase += moved * perMeter * Math.PI * 2
     const step = Math.floor((this.bobPhase - Math.PI * 1.5) / (Math.PI * 2)) // 晃動每一個週期踩一步，落在最低點
     if (step !== this._lastStep) {
       this._lastStep = step
-      this.onStep?.({ mode: this.isCrouch ? 'crouch' : runFactor > 0.5 ? 'run' : 'walk' })
+      this._step()
     }
     const eyeTarget = this.isCrouch ? this.crouchEyeHeight : this.eyeHeight
     this.eye += (eyeTarget - this.eye) * (1 - Math.exp(-8 * delta))
-    this._applyCamera(Math.min(1, this.velocity.length() / this.walkSpeed) * (this.isCrouch ? 0.6 : 1))
+    this._bobWeight += ((this.isAirborne ? 0 : 1) - this._bobWeight) * (1 - Math.exp(-12 * delta)) // 在空中不晃
+    this._applyCamera(Math.min(1, this.velocity.length() / this.walkSpeed) * (this.isCrouch ? 0.6 : 1) * this._bobWeight)
   }
 
   // internal
+
+  /** 體力：跑步減少、休息回復 */
+  _updateEnergy(delta, isRun, isShift) {
+    const { run, delay, recover } = this.stamina
+    this.restTime = isRun ? 0 : this.restTime + delta
+    if (isRun) this.energy = Math.max(0, this.energy - delta / run)
+    else if (this.restTime >= delay) this.energy = Math.min(1, this.energy + (delta / run) * recover)
+    if (this.energy === 0) this.isExhausted = true
+    else if (!isShift || this.energy > 0.3) this.isExhausted = false
+  }
+
+  /** 站在地上、按著跳躍鍵就起跳 */
+  _jump() {
+    if (this.isFrozen) this.isJumpQueued = false
+    const isJump = this.isJumpQueued || this.keys.has(this.jumpKey)
+    this.isJumpQueued = false
+    if (!isJump || this.isAirborne || this.jumpHeight <= 0) return
+    this.isAirborne = true
+    this.riseSpeed = Math.sqrt(2 * this.gravity * this.jumpHeight)
+  }
+
+  /** 在空中：往上、落下；碰到地面（或石頭頂）就落地，鏡頭微微往下沉、踩一聲 */
+  _fly(delta, ground) {
+    const p = this.position
+    p.y += this.riseSpeed * delta - (this.gravity * delta * delta) / 2
+    this.riseSpeed -= this.gravity * delta
+    if (p.y + this.eye > this.headLimit) {
+      p.y = this.headLimit - this.eye
+      this.riseSpeed = Math.min(0, this.riseSpeed)
+    }
+    if (p.y > ground || this.riseSpeed > 0) return
+    this.isAirborne = false
+    this.eye -= Math.min(0.16, -this.riseSpeed * 0.025)
+    if (ground - p.y < 0.2) p.y = ground // 落在石頭邊上（差比較多）就平順地升上去
+    this._step()
+  }
+
+  _step() {
+    this.onStep?.({ mode: this.isCrouch ? 'crouch' : this.velocity.length() > (this.walkSpeed + this.runSpeed) / 2 ? 'run' : 'walk' })
+  }
 
   /**
    * 滑鼠鎖定時，瀏覽器（Windows 的 Chrome 比較常見）偶爾會回報一次幾百像素的假移動，視角就突然被轉走
@@ -200,27 +276,47 @@ export class FirstPersonController {
         return on.distance === 0 ? Math.max(top, on.y) : top
       }
       const { dome, x, z } = c
-      if (!dome) return top
+      if (!dome) return c.top && this._passed.has(c) && Math.hypot(p.x - x, p.z - z) < c.r ? Math.max(top, c.top) : top
       const t = 1 - ((p.x - x) ** 2 + (p.z - z) ** 2) / dome.r ** 2
       return t > 0 ? Math.max(top, dome.y + dome.h * Math.sqrt(t)) : top
     }, 0)
-    p.y += (ground - p.y) * (1 - Math.exp(-9 * delta))
+    if (!this.isAirborne && p.y - ground > 0.35) {
+      this.isAirborne = true // 走出邊緣：掉下去
+      this.riseSpeed = 0
+    }
+    if (this.isAirborne) this._fly(delta, ground)
+    else p.y += (ground - p.y) * (1 - Math.exp(-9 * delta))
   }
 
   /** 跟附近的碰撞推開（重複幾次，夾在兩個東西之間也推得乾淨） */
-  _collide() {
+  _collide(delta) {
     const list = this.getColliders?.(this.position.x, this.position.z) ?? []
     const p = this.position
     const r = this.radius
     for (let iter = 0; iter < 3; iter++) {
       list.forEach(c => {
         if (c.type === 'circle') {
-          if (c.dome && c.dome.y + c.dome.h - p.y <= this.stepHeight) return // 走得上去
           const dx = p.x - c.x
           const dz = p.z - c.z
           const min = r + c.r
           const d = Math.hypot(dx, dz)
-          if (d >= min || d < 1e-6) return
+          if (d >= min || d < 1e-6) {
+            if (d >= min) this._passed.delete(c)
+            return
+          }
+          const rise = (c.dome ? c.dome.y + c.dome.h : c.top || Infinity) - p.y // 頂端比腳高多少
+          if (rise <= (c.dome ? this.stepHeight : this.ledge[this.isAirborne ? 'air' : 'ground'])) {
+            this._passed.add(c) // 走得上去、跳上來的
+            return
+          }
+          if (this._passed.has(c)) {
+            // 從上面下來、腳已經比較低：還在頂面範圍就不管，在旁邊就平順地推出去
+            if (d < c.r || iter) return
+            const push = Math.min(min - d, (this.velocity.length() + 2.5) * delta)
+            p.x += (dx / d) * push
+            p.z += (dz / d) * push
+            return
+          }
           p.x += (dx / d) * (min - d)
           p.z += (dz / d) * (min - d)
           return

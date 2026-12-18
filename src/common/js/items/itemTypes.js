@@ -10,6 +10,7 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   name：顯示的名字；note：背包裡的敘述；radius：放置時要留的空間（公尺）；bottom：原點到底部的距離（公尺）
  *   aim：準心離多近算對準（公尺，不填 = ItemManager 的 aim）
  *   materials()：自己的材質（同一種共用，會接上火把的燈光）；沒有這個 = 用地下城的材質
+ *   iconWidth：畫圖示時加粗幾倍（細長的東西縮小之後才看得清楚）
  *   iconMaterials()：畫背包圖示用的材質（不填 = materials()）
  *   build(materials, prop)：回傳 THREE.Object3D，原點在重心附近，對準時的外框叫 'outline'；prop = 從牆上拿下來的那一支（propPool 的樣板）
  *   shapes(RAPIER)：物理形狀 ColliderDesc[]
@@ -17,12 +18,21 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
+ *   isWeapon：左鍵揮砍（不是扔出）
+ *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
+const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.9 } // 微微發光，暗處也找得到
+const HOLY_WATER = { color: 0x4fb4e6, roughness: 0.15, emissive: 0x0c5c8c, emissiveIntensity: 0.9 }
+const LIFE_SOIL = { color: 0x4a3320, roughness: 1, emissive: 0x0c1a04, emissiveIntensity: 0.8 }
+
 export const ITEM_TYPES = {
-  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(true) },
-  emptyBottle: { name: '空瓶', note: '喝完剩下的瓶子，不能再喝。', ...bottle(false) },
-  torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，按住右鍵可以熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
-  deadTorch: { name: '火把（熄滅）', note: '對著篝火或火盆按住右鍵可以復燃。', ...torch(false) },
+  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(LIQUID) },
+  emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按住右鍵。', ...bottle(null) },
+  holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。', ...bottle(HOLY_WATER) },
+  lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。', ...bottle(LIFE_SOIL, true) },
+  ironSword: { name: '鐵劍', note: '左鍵揮砍，按住蓄力再放開更有力。', isWeapon: true, ...sword() },
+  torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，對著熄滅的火把按住右鍵可以點燃它。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
+  deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按住右鍵可以點燃。', ...torch(false) },
 }
 
 /**
@@ -44,18 +54,20 @@ export function pourLiquid(object, amount) {
   pour.material.userData.level.value = e[13] + THREE.MathUtils.lerp(low, high, amount * 0.45)
 }
 
-function bottle(isFull) {
+/** 瓶子；content = 裡面裝的東西的材質（null = 空瓶）；isSoil = 裝的是土：長出小小的嫩芽 */
+function bottle(content, isSoil = false) {
   return {
     radius: 0.12,
     bottom: 0.077,
     materials: () => ({
       glass: new THREE.MeshStandardMaterial({ color: 0xbfd2c8, roughness: 0.12, transparent: true, opacity: 0.28, depthWrite: false }),
-      liquid: new THREE.MeshStandardMaterial(LIQUID),
+      liquid: new THREE.MeshStandardMaterial(content ?? LIQUID),
+      sprout: new THREE.MeshStandardMaterial({ color: 0x5fae3a, emissive: 0x2f7a16, roughness: 0.7, side: THREE.DoubleSide }),
       pour: pourMaterial(),
       cork: new THREE.MeshStandardMaterial({ color: 0x7a5636, roughness: 0.95 }),
       cord: new THREE.MeshStandardMaterial({ color: 0x4a3a26, roughness: 1 }),
     }),
-    build({ glass, liquid, pour, cork, cord }) {
+    build({ glass, liquid, sprout, pour, cork, cord }) {
       const group = new THREE.Group()
       const add = (geometry, material, name = '') => {
         const mesh = new THREE.Mesh(geometry, material)
@@ -63,10 +75,15 @@ function bottle(isFull) {
         group.add(mesh)
         return mesh
       }
-      if (isFull) {
+      if (content) {
         add(lathe([[0, -0.071], [0.047, -0.071], [0.056, -0.061], [0.056, 0.006], [0, 0.006]]), liquid, 'liquid')
         add(lathe(INSIDE), pour, 'pour').visible = false // 喝的時候才換成這個
         add(new THREE.CylinderGeometry(0.021, 0.018, 0.034, 12).translate(0, 0.11, 0), cork, 'cork')
+      }
+      if (isSoil) {
+        add(new THREE.CylinderGeometry(0.0016, 0.0022, 0.036, 6).translate(0, 0.023, 0), sprout)
+        ;[-1, 1].forEach(s => add(new THREE.SphereGeometry(0.011, 10, 6).scale(1, 0.22, 0.55).rotateZ(s * 0.5).translate(s * 0.0105, 0.044, 0), sprout))
+        for (let k = 0; k < 7; k++) add(new THREE.SphereGeometry(0.0028, 6, 5).translate(Math.sin(k * 0.9) * 0.0555, -0.055 + k * 0.0085, Math.cos(k * 0.9) * 0.0555), sprout) // 土裡的光點
       }
       add(new THREE.TorusGeometry(0.0255, 0.0035, 6, 18).rotateX(Math.PI / 2).translate(0, 0.064, 0), cord)
       add(new THREE.TorusGeometry(0.0255, 0.0035, 6, 18).rotateX(Math.PI / 2 + 0.08).translate(0, 0.07, 0), cord)
@@ -74,6 +91,7 @@ function bottle(isFull) {
       group.add(outline(BOTTLE))
       return group
     },
+    ghost: () => ghost(outline(BOTTLE)),
     shapes: RAPIER => [
       // 瓶身：圓角圓柱，重心低，站得住、倒了會滾
       RAPIER.ColliderDesc.roundCylinder(0.045, 0.05, 0.012).setTranslation(0, -0.02, 0).setDensity(900),
@@ -110,8 +128,64 @@ function torch(isLit) {
   }
 }
 
+/** 鐵劍：真的鐵做的，跟石像完全不搭；原點在握柄中間，劍尖朝 +y */
+function sword() {
+  const [GUARD, BLADE] = [0.14, 1.2] // 護手的高度、劍身多長
+  const ring = () => {
+    const mesh = outline([[0, -0.19], [0.024, -0.19], [0.024, GUARD - 0.02], [0.04, GUARD], [0.036, GUARD + 0.04], [0.026, GUARD + BLADE - 0.12], [0, GUARD + BLADE]])
+    mesh.scale.z = 0.45
+    return mesh
+  }
+  return {
+    radius: 0.3,
+    iconWidth: 2,
+    bottom: 0.2,
+    aim: 0.4,
+    materials: () => ({
+      blade: new THREE.MeshStandardMaterial({ color: 0xbfd0de, emissive: 0x10161c, roughness: 0.2, metalness: 0.55, flatShading: true }),
+      guard: new THREE.MeshStandardMaterial({ color: 0x6d7884, emissive: 0x06080a, roughness: 0.35, metalness: 0.6 }),
+      grip: new THREE.MeshStandardMaterial({ color: 0x5a2c17, roughness: 0.85 }),
+    }),
+    build({ blade, guard, grip }) {
+      const group = new THREE.Group()
+      const add = (geometry, material) => group.add(new THREE.Mesh(geometry, material))
+      // 劍身：菱形剖面，往劍尖慢慢變窄，最後 12 cm 收尖
+      const section = [[0.033, 0], [0.011, 0.0052], [0, 0.0036], [-0.011, 0.0052], [-0.033, 0], [-0.011, -0.0052], [0, -0.0036], [0.011, -0.0052]] // 中間一道血槽
+      const rows = [[0, 1], [0.4, 0.92], [BLADE - 0.12, 0.72], [BLADE, 0.02]]
+      const positions = []
+      rows.slice(1).forEach(([y1, k1], r) => {
+        const [y0, k0] = rows[r]
+        section.forEach(([x, z], i) => {
+          const [x2, z2] = section[(i + 1) % section.length]
+          const quad = [[x * k0, y0, z], [x2 * k0, y0, z2], [x2 * k1, y1, z2], [x * k1, y1, z]].map(([a, b, c]) => [a, b + GUARD, -c * (b === BLADE ? 0.2 : 1)])
+          ;[0, 1, 2, 0, 2, 3].forEach(n => positions.push(...quad[n]))
+        })
+      })
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      g.computeVertexNormals()
+      add(g, blade)
+      add(new THREE.CylinderGeometry(0.011, 0.016, 0.15, 10).rotateZ(-Math.PI / 2).translate(0.075, GUARD, 0), guard)
+      add(new THREE.CylinderGeometry(0.016, 0.011, 0.15, 10).rotateZ(-Math.PI / 2).translate(-0.075, GUARD, 0), guard)
+      ;[-1, 1].forEach(s => add(new THREE.SphereGeometry(0.018, 12, 8).translate(s * 0.152, GUARD, 0), guard))
+      add(new THREE.BoxGeometry(0.056, 0.034, 0.03).translate(0, GUARD, 0), guard)
+      add(new THREE.CylinderGeometry(0.0155, 0.0155, 0.27, 12).translate(0, -0.005, 0), grip)
+      for (let k = 0; k < 9; k++) add(new THREE.TorusGeometry(0.0155, 0.0026, 5, 14).rotateX(Math.PI / 2 + 0.2).translate(0, -0.12 + k * 0.029, 0), grip) // 纏繞的皮繩
+      add(new THREE.SphereGeometry(0.03, 14, 10).scale(1, 1, 0.7).translate(0, -0.165, 0), guard)
+      group.add(ring())
+      return group
+    },
+    ghost: () => ghost(ring()),
+    shapes: RAPIER => [
+      RAPIER.ColliderDesc.cuboid(0.03, BLADE / 2, 0.008).setTranslation(0, GUARD + BLADE / 2, 0).setDensity(2000),
+      RAPIER.ColliderDesc.cuboid(0.16, 0.016, 0.016).setTranslation(0, GUARD, 0).setDensity(2500),
+      RAPIER.ColliderDesc.cylinder(0.16, 0.018).setTranslation(0, -0.03, 0).setDensity(3500),
+    ],
+    hold: { position: [0.3, -0.3, -0.52], rotation: [-0.62, -0.25, 0.12], scale: 0.62 },
+  }
+}
+
 const torchPool = new PropPool()
-const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.9 } // 微微發光，暗處也找得到
 
 /** 喝的時候的液體：裝滿整個瓶子的形狀，只畫水面（世界座標的高度 level）以下的部分 */
 function pourMaterial() {
@@ -137,6 +211,12 @@ export function outline(profile) {
   const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: 0xffc46b, side: THREE.BackSide }))
   mesh.name = 'outline'
   mesh.visible = false
+  return mesh
+}
+
+/** 外框 → 半透明的形狀 */
+function ghost(mesh) {
+  Object.assign(mesh.material, { transparent: true, opacity: 0.35, depthWrite: false })
   return mesh
 }
 
