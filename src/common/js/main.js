@@ -1,7 +1,12 @@
 import * as THREE from 'three'
 import { generateLayout, DIRS } from './dungeon/layout.js'
 import { createDungeonMaterials, setMoss } from './dungeon/textures.js'
+import { createWaterMaterials, WATER_UNIFORMS } from './dungeon/waterfall.js'
 import { DungeonBuilder } from './dungeon/dungeonBuilder.js'
+import { createNightSky } from './dungeon/nightSky.js'
+import { getCaveReverb } from './audio/caveReverb.js'
+import { TorchShadows } from './dungeon/torchShadows.js'
+import { PostEffects } from './render/postEffects.js'
 import { TorchLights } from './dungeon/torchLights.js'
 import { TorchSounds } from './dungeon/torchSounds.js'
 import { Footsteps } from './player/footsteps.js'
@@ -47,16 +52,20 @@ class DungeonGame {
       holdEl: '.js-hold', // 按住滑鼠的讀條
       aimEl: '.js-aim',
       staminaEl: '.js-stamina',
+      timerEl: '.js-timer',
       qualityEl: '.js-quality',
       seed: null, // null = 網址的 ?seed=，沒有就隨機
       layout: { size: 5 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
-      fireSoundUrl: null, // 火的燃燒聲（null = 沒有；之後換新的音檔，例如 './src/sound/campfire.mp3'）
+      fireSoundUrl: './src/sound/torch.wav', // 點燃的火把的燃燒聲（null = 沒有），要走近才聽得到
+      moonElevation: 24, // 月亮多高（度）：從出口快爬出去的地方往上看，剛好在洞口裡
+      gateSoundUrl: './src/sound/exit_door.mp3', // 出口的鐵柵欄打開的聲音（null = 用合成的）
+      campfireSoundUrl: './src/sound/campfire.mp3', // 篝火的燃燒聲（null = 沒有；火盆沒有聲音）
       stepSoundUrls: [], // 腳步音檔（例如 ['./src/sound/step_01.mp3', ...]，每步隨機挑一個）；空 = 程式合成的腳步聲
       // 遊戲物件放在哪裡（格式見 items/itemManager.js），例如：
       //   { type: 'redPotion', tile: 13, near: 'table' }、{ type: 'redPotion', tile: 'random', near: 'corner', count: 3 }
       items: [
-        { type: 'redPotion', tile: 1, near: { east: 0.7, north: 2.2 } },
+        { type: 'redPotion', tile: 'isStart', near: { east: 0.7, north: 2.2 } }, // 出發的圖塊
         { type: 'redPotion', tile: 'nearest', near: 'wholeTable' },
         { type: 'redPotion', tile: 'needsBarrel', near: 'brokenBarrel' }, // 標記的圖塊（questPlan.js）各一瓶
         { type: 'redPotion', tile: 'needsSkeleton', near: 'skeleton' },
@@ -76,25 +85,35 @@ class DungeonGame {
       // 可以在右側設定面板調整的值（預設值；面板改過的值存在瀏覽器，優先使用）
       settings: {
         quality: 'high', // 畫質：low / mid / high（選單「設定」裡切換，見 quality.js）
-        exposure: 1.5, // 整體亮度（tone mapping 曝光）
+        exposure: 1.4, // 整體亮度（tone mapping 曝光）
         surfaceBrightness: 1.5, // 牆、地板、石頭的顏色亮度倍率
         fov: 75, // 視野角度
-        mossAmount: 1, // 青苔多寡（0 = 沒有）
+        mossAmount: 0.9, // 青苔多寡（0 = 沒有）
         mossColor: '#263a16',
-        grimeAmount: 1, // 髒污、水痕多寡（0 = 沒有）
+        grimeAmount: 0.8, // 髒污、水痕多寡（0 = 沒有）
         showMinimap: true,
-        ambientIntensity: 1.6, // 環境光：沒有火把的地方也看得到輪廓（選單「設定」的亮度）
+        ambientIntensity: 1.2, // 環境光：沒有火把的地方也看得到輪廓
+        timeLimit: 10, // 倒數計時：每座地下城幾分鐘（正上方；最後 3 分鐘變色、最後 1 分鐘閃爍；設定面板「倒數計時」可以直接跳到某個時間）
+        moonIntensity: 30, // 出口洞口照進來的月光（淡藍色；0 = 沒有）
+        brightness: 1, // 選單「設定」的亮度（0.5 ~ 2）：環境光、整體亮度、牆面亮度一起調（見 applySettings）
         ambientSky: '#5d606e',
         ambientGround: '#1c1915',
         fogDensity: 0.02, // 指數霧濃度：0.02 約 100 公尺外看不到
         fogColor: '#0a0807',
         torchIntensity: 16,
-        torchDistance: 16,
-        torchDecay: 1.4,
+        torchDistance: 20,
+        torchDecay: 1.25,
         torchColor: '#ffa25a',
         flameScale: 1,
         volume: 1, // 總音量（選單「設定」的音量，0 ~ 1），乘在全部聲音上
         fireVolume: 1, // 火聲音量倍率（0 = 靜音）
+        torchShadow: true, // 手上的火把、最後丟出去的火把有真的影子（低畫質一律沒有）
+        shadowSize: 128, // 影子貼圖解析度
+        shadowSoftness: 10, // 影子邊緣多柔
+        shadowStrength: 0.6, // 影子多深（1 = 被擋住的地方完全沒有火光，0 = 沒有影子）
+        aoAmount: 0, // 環境遮蔽強度：角落、牆腳、東西貼地的地方變暗（0 = 沒有；低畫質一律沒有）
+        aoRadius: 0.6, // 環境遮蔽範圍（公尺）
+        reverb: 0.35, // 回音強度（0 = 沒有回音）：洞穴的回音，全部的聲音（腳步、物件、火）一起套用
         // 移動：走路 / 跑步（Shift）/ 蹲走（C）各自的速度、每秒步數、腳步音量
         walkSpeed: 2.4,
         walkStepRate: 1.75,
@@ -113,8 +132,9 @@ class DungeonGame {
         stepVolume: 0.6, // 腳步聲總音量（0 = 靜音）
         jumpHeight: 0.9, // 跳多高（公尺，0 = 不能跳）
         crouchEyeHeight: 1.1, // 蹲著慢走（C）時的眼睛高度（公尺）
+        hallStyle: 'waterfall', // 中央大廳：'waterfall' = 瀑布與石頭堆、'pool' = 大水池與斷掉的石柱
         loopChance: 0.25, // 地下城的環路機率（見 layout.js）
-        tileSize: 24, // 每塊圖塊的大小（公尺）：16、20、24、28、32（4 的倍數，貼圖才接得上）
+        tileSize: 24, // 每塊圖塊的大小（公尺）：20、24、28、32（4 的倍數，貼圖才接得上）
       },
     }
 
@@ -139,6 +159,8 @@ class DungeonGame {
     this.askNoEl = document.querySelector(def.askNoEl)
     this.aimEl = document.querySelector(def.aimEl)
     this.staminaEl = document.querySelector(def.staminaEl)
+    this.timerEl = document.querySelector(def.timerEl)
+    this.timeLeft = 0
     this.infoEl = document.querySelector(def.infoEl)
     this.promptEl = document.querySelector(def.promptEl)
     this.holdEl = document.querySelector(def.holdEl)
@@ -180,6 +202,11 @@ class DungeonGame {
     this.scene.fog = new THREE.FogExp2(0x000000, 0)
     this.ambientLight = new THREE.HemisphereLight()
     this.scene.add(this.ambientLight)
+    const sky = (this.sky = createNightSky())
+    sky.userData.noAO = true
+    this.scene.add(sky) // 外面的夜空（中央大廳的破洞、出口樓梯頂看得到）
+    this.moonLight = new THREE.PointLight(0x9db4ff, 0, 12, 1.2) // 出口洞口的月光（位置在 _generate 設定；一直都在，才不用重新編譯材質）
+    this.scene.add(this.moonLight)
 
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, window.innerWidth / window.innerHeight, 0.05, 120)
 
@@ -190,9 +217,14 @@ class DungeonGame {
     this.dungeon = new DungeonBuilder({ scene: this.scene, materials: this.materials })
     this.torchLights = new TorchLights({ scene: this.scene, flameUrl: this.flameUrl })
     this.torchLights.applyTo(this.materials)
+    Object.assign(this.materials, createWaterMaterials()) // 中央大廳的瀑布、流動的水（自己的 shader，不接火把光、亮度倍率）
+    this.torchLights.group.userData.noAO = true // 火焰不算環境遮蔽
+    this.torchShadows = new TorchShadows({ scene: this.scene, renderer: this.renderer, count: 0 })
+    this.postEffects = new PostEffects({ renderer: this.renderer, scene: this.scene, camera: this.camera, amount: 0 })
     this.torchSounds = new TorchSounds({ scene: this.scene, camera: this.camera, url: this.fireSoundUrl })
+    this.campfireSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.campfireSoundUrl, range: 9, refDistance: 1.5, maxCount: 3, volume: 0.35 }) // 共用聽者：音量設定一起調
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds()
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl } })
     this.player = new FirstPersonController({
       onStep: step => this.footsteps.step(step),
       camera: this.camera,
@@ -217,14 +249,20 @@ class DungeonGame {
       inventory: this.inventory,
       torchLights: this.torchLights,
       sounds: this.itemSounds,
+      onFireLit: fire => {
+        this.dungeon.lightFire(fire)
+        this.torchLights.lightFire(fire)
+        if (fire.name === '篝火' || fire.name === '火盆') this.campfireSounds.sources.push({ position: fire.position })
+      },
       onTorchTaken: torch => {
         this.torchLights.takeTorch(torch)
         this.torchSounds.removeSource(torch.position)
       },
       onChange: () => this.bagWindow?.render(),
-      onTarget: name => {
+      onTarget: (name, isUsable) => {
         if (name) this.promptEl.textContent = name
         this.promptEl.classList.toggle('is_hide', !name)
+        this.promptEl.classList.toggle('is_dim', !isUsable) // 現在不能互動：淡一點
       },
       onNear: near => {
         this.aimEl.classList.toggle('is_near', near === 'near')
@@ -273,6 +311,7 @@ class DungeonGame {
       this.camera.aspect = window.innerWidth / window.innerHeight
       this.camera.updateProjectionMatrix()
       this.renderer.setSize(window.innerWidth, window.innerHeight)
+      this.postEffects.setSize(window.innerWidth, window.innerHeight)
     }
     window.addEventListener('resize', resize)
     resize() // 載入途中可能改過視窗大小
@@ -330,6 +369,10 @@ class DungeonGame {
       if (!this.isPlaying || this.escapeTime) return
       if (e.code === 'KeyE') {
         this.toggleBag(!this.isBagOpen)
+        return
+      }
+      if (e.code === 'KeyP' && !this.isBagOpen) {
+        this.toggleFly()
         return
       }
       const hotkey = /^(?:Digit|Numpad)([1-5])$/.exec(e.code)?.[1] - 1
@@ -435,6 +478,7 @@ class DungeonGame {
     this.settings.quality = quality
     SettingsPanel.save(this.settings, this.defaults)
     this._applyQuality()
+    this.applySettings() // 低畫質沒有影子、環境遮蔽
     this.isLoading = true
     try {
       await this.loading.show('調整畫質')
@@ -454,13 +498,18 @@ class DungeonGame {
   /** 套用 settings（設定面板改了值就呼叫） */
   applySettings() {
     const s = this.settings
-    this.renderer.toneMappingExposure = s.exposure
-    Object.entries(this.materials).forEach(([k, m]) => m.color.copy(this.baseColors[k]).multiplyScalar(s.surfaceBrightness))
-    setMoss(this.materials, { amount: s.mossAmount, color: s.mossColor, brightness: s.surfaceBrightness, grime: s.grimeAmount })
+    // 選單的亮度：三個一起乘，但分配不同（全部都直接乘 2 倍會變成 8 倍亮）：
+    // 整體亮度、牆面一起調（各乘開根號，兩個加起來 = 亮度），環境光只乘四次方根 → 暗的地方還是要靠火把照亮，不會被環境光補亮
+    const b = s.brightness
+    const surface = s.surfaceBrightness * b ** 0.5
+    this.renderer.toneMappingExposure = s.exposure * b ** 0.5
+    Object.entries(this.materials).forEach(([k, m]) => this.baseColors[k] && m.color.copy(this.baseColors[k]).multiplyScalar(surface))
+    setMoss(this.materials, { amount: s.mossAmount, color: s.mossColor, brightness: surface, grime: s.grimeAmount })
     this.camera.fov = s.fov
     this.camera.updateProjectionMatrix()
     this.minimapCanvas.parentElement.classList.toggle('is_hide', !s.showMinimap)
-    this.ambientLight.intensity = s.ambientIntensity
+    this.ambientLight.intensity = s.ambientIntensity * b ** 0.25
+    this._placeMoon()
     this.ambientLight.color.set(s.ambientSky)
     this.ambientLight.groundColor.set(s.ambientGround)
     this.scene.fog.color.set(s.fogColor)
@@ -468,6 +517,10 @@ class DungeonGame {
     this.scene.background.set(s.fogColor)
     this.torchLights.configure({ intensity: s.torchIntensity, distance: s.torchDistance, decay: s.torchDecay, color: s.torchColor, flameScale: s.flameScale })
     this.torchSounds.setMaster(s.fireVolume * s.volume)
+    getCaveReverb().setAmount(s.reverb)
+    const isLow = s.quality === 'low'
+    this.torchShadows.configure({ count: isLow || !s.torchShadow ? 0 : 2, mapSize: s.shadowSize, radius: s.shadowSoftness, range: s.torchDistance, strength: s.shadowStrength })
+    this.postEffects.configure({ amount: isLow ? 0 : s.aoAmount, radius: s.aoRadius })
     Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, stepHeight: s.stepHeight, crouchEyeHeight: s.crouchEyeHeight, jumpHeight: s.jumpHeight, crouchSpeedScale: s.crouchSpeedScale, walkStepRate: s.walkStepRate, runStepRate: s.runStepRate, crouchStepRate: s.crouchStepRate, sensitivity: 0.0022 * s.mouseSpeed })
     this.player.bob.amount = s.bobAmount
     this.player.bob.sway = s.swayAmount
@@ -475,11 +528,27 @@ class DungeonGame {
     this.itemSounds.setVolume(s.volume)
     Object.assign(this.footsteps.levels, { walk: s.walkStepVolume, run: s.runStepVolume, crouch: s.crouchStepVolume })
     this.layout.loopChance = s.loopChance
+    this.layout.hallStyle = s.hallStyle
+    s.tileSize = Math.max(20, s.tileSize) // 以前存過的 16 m 不再提供
     this.layout.tileSize = s.tileSize
   }
 
   /** 用 seed 重新產生地下城（顯示進度條），玩家回到 1 號圖塊中央、面向一個開口；生成途中再呼叫不理；isTutorial = 教學用的小地圖 */
+  /** 除錯用的自由視角（P）：飛來飛去、穿過任何東西，全部圖塊都畫、沒有霧；再按一次回到原本站的地方 */
+  toggleFly(isOn = !this.player.isNoclip) {
+    if (isOn === this.player.isNoclip) return
+    if (isOn) this.itemManager.stopHold()
+    this.player.setNoclip(isOn)
+    if (isOn) {
+      this._fogDensity = this.scene.fog.density
+      this.scene.fog.density = 0
+    } else this.scene.fog.density = this._fogDensity
+    document.body.classList.toggle('is_flying', isOn)
+    this.currentCell = undefined // 左上角的文字重寫
+  }
+
   async regenerate(seed, isTutorial = false) {
+    this.toggleFly(false)
     if (this.isLoading) return
     this.isLoading = true
     try {
@@ -519,6 +588,7 @@ class DungeonGame {
   _applyQuality() {
     const { pixelRatio, scale, tile } = QUALITY[this.settings.quality]
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatio) * scale)
+    this.postEffects.setSize(window.innerWidth, window.innerHeight)
     Object.assign(this.dungeon.tileBuilder, tile)
     this.qualityEl.querySelectorAll('input').forEach(input => (input.checked = input.value === this.settings.quality))
   }
@@ -531,9 +601,10 @@ class DungeonGame {
     const layout = generateLayout({ ...this.layout, size, seed })
     await this.dungeon.build(layout, ratio => progress(ratio * 0.8))
     this.torchLights.setTorches(this.dungeon.torches, layout)
-    this.torchSounds.setSources(this.dungeon.torches.filter(t => t.isLit !== false && !t.isTaken).map(t => ({ position: t.position, volume: t.size > 1 ? 0.2 : 0.1 })))
+    this.torchSounds.setSources(this.dungeon.torches.filter(t => t.isLit !== false && !t.isTaken && !t.name).map(t => ({ position: t.position }))) // 牆上點著的火把（有 name 的是篝火、火盆）
+    this.campfireSounds.setSources(this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && t.isLit !== false).map(t => ({ position: t.position })))
     this.minimap.setLayout(layout)
-    const start = layout.cells[0]
+    const { start } = layout
     const dir = DIRS.find(d => start.mask & d.bit)
     const { door } = start.openings[dir.key]
     const half = layout.tileSize / 2
@@ -541,7 +612,12 @@ class DungeonGame {
     if (this.isBagOpen) this.toggleBag(false)
     this.escapeTime = 0
     document.body.classList.remove('is_escaped')
+    this.timeLeft = this.settings.timeLimit * 60 // 每座新的地下城重新倒數（教學的地圖不計時）
+    this.timerEl.classList.toggle('is_hide', isTutorial)
+    this._updateTimer(0)
     this.itemManager.spawn(items, bag)
+    this._placeMoon()
+    this.torchShadows.mark(this.scene) // 地下城、物件都會擋光、接影子
     this.quests.setup()
     if (!isTutorial) {
       // 教學的地圖不留在網址上
@@ -572,6 +648,53 @@ class DungeonGame {
     culled.forEach(obj => (obj.frustumCulled = true))
   }
 
+  /** 火的影子：手上的火把、最後丟出去（放下、插回牆上）的火把；拿在手上的東西不擋光（就在火把旁邊，會擋掉一大片） */
+  _updateShadows(delta, isVisible) {
+    const { held } = this.itemManager
+    if (held !== this.shadowHeld) {
+      if (this.shadowHeld?.fire) this.lastThrown = this.shadowHeld // 手上燒著的火把離手了（丟出去、放下）
+      if (this.shadowHeld) this.torchShadows.mark(this.shadowHeld.object)
+      held?.object.traverse(obj => (obj.castShadow = false))
+      this.shadowHeld = held
+    }
+    if (this.itemManager.items.length !== this.shadowItemCount) {
+      this.shadowItemCount = this.itemManager.items.length
+      this.itemManager.items.filter(item => item !== held).forEach(item => this.torchShadows.mark(item.object))
+    }
+    if (this.lastThrown && (!this.lastThrown.fire || this.lastThrown === held)) this.lastThrown = null // 熄了、收進背包、又拿回手上
+    this.torchShadows.update(delta, [held?.fire, this.lastThrown?.fire].filter(Boolean))
+  }
+
+  /** 月光放到出口的洞口（沒有出口 = 關掉）；夜空的小月亮（Sky 的太陽）移到出口那一側，爬到快出去時剛好在洞口裡 */
+  _placeMoon() {
+    const moon = this.dungeon?.features.find(f => f.kind === 'moonlight')
+    this.moonLight.intensity = moon ? this.settings.moonIntensity * this.settings.brightness ** 0.5 : 0
+    if (!moon) return
+    this.moonLight.position.copy(moon.position)
+    const gate = this.dungeon.features.find(f => f.kind === 'gate')
+    const e = gate.matrix.elements // 第 3 欄 = 從門口往洞口的方向
+    const elevation = THREE.MathUtils.degToRad(this.moonElevation)
+    const dir = new THREE.Vector3(e[8] * Math.cos(elevation), Math.sin(elevation), e[10] * Math.cos(elevation))
+    this.sky.material.uniforms.sunPosition.value.copy(dir)
+  }
+
+  /** 直接設定倒數還剩幾秒（設定面板測試用） */
+  setTimeLeft(seconds) {
+    this.timeLeft = Math.max(0, seconds)
+    this._updateTimer(0)
+  }
+
+  /** 倒數計時：只在遊戲進行中（不是選單、暫停、逃生後）往下數，到 0 就停在 00:00 */
+  _updateTimer(delta) {
+    this.timeLeft = Math.max(0, this.timeLeft - delta)
+    const left = Math.ceil(this.timeLeft)
+    if (left === this.timerShown) return
+    this.timerShown = left
+    this.timerEl.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`
+    this.timerEl.classList.toggle('is_warn', left <= 180 && left > 60)
+    this.timerEl.classList.toggle('is_alarm', left <= 60)
+  }
+
   _finishLoading() {
     this.clock.getDelta() // 載入花的時間不要算進下一個畫面
     this.isLoading = false
@@ -583,21 +706,32 @@ class DungeonGame {
     const elapsed = this.clock.getDelta() // 暫停時也要讀，回來才不會跳一大段
     const delta = this.isPaused ? 0 : Math.min(elapsed, 0.05)
     this.player.update(delta)
-    this.itemManager.update(delta, this.isPlaying && !this.isMouseFree && !this.isBagOpen && !this.escapeTime)
-    const isVisible = this.dungeon.updateVisibility(this.camera.position.x, this.camera.position.z, this.scene.fog.density)
+    const isFlying = this.player.isNoclip
+    this.itemManager.update(delta, this.isPlaying && !this.isMouseFree && !this.isBagOpen && !this.escapeTime && !isFlying)
+    // 夜空只在看得到外面的地方畫（中央大廳、出口、自由視角）：其他地方遠處被霧遮住的圖塊不畫，後面要是霧的顏色，不能露出夜空
+    // 看得到夜空的地方，遠處的圖塊也要畫（不然會從那裡露出夜空）
+    // 不管在哪裡，只要看得到中央大廳、出口（不算霧）就畫夜空，遠處也不用霧剔除（不然會從沒畫的圖塊露出夜空）
+    const { x: cx, z: cz } = this.camera.position
+    const isOutside = isFlying || [...this.dungeon.visibleCells(cx, cz, 0)].some(cell => cell.isCenter || cell.isExit)
+    this.sky.visible = isOutside
+    const isVisible = isFlying ? this.dungeon.updateVisibility(Infinity, Infinity) : this.dungeon.updateVisibility(this.camera.position.x, this.camera.position.z, isOutside ? 0 : this.scene.fog.density) // 自由視角：全部都畫
     this.torchLights.update(delta, isVisible)
+    WATER_UNIFORMS.time.value += delta // 水流
+    this._updateShadows(delta, isVisible)
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
     this._updateStamina()
-    this.torchSounds.update(this.camera.position)
+    this._updateTimer(this.isPlaying && !this.escapeTime ? delta : 0)
+    this.torchSounds.update(this.camera.position, this.itemManager.items.filter(item => item.fire).map(item => item.fire))
+    this.campfireSounds.update(this.camera.position)
     this.tutorial.update(delta)
-    const cell = this.dungeon.getCell(this.player.position.x, this.player.position.z)
+    const cell = isFlying ? null : this.dungeon.getCell(this.player.position.x, this.player.position.z)
     this.minimap.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell)
     if (cell !== this.currentCell) {
       this.currentCell = cell
-      this.infoEl.textContent = `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '出口'}）` : '—'}`
+      this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.isCenter ? '中央大廳' : cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '出口'}）` : '—'}`
     }
-    this.renderer.render(this.scene, this.camera)
+    this.postEffects.render()
     if (!this.escapeTime) return
     this.escapeTime = Math.max(0, this.escapeTime - delta)
     if (!this.escapeTime) this.regenerate(randomSeed())

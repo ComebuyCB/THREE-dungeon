@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { getCaveReverb } from '../audio/caveReverb.js'
 
 /**
  * Footsteps：腳步聲
@@ -30,7 +31,7 @@ export class Footsteps {
     // 3. internal state
     this.ctx = THREE.AudioContext.getContext()
     this.master = this.ctx.createGain()
-    this.master.connect(this.ctx.destination)
+    this.master.connect(getCaveReverb().input) // 經過洞穴的回音
     this.muffle = this.ctx.createBiquadFilter() // 合成的聲音整體再過一道低通：比較悶（音檔不經過這裡）
     this.muffle.type = 'lowpass'
     this.muffle.frequency.value = 900

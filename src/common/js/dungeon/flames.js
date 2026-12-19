@@ -7,8 +7,9 @@ import * as THREE from 'three'
  */
 export class Flames {
   constructor(scene) {
-    this.uniforms = { time: { value: 0 } }
-    const options = { uniforms: this.uniforms, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }
+    this.uniforms = { time: { value: 0 }, ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog) }
+    // fog：遠處的火被霧蓋掉（疊加的光，所以是變暗，不是混成霧的顏色）
+    const options = { uniforms: this.uniforms, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: true }
     this.materials = [
       new THREE.ShaderMaterial({ ...options, vertexShader: FLAME_VERTEX, fragmentShader: FLAME_FRAGMENT }),
       new THREE.ShaderMaterial({ ...options, vertexShader: SPARK_VERTEX, fragmentShader: SPARK_FRAGMENT }),
@@ -35,9 +36,9 @@ export class Flames {
       for (let k = 0; k < count; k++) {
         const a = phase + (k / count) * Math.PI * 2
         const d = isBig && k ? 0.13 : 0
-        flames.push({ index, base: [p.x + Math.cos(a) * d, p.y, p.z + Math.sin(a) * d], seed: phase + k * 17.3, scale: k ? (isBig ? 0.72 : 0.8) : 1 })
+        flames.push({ index, base: [p.x + Math.cos(a) * d, p.y, p.z + Math.sin(a) * d], seed: phase + k * 17.3, scale: k ? (isBig ? 0.72 : 0.8) : 1, blue: torch.isBlue ? 1 : 0 })
       }
-      for (let k = isBig ? 14 : 5; k > 0; k--) sparks.push({ index, base: p.toArray(), seed: (phase * 7.1 + k * 3.71) % 97, scale: 1 })
+      for (let k = isBig ? 14 : 5; k > 0; k--) sparks.push({ index, base: p.toArray(), seed: (phase * 7.1 + k * 3.71) % 97, scale: 1, blue: torch.isBlue ? 1 : 0 })
     })
     ;[flames, sparks].forEach((list, n) => {
       const g = new THREE.InstancedBufferGeometry()
@@ -45,6 +46,7 @@ export class Flames {
       g.setIndex([0, 1, 2, 0, 2, 3])
       g.setAttribute('base', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(f => f.base)), 3))
       g.setAttribute('info', new THREE.InstancedBufferAttribute(new Float32Array(list.length * 3), 3)) // 大小、亂數、亮度
+      g.setAttribute('blue', new THREE.InstancedBufferAttribute(new Float32Array(list.map(f => f.blue)), 1)) // 1 = 藍火
       g.instanceCount = list.length
       this.meshes[n].geometry.dispose()
       this.meshes[n].geometry = g
@@ -71,28 +73,47 @@ export class Flames {
   }
 }
 
+const FOG_FADE = `
+#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    gl_FragColor.rgb *= exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+  #else
+    gl_FragColor.rgb *= 1.0 - smoothstep( fogNear, fogFar, vFogDepth );
+  #endif
+#endif`
+
 const FLAME_VERTEX = `
+#include <fog_pars_vertex>
 attribute vec3 base;
 attribute vec3 info;
+attribute float blue;
 varying vec2 vPoint;
 varying float vSeed;
 varying float vPower;
+varying float vBlue;
 void main() {
   vPoint = position.xy;
+  vBlue = blue;
   vSeed = info.y;
   vPower = info.z;
   vec3 toCamera = cameraPosition - base;
   vec3 right = normalize( vec3( toCamera.z, 0.0, -toCamera.x ) + vec3( 1e-5, 0.0, 0.0 ) );
   vec3 up = normalize( vec3( 0.0, 1.0, 0.0 ) + 0.5 * vec3( viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1] ) ); // 從上面看的時候往後躺，才不會變成一條線
   vec3 p = base + ( right * position.x * 0.17 + up * ( position.y * 0.56 - 0.05 ) ) * info.x;
-  gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 );
+  vec4 view = viewMatrix * vec4( p, 1.0 );
+  gl_Position = projectionMatrix * view;
+  #ifdef USE_FOG
+    vFogDepth = - view.z;
+  #endif
 }`
 
 const FLAME_FRAGMENT = `
+#include <fog_pars_fragment>
 uniform float time;
 varying vec2 vPoint;
 varying float vSeed;
 varying float vPower;
+varying float vBlue;
 float hash( vec2 p ) { p = fract( p * vec2( 123.34, 345.45 ) ); p += dot( p, p + 34.345 ); return fract( p.x * p.y ); }
 float noise( vec2 p ) {
   vec2 i = floor( p ), f = fract( p );
@@ -114,19 +135,28 @@ void main() {
   float core = clamp( heat * 1.25 - y * 0.35, 0.0, 1.0 );
   vec3 color = mix( vec3( 0.5, 0.04, 0.003 ), vec3( 0.95, 0.24, 0.02 ), smoothstep( 0.0, 0.4, core ) );
   color = mix( color, vec3( 1.25, 0.66, 0.18 ), smoothstep( 0.45, 0.95, core ) );
+  // 藍火：外圈深藍、中間天藍、芯偏白
+  vec3 blueColor = mix( vec3( 0.01, 0.06, 0.45 ), vec3( 0.08, 0.45, 1.1 ), smoothstep( 0.0, 0.4, core ) );
+  blueColor = mix( blueColor, vec3( 0.55, 0.9, 1.3 ), smoothstep( 0.45, 0.95, core ) );
+  color = mix( color, blueColor, vBlue );
   gl_FragColor = vec4( color * ( 0.55 + 0.45 * vPower ), alpha * 0.75 );
+  ${FOG_FADE}
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`
 
 const SPARK_VERTEX = `
+#include <fog_pars_vertex>
 uniform float time;
 attribute vec3 base;
 attribute vec3 info;
+attribute float blue;
 varying vec2 vPoint;
 varying float vLife;
+varying float vBlue;
 void main() {
   vPoint = vec2( position.x, position.y * 2.0 - 1.0 );
+  vBlue = blue;
   float rate = 0.35 + fract( info.y * 1.37 ) * 0.35;
   float run = time * rate + info.y;
   vLife = fract( run );
@@ -139,14 +169,20 @@ void main() {
   vec4 view = viewMatrix * vec4( p, 1.0 );
   view.xy += vPoint * 0.006 * step( 0.001, big ) * ( 1.0 - vLife * 0.6 );
   gl_Position = projectionMatrix * view;
+  #ifdef USE_FOG
+    vFogDepth = - view.z;
+  #endif
 }`
 
 const SPARK_FRAGMENT = `
+#include <fog_pars_fragment>
 varying vec2 vPoint;
 varying float vLife;
+varying float vBlue;
 void main() {
   float alpha = smoothstep( 1.0, 0.2, length( vPoint ) ) * ( 1.0 - vLife ) * smoothstep( 0.0, 0.08, vLife );
-  gl_FragColor = vec4( vec3( 2.2, 0.75, 0.14 ), alpha );
+  gl_FragColor = vec4( mix( vec3( 2.2, 0.75, 0.14 ), vec3( 0.4, 1.1, 2.4 ), vBlue ), alpha );
+  ${FOG_FADE}
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`

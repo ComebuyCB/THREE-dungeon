@@ -45,6 +45,11 @@ export class TorchLights {
     this.scene.add(this.group)
     this.flames = new Flames(this.group)
     this.haloMaterial = new THREE.SpriteMaterial({ map: makeHaloTexture(), blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.35 })
+    this.blueHaloMaterial = new THREE.SpriteMaterial({ map: makeHaloTexture(true), blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.4 }) // 出口的藍火
+    // 光暈是疊加上去的：霧要讓它變暗，而不是混成霧的顏色（不然遠處黑霧裡還是一團光）
+    ;[this.haloMaterial, this.blueHaloMaterial].forEach(m => (m.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#ifdef USE_FOG\n  #ifdef FOG_EXP2\n    gl_FragColor.rgb *= exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );\n  #else\n    gl_FragColor.rgb *= 1.0 - smoothstep( fogNear, fogFar, vFogDepth );\n  #endif\n#endif')
+    }))
     if (this.flameUrl) this._loadFlame()
   }
 
@@ -75,10 +80,18 @@ export class TorchLights {
     const list = all.filter(t => t.isLit !== false && !t.isTaken) // 沒點的、被拿走的火把：沒有火焰、沒有燈光
     const moving = this.torches.filter(torch => torch.isMoving) // 換畫質時，手上、地上的還在
     this.torches.filter(torch => !torch.isMoving).forEach(torch => this._removeFlame(torch))
-    const fixed = list.map(t => this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, source: t }))
+    const fixed = list.map(t => this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, isBlue: !!t.isBlue, source: t }))
     this.torches = [...fixed, ...moving]
     this.flames.set(this.torches)
     this.lighting.setTorches(fixed, layout)
+  }
+
+  /** 營火被點燃：加上火焰與燈光；source = dungeon.torches 的一筆 */
+  lightFire(source) {
+    const torch = this._create({ position: source.position, normal: source.normal, size: source.size ?? 1, power: source.power ?? 1, cell: source.cell, source })
+    this.torches.push(torch)
+    this.flames.set(this.torches)
+    this.lighting.addTorch(torch)
   }
 
   /** 牆上的火把被拿走：火焰、燈光拿掉；source = setTorches 給的那一筆 */
@@ -94,7 +107,7 @@ export class TorchLights {
    * @param {object} cell 所在的圖塊
    */
   addMoving(cell) {
-    const torch = this._create({ position: new THREE.Vector3(), light: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), size: 1, power: 0.8, cell, isMoving: true })
+    const torch = this._create({ position: new THREE.Vector3(), light: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), size: 1, power: 1, cell, isMoving: true })
     this.torches.push(torch)
     this.flames.set(this.torches)
     return torch
@@ -128,7 +141,7 @@ export class TorchLights {
 
   /** size / power：火焰大小、燈光強度的倍數（火盆比牆上的火把大） */
   _create(options) {
-    const torch = { flicker: 1, phase: Math.random() * 100, flame: null, halo: new THREE.Sprite(this.haloMaterial), mixer: null, ...options }
+    const torch = { flicker: 1, phase: Math.random() * 100, flame: null, halo: new THREE.Sprite(options.isBlue ? this.blueHaloMaterial : this.haloMaterial), mixer: null, ...options }
     this._place(torch)
     this.group.add(torch.halo)
     this._addFlame(torch)
@@ -176,14 +189,15 @@ export class TorchLights {
 }
 
 /** 火焰周圍的光暈 */
-function makeHaloTexture() {
+function makeHaloTexture(isBlue = false) {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 64
   const ctx = canvas.getContext('2d')
   const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
-  g.addColorStop(0, 'rgba(255, 150, 60, .8)')
-  g.addColorStop(0.4, 'rgba(255, 110, 30, .25)')
-  g.addColorStop(1, 'rgba(255, 80, 0, 0)')
+  const [a, b, c] = isBlue ? ['120, 200, 255', '60, 150, 255', '30, 110, 255'] : ['255, 150, 60', '255, 110, 30', '255, 80, 0']
+  g.addColorStop(0, `rgba(${a}, .8)`)
+  g.addColorStop(0.4, `rgba(${b}, .25)`)
+  g.addColorStop(1, `rgba(${c}, 0)`)
   ctx.fillStyle = g
   ctx.fillRect(0, 0, 64, 64)
   const texture = new THREE.CanvasTexture(canvas)

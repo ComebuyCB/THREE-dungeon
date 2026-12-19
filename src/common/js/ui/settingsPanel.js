@@ -2,12 +2,15 @@ import GUI from 'three/addons/libs/lil-gui.module.min.js'
 
 const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
 const OLD_KEY = 'dungeonMake.settings'
-const PERSONAL = ['quality', 'mouseSpeed', 'ambientIntensity', 'volume'] // 在選單裡調的，「全部重設」不動
+const PRESET_KEY = 'dungeonMake.presets' // 自己存的設定檔：{ 名稱: 跟預設值不同的值 }
+const PERSONAL = ['quality', 'mouseSpeed', 'brightness', 'volume'] // 在選單裡調的，「全部重設」、切換設定檔都不動
+const REBUILD = ['tileSize', 'loopChance', 'hallStyle'] // 這些變了要重新生成地下城
 
 /**
  * SettingsPanel：右側的設定面板（lil-gui）；給玩家的設定（畫質、滑鼠靈敏度、亮度、音量）在選單（menuSettings.js）
  * - 改了立刻套用（game.applySettings），並存在瀏覽器（localStorage），重新整理後還在
  * - 「複製設定」把目前的值複製成 JSON（可以貼給別人、或寫回 main.js 的預設值）；「全部重設」回到預設值
+ * - 設定檔：目前的值取個名字存起來（也存在瀏覽器），之後從下拉選單隨時切換、比較；同名 = 覆蓋
  */
 export class SettingsPanel {
   constructor(options) {
@@ -51,8 +54,26 @@ export class SettingsPanel {
     const view = gui.addFolder('畫面')
     add(view, 'exposure', 0.3, 4, 0.05).name('整體亮度（曝光）')
     add(view, 'surfaceBrightness', 0.3, 3, 0.05).name('牆面、地板亮度')
+    add(view, 'ambientIntensity', 0, 5, 0.05).name('環境光（沒有火的地方）')
+    add(view, 'moonIntensity', 0, 120, 1).name('出口的月光')
     add(view, 'fov', 50, 100, 1).name('視野角度')
     add(view, 'showMinimap').name('顯示小地圖')
+
+    const torch = gui.addFolder('火把')
+    add(torch, 'torchIntensity', 0, 60, 0.5).name('亮度')
+    add(torch, 'torchDistance', 2, 40, 0.5).name('照多遠（公尺）')
+    add(torch, 'torchDecay', 0.5, 2.5, 0.05).name('衰減（越大越集中）')
+    color(torch, 'torchColor').name('燈光顏色')
+    add(torch, 'flameScale', 0.3, 3, 0.05).name('火焰大小')
+    if (game.fireSoundUrl || game.campfireSoundUrl) add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
+
+    const shadow = gui.addFolder('陰影（低畫質沒有）')
+    add(shadow, 'torchShadow').name('手上、丟出去的火把有影子')
+    add(shadow, 'shadowStrength', 0, 1, 0.05).name('影子深淺（1 = 全黑）')
+    add(shadow, 'shadowSize', [128, 256, 512, 1024]).name('影子解析度')
+    add(shadow, 'shadowSoftness', 0, 16, 0.5).name('影子邊緣柔和')
+    add(shadow, 'aoAmount', 0, 2, 0.05).name('環境遮蔽強度（角落變暗，0 = 沒有）')
+    add(shadow, 'aoRadius', 0.1, 2, 0.05).name('環境遮蔽範圍（m）')
 
     const moss = gui.addFolder('青苔 / 髒污')
     add(moss, 'mossAmount', 0, 2, 0.05).name('青苔多寡（0 = 沒有）')
@@ -63,13 +84,8 @@ export class SettingsPanel {
     add(fog, 'fogDensity', 0, 0.15, 0.001).name('濃度（0 = 沒有霧）')
     color(fog, 'fogColor').name('顏色')
 
-    const torch = gui.addFolder('火把')
-    add(torch, 'torchIntensity', 0, 60, 0.5).name('亮度')
-    add(torch, 'torchDistance', 2, 40, 0.5).name('照多遠（公尺）')
-    add(torch, 'torchDecay', 0.5, 2.5, 0.05).name('衰減（越大越集中）')
-    color(torch, 'torchColor').name('燈光顏色')
-    add(torch, 'flameScale', 0.3, 3, 0.05).name('火焰大小')
-    if (game.fireSoundUrl) add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
+    const sound = gui.addFolder('聲音')
+    add(sound, 'reverb', 0, 1, 0.05).name('回音強度（0 = 沒有）') // 全部的聲音一起：腳步、物件、火
 
     const player = gui.addFolder('玩家')
     add(player, 'eyeHeight', 1, 2.2, 0.01).name('眼睛高度（m）')
@@ -95,24 +111,54 @@ export class SettingsPanel {
     add(crouch, 'crouchEyeHeight', 0.6, 1.6, 0.05).name('眼睛高度（m）')
 
     const dungeon = gui.addFolder('地下城')
-    add(dungeon, 'tileSize', [16, 20, 24, 28, 32]).name('圖塊大小（m，改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
+    add(dungeon, 'tileSize', [20, 24, 28, 32]).name('圖塊大小（m，改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
     add(dungeon, 'loopChance', 0, 1, 0.05).name('環路機率（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
+    add(dungeon, 'hallStyle', { 瀑布: 'waterfall', 大水池: 'pool' }).name('中央大廳（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
     const actions = {
       seed: game.currentSeed,
       regenerate: () => game.regenerate(Math.floor(Math.random() * 1e9) + 1),
       useSeed: () => game.regenerate(Math.max(1, Math.round(Number(actions.seed)) || 1)),
       copy: () => this._copy(),
       reset: () => this._reset(),
+      presetName: '設定 1',
+      preset: '',
+      savePreset: () => this._savePreset(),
+      deletePreset: () => this._deletePreset(),
     }
     this.actions = actions
     this.seedController = dungeon.add(actions, 'seed').name('種子')
     dungeon.add(actions, 'useSeed').name('用這個種子生成')
     dungeon.add(actions, 'regenerate').name('隨機生成')
 
+    // 倒數計時：總時間存在設定裡；現在剩多少只是測試用（不存）
+    const timer = gui.addFolder('倒數計時')
+    add(timer, 'timeLimit', 1, 30, 1).name('每座地下城（分鐘）')
+    const clock = {
+      get left() {
+        return Math.round(game.timeLeft)
+      },
+      set left(value) {
+        game.setTimeLeft(value)
+      },
+      warn: () => game.setTimeLeft(185),
+      alarm: () => game.setTimeLeft(65),
+      end: () => game.setTimeLeft(10),
+      reset: () => game.setTimeLeft(game.settings.timeLimit * 60),
+    }
+    timer.add(clock, 'left', 0, 1800, 1).name('現在剩下（秒）').listen()
+    timer.add(clock, 'warn').name('跳到剩 3:05（快變色）')
+    timer.add(clock, 'alarm').name('跳到剩 1:05（快閃爍）')
+    timer.add(clock, 'end').name('跳到剩 0:10')
+    timer.add(clock, 'reset').name('重新倒數')
+
     const tools = gui.addFolder('儲存 / 重設')
+    this.tools = tools
+    tools.add(actions, 'presetName').name('設定檔名稱')
+    tools.add(actions, 'savePreset').name('存成設定檔（同名會覆蓋）')
+    this._listPresets()
+    tools.add(actions, 'deletePreset').name('刪除目前選的設定檔')
     tools.add(actions, 'copy').name('複製設定（JSON）')
     tools.add(actions, 'reset').name('全部重設')
-    tools.close()
   }
 
   // public
@@ -150,6 +196,69 @@ export class SettingsPanel {
   _apply() {
     this.game.applySettings()
     SettingsPanel.save(this.game.settings, this.game.defaults)
+  }
+
+  /** 全部的設定檔（存在瀏覽器） */
+  _readPresets() {
+    try {
+      return JSON.parse(localStorage.getItem(PRESET_KEY) || '{}')
+    } catch {
+      return {}
+    }
+  }
+
+  _writePresets(presets) {
+    try {
+      localStorage.setItem(PRESET_KEY, JSON.stringify(presets))
+    } catch {
+      // 存不了：這次開著的時候還是可以用
+    }
+  }
+
+  /** 下拉選單：選了就切換；設定檔增減時重建（放在「存成設定檔」的下面） */
+  _listPresets() {
+    const names = Object.keys(this._readPresets())
+    const before = this.presetController
+    if (!names.includes(this.actions.preset)) this.actions.preset = names[0] ?? ''
+    this.presetController = this.tools.add(this.actions, 'preset', names.length ? names : ['（還沒有設定檔）']).name('切換設定檔').onChange(name => this._usePreset(name))
+    if (before) {
+      this.presetController.domElement.parentElement.insertBefore(this.presetController.domElement, before.domElement)
+      before.destroy()
+    }
+  }
+
+  /** 目前的值（跟預設值不同的；選單裡的個人設定不存）存成設定檔 */
+  _savePreset() {
+    const { game, actions } = this
+    const name = String(actions.presetName).trim() || '未命名'
+    const presets = this._readPresets()
+    presets[name] = Object.fromEntries(Object.entries(game.settings).filter(([k, v]) => !PERSONAL.includes(k) && v !== game.defaults[k]))
+    this._writePresets(presets)
+    actions.preset = name
+    this._listPresets()
+  }
+
+  _deletePreset() {
+    const presets = this._readPresets()
+    if (!(this.actions.preset in presets)) return
+    delete presets[this.actions.preset]
+    this._writePresets(presets)
+    this.actions.preset = ''
+    this._listPresets()
+  }
+
+  /** 換成設定檔的值：沒存的項目回到預設值；地下城的大小、環路變了就重新生成 */
+  _usePreset(name) {
+    const preset = this._readPresets()[name]
+    if (!preset) return
+    const { game } = this
+    const before = Object.fromEntries(REBUILD.map(k => [k, game.settings[k]]))
+    Object.keys(game.defaults).filter(k => !PERSONAL.includes(k)).forEach(k => (game.settings[k] = k in preset ? preset[k] : game.defaults[k]))
+    this.actions.presetName = name
+    this.controllers.forEach(c => c.updateDisplay())
+    this.tools.controllers.forEach(c => c.updateDisplay())
+    this._apply()
+    if (REBUILD.some(k => before[k] !== game.settings[k])) game.regenerate(game.currentSeed)
   }
 
   _copy() {

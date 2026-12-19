@@ -21,9 +21,9 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   isWeapon：左鍵揮砍（不是扔出）
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
-const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.9 } // 微微發光，暗處也找得到
-const HOLY_WATER = { color: 0x4fb4e6, roughness: 0.15, emissive: 0x0c5c8c, emissiveIntensity: 0.9 }
-const LIFE_SOIL = { color: 0x4a3320, roughness: 1, emissive: 0x0c1a04, emissiveIntensity: 0.8 }
+const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
+const HOLY_WATER = { color: 0x4fb4e6, roughness: 0.15, emissive: 0x0c5c8c, emissiveIntensity: 0.06 }
+const LIFE_SOIL = { color: 0x4a3320, roughness: 1, emissive: 0x0c1a04, emissiveIntensity: 0.06 }
 
 export const ITEM_TYPES = {
   redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(LIQUID) },
@@ -62,7 +62,7 @@ function bottle(content, isSoil = false) {
     materials: () => ({
       glass: new THREE.MeshStandardMaterial({ color: 0xbfd2c8, roughness: 0.12, transparent: true, opacity: 0.28, depthWrite: false }),
       liquid: new THREE.MeshStandardMaterial(content ?? LIQUID),
-      sprout: new THREE.MeshStandardMaterial({ color: 0x5fae3a, emissive: 0x2f7a16, roughness: 0.7, side: THREE.DoubleSide }),
+      sprout: new THREE.MeshStandardMaterial({ color: 0x5fae3a, emissive: 0x2f7a16, emissiveIntensity: 0.08, roughness: 0.7, side: THREE.DoubleSide }),
       pour: pourMaterial(),
       cork: new THREE.MeshStandardMaterial({ color: 0x7a5636, roughness: 0.95 }),
       cord: new THREE.MeshStandardMaterial({ color: 0x4a3a26, roughness: 1 }),

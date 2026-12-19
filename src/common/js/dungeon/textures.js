@@ -35,8 +35,9 @@ export async function createDungeonMaterials(renderer, onProgress = () => {}) {
     await nextFrame()
     return textures
   }
-  const block = await step(0.35, () => drawBlockSurface(createRandom(11)))
-  const rock = await step(0.65, () => drawRock(createRandom(37)))
+  const block = await step(0.3, () => drawBlockSurface(createRandom(11)))
+  const trap = await step(0.5, () => drawBlockSurface(createRandom(11), true))
+  const rock = await step(0.7, () => drawRock(createRandom(37)))
   const timber = await step(0.85, () => drawTimber(createRandom(41)))
   const soil = await step(0.92, () => drawSoil(createRandom(53)))
   const bone = await step(1, () => drawBone(createRandom(59)))
@@ -57,11 +58,13 @@ export async function createDungeonMaterials(renderer, onProgress = () => {}) {
     wall: make(block, { color: 0xcac4bb, normalScale: new THREE.Vector2(1.2, 1.2), vertexColors: true }, { base: 0.12, low: 0.75, up: 0.5 }),
     mortar: make(rock, { color: 0x3a352f }, { base: 0.5, low: 0.9, up: 0.6 }),
     floor: make(block, { color: 0xb0a89e, normalScale: new THREE.Vector2(0.9, 0.9), vertexColors: true }, { base: 0.25, low: 0, up: 0 }),
+    trap: make(trap, { color: 0xb0a89e, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.55, vertexColors: true }, { base: 0.1, low: 0, up: 0 }), // 陷阱石塊：沒有裂痕、水漬比較多、有點濕亮
     ceiling: make(block, { color: 0xa0968a, normalScale: new THREE.Vector2(1.2, 1.2), vertexColors: true }, { base: 0.15, low: 0, up: 0 }),
     joint: new THREE.MeshStandardMaterial({ color: 0x050403, roughness: 1 }), // 地板、天花板的石縫：幾乎全黑
     rock: make(finer(rock, 2), { color: 0xa39b90, normalScale: new THREE.Vector2(1.1, 1.1), vertexColors: true }, { base: 0.08, low: 0.22, up: 0.3 }),
     tomb: make(finer(rock, 2), { color: 0xa8a294, normalScale: new THREE.Vector2(0.9, 0.9), vertexColors: true }, { base: 0.1, low: 0.45, up: 0.7 }),
     statue: make(finer(rock, 2), { color: 0xb2ab9e, normalScale: new THREE.Vector2(0.55, 0.55), roughness: 0.85, vertexColors: true }, { base: 0.06, low: 0.3, up: 0.6 }),
+    pillar: addPoolGlow(make(finer(rock, 2), { color: 0xb2ab9e, normalScale: new THREE.Vector2(0.55, 0.55), roughness: 0.85, vertexColors: true }, { base: 0.06, low: 0.3, up: 0.6 })), // 中央大廳的石柱：被池底的光從下往上照亮
     dirt: make(finer(soil, 4), { color: 0x7d6650, roughness: 1, vertexColors: true }, { base: 0.05, low: 0, up: 0.06 }),
     iron: make(finer(rock, 6), { color: 0x6b5f55, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.6, metalness: 0.45, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 有點生鏽的鐵
     steel: make(finer(rock, 6), { color: 0x66788c, emissive: 0x05080c, normalScale: new THREE.Vector2(0.3, 0.3), roughness: 0.27, metalness: 0.5, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 打磨過的鐵甲：跟石像、生鏽的鐵明顯不同
@@ -71,8 +74,8 @@ export async function createDungeonMaterials(renderer, onProgress = () => {}) {
     bone: make(bone, { normalScale: new THREE.Vector2(1.1, 1.1), roughness: 0.92, vertexColors: true }, { base: 0.04, low: 0.1, up: 0.1 }),
     vine: new THREE.MeshStandardMaterial({ roughness: 0.75, vertexColors: true, side: THREE.DoubleSide }),
   }
-  ;[materials.wall, materials.floor, materials.ceiling].forEach(useFaceNormal)
-  ;[materials.wall, materials.floor, materials.ceiling, materials.vine].forEach(material => material.color.multiplyScalar(COLOR_RANGE))
+  ;[materials.wall, materials.floor, materials.trap, materials.ceiling].forEach(useFaceNormal)
+  ;[materials.wall, materials.floor, materials.trap, materials.ceiling, materials.vine].forEach(material => material.color.multiplyScalar(COLOR_RANGE))
   return materials
 }
 
@@ -89,6 +92,22 @@ export function setMoss(materials, { amount, color, brightness = 1, grime = 1 })
     u.grimeAmount.value = grime
     u.mossColor.value.set(color).multiplyScalar(brightness)
   })
+}
+
+/** 被中央大廳池底的光照亮（hall.js）：越低越亮，藍綠色；接在青苔的 shader 後面 */
+function addPoolGlow(material) {
+  const before = material.onBeforeCompile
+  material.customProgramCacheKey = () => 'moss-glow'
+  material.onBeforeCompile = (shader, renderer) => {
+    before.call(material, shader, renderer)
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlowY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlowY = ( modelMatrix * vec4( transformed, 1.0 ) ).y;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlowY;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3( 0.16, 0.5, 0.62 ) * diffuseColor.rgb * exp( -max( vGlowY - 0.45, 0.0 ) / 2.6 );')
+  }
+  return material
 }
 
 /** 材質加上青苔（改 shader）：weights = { base, low, up }，見檔案開頭的說明 */
@@ -185,8 +204,9 @@ function toTexture(canvas, isColor, anisotropy) {
 /**
  * 牆、地板、天花板的石塊表面（沒有灰縫，石塊的形狀由 stoneBlocks.js 的幾何做）：斑駁、鑿痕、很多裂痕
  * 高度大多在 0.6 以上，只有裂痕與凹洞算「凹處」（青苔會長在裡面）
+ * isTrap = 陷阱石塊：沒有裂痕，深色的水漬比較多
  */
-function drawBlockSurface(rng) {
+function drawBlockSurface(rng, isTrap = false) {
   const noise = createNoise(rng)
   const { height, color } = createBuffers()
   for (let py = 0; py < SIZE; py++) {
@@ -199,15 +219,18 @@ function drawBlockSurface(rng) {
       const pit = Math.max(0, noise.fbm(u + 0.37, v + 0.71, 3, 28) - 0.62) * 2.5
       height[k] = 0.62 + n * 0.5 + (fine - 0.5) * 0.22 - pit
       const stain = 1 - Math.max(0, noise.fbm(u + 0.5, v + 0.5, 3, 5) - 0.48) * 1.1
-      const shade = (0.72 + n * 0.42 + (fine - 0.5) * 0.3 - pit * 0.5) * stain
+      const wet = isTrap ? 1 - Math.min(0.5, Math.max(0, noise.fbm(u + 0.21, v + 0.83, 3, 6) - 0.44) * 2.2) : 1
+      const shade = (0.72 + n * 0.42 + (fine - 0.5) * 0.3 - pit * 0.5) * stain * wet
       color[k * 3] = 100 * shade
       color[k * 3 + 1] = 97 * shade
       color[k * 3 + 2] = 92 * shade
     }
   }
-  const cracks = createCracks()
-  scatterCracks(cracks, rng, { large: 17, small: 34 })
-  applyCracks(height, color, cracks)
+  if (!isTrap) {
+    const cracks = createCracks()
+    scatterCracks(cracks, rng, { large: 17, small: 34 })
+    applyCracks(height, color, cracks)
+  }
   return finish(height, color, 3, noise)
 }
 

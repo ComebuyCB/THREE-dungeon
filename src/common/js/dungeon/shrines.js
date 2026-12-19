@@ -94,18 +94,21 @@ export function lecternParts(rng) {
   return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP })), focus: V(0, TABLE_TOP + 0.12, 0) }
 }
 
-/** 往上的樓梯（原點在最下面一階的前緣、+z = 往上走的方向）與盡頭的天光；length 長、rise 高 */
-export function stairParts(rng, { width, length, rise, ceiling }) {
+/** 往上的樓梯（原點在最下面一階的前緣、+z = 往上走的方向）與最上面的平台；length 長、rise 高、landing = 平台多長 */
+export function stairParts(rng, { width, length, rise, landing, step = 0.19, isLastLow = false }) {
   const parts = []
-  const count = Math.round(rise / 0.19)
+  const count = Math.round(rise / step) // step = 每階多高（走路是斜坡碰撞，高一點也走得上去）
   const [run, up] = [length / count, rise / count]
+  // isLastLow = 最上面一階跟下面一階一樣高（上面另外堆石頭）
   for (let k = 0; k < count; k++) {
-    const g = new RoundedBoxGeometry(width, up * (k + 1), run + 0.04, 1, 0.018).translate(0, (up * (k + 1)) / 2, (k + 0.5) * run)
+    const h = up * (isLastLow && k === count - 1 ? k : k + 1)
+    const g = new RoundedBoxGeometry(width, h, run + 0.04, 1, 0.018).translate(0, h / 2, (k + 0.5) * run)
     parts.push(['tomb', solid(g, { tone: rng.range(0.8, 1.05), shade: (x, y) => 0.72 + 0.28 * Math.min(1, Math.abs(Math.abs(x) - width / 2) / 0.5) * (y > up * k + 0.01 ? 1 : 0.8) })])
   }
-  // 盡頭：外面的天光
-  const light = new THREE.PlaneGeometry(width + 0.4, ceiling - rise + 0.6, 1, 6).rotateY(Math.PI).translate(0, (ceiling + rise) / 2, length - 0.02)
-  parts.push(['ember', solid(light, { color: new THREE.Color(0.62, 0.8, 1), shade: (x, y) => 0.55 + 0.45 * Math.min(1, Math.max(0, (y - rise) / (ceiling - rise))) })])
+  // 平台：跟最上面一階一樣高（landing = 0 = 沒有平台）
+  if (landing <= 0) return parts
+  const top = new RoundedBoxGeometry(width, rise, landing + 0.02, 1, 0.018).translate(0, rise / 2, length + landing / 2)
+  parts.push(['tomb', solid(top, { tone: rng.range(0.8, 1.05), shade: (x, y) => 0.72 + 0.28 * Math.min(1, Math.abs(Math.abs(x) - width / 2) / 0.5) * (y > rise - 0.01 ? 1 : 0.8) })])
   return parts
 }
 

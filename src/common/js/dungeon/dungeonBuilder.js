@@ -43,6 +43,7 @@ export class DungeonBuilder {
     this.torches = [] // 全部火把（世界座標）：{ position, normal, cell }；牆上的另外有 prop、matrix、isTaken（被拿走了）
     this.features = [] // 任務用的東西（世界座標，見 tileBuilder.js 的 features）：{ kind, position, cell, matrix?, torches?, collider? }
     this.taken = new Set() // 被拿走的火把（torches 的第幾個）：換畫質重建時還是拿走的
+    this.lit = new Set() // 玩家點燃的營火（torches 的第幾個）：換畫質重建時還是燒著的
     this._near = []
 
     // 5. init
@@ -57,7 +58,13 @@ export class DungeonBuilder {
 
   /** 產生整個地下城（會先清掉舊的）；每隔一小段時間讓瀏覽器更新畫面，onProgress(0 ~ 1) 回報進度 */
   async build(layout, onProgress = () => {}) {
-    if (layout !== this.layout) this.taken.clear() // 換畫質 = 同一個 layout
+    if (layout !== this.layout) {
+      // 換畫質 = 同一個 layout
+      this.taken.clear()
+      this.lit.clear()
+    }
+    this.tileBuilder.hallStyle = layout.hallStyle ?? 'waterfall' // 中央大廳：'waterfall' = 瀑布、'pool' = 大水池
+    this.tileBuilder.coldFires = createRandom(mixSeed(layout.seed, 7919)).chance(0.5) ? 0.6 : 0 // 一半的地圖：營火有六成沒有火
     this.clear()
     this.layout = layout
     this.tileBuilder.half = layout.tileSize / 2
@@ -75,6 +82,7 @@ export class DungeonBuilder {
       const made = torches.map(t => {
         this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
         if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
+        if (this.lit.has(this.torches.length - 1)) this.torches.at(-1).isLit = true
         return this.torches.at(-1)
       })
       const toWorld = new THREE.Matrix4().makeTranslation(group.position)
@@ -85,6 +93,12 @@ export class DungeonBuilder {
         last = performance.now()
       }
     }
+  }
+
+  /** 點燃沒有火的營火 */
+  lightFire(torch) {
+    torch.isLit = true
+    this.lit.add(this.torches.indexOf(torch))
   }
 
   /** 把牆上的火把拿走（托架留著） */
@@ -130,6 +144,14 @@ export class DungeonBuilder {
    * @returns {(cell: object) => boolean} 圖塊看不看得到
    */
   updateVisibility(x, z, fogDensity = 0) {
+    const visible = this.visibleCells(x, z, fogDensity)
+    const start = this.getCell(x, z)
+    this.tiles.forEach(({ cell, group }) => (group.visible = !start || visible.has(cell)))
+    return cell => !start || visible.has(cell)
+  }
+
+  /** 從 (x, z) 看得到哪些圖塊（不改任何東西；main.js 用來判斷看不看得到有夜空的圖塊） */
+  visibleCells(x, z, fogDensity = 0) {
     const { size, cells, tileSize } = this.layout
     const visible = new Set()
     const cross = (a, b) => a.x * b.z - a.z * b.x
@@ -172,8 +194,7 @@ export class DungeonBuilder {
     }
     const start = this.getCell(x, z)
     if (start) visit(start, null, 0)
-    this.tiles.forEach(({ cell, group }) => (group.visible = !start || visible.has(cell)))
-    return cell => !start || visible.has(cell)
+    return visible
   }
 
   /** 火把跟整個圖塊合併在一起：把它那幾段的頂點縮成一個點就看不到了 */

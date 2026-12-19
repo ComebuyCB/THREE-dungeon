@@ -1,15 +1,17 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { gateParts, LECTERN_SLOTS } from '../dungeon/shrines.js'
+import { CHEST_INSIDE, CHEST_LID } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { createMotes } from './motes.js'
 
 const FILL_TIME = 5 // 裝聖水、土要按住幾秒
 const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成完成任務才能開）
-const GATE_RISE = { length: 3.4, height: 4.1 } // 柵欄拉上去花幾秒、多高
-const STAIRS_AT = 2.2 // 過了柵欄往裡面走多遠算逃出去了（公尺，已經踩在樓梯上）
-const LIT_SHRINES = ['ironKnight', 'fountain', 'scholar'] // 旁邊要點亮的雕像
+const CHEST_TIME = 3 // 打開寶箱要按住幾秒
+const CHEST_SWING = { length: 0.7, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
+const TRAP_SINK = 1.6 // 陷阱石塊踩下去，花幾秒陷到底
+const GATE_RISE = { length: 3.4, height: 4.1, delay: 0.1 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起
 
 /** 可以裝進空瓶的東西：雕像的種類 → 裝成哪一種物件、光點 */
 const SOURCES = {
@@ -21,10 +23,9 @@ const BOOK_MOTES = { color: '#8a7bff', radius: 0.2, height: 0.9, count: 22 }
 /** 左邊的任務清單；count(quests) = 目前完成幾個（即時算，東西拿走就會變少） */
 export const QUESTS = [
   { id: 'sword', text: '將鐵劍放到對的雕像手上', total: 1, count: q => q.slots.filter(s => s.kind === 'ironKnight' && s.item).length },
-  { id: 'lifeSoil', text: '取得「生命土壤瓶」', total: 2, count: q => q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length },
-  { id: 'holyWater', text: '取得「聖水瓶」', total: 2, count: q => q.sources.filter(s => s.type === 'holyWater' && s.isUsed).length },
+  { id: 'lifeSoil', text: '取得「生命土壤」', total: 2, count: q => q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length },
+  { id: 'holyWater', text: '取得「聖水」', total: 2, count: q => q.sources.filter(s => s.type === 'holyWater' && s.isUsed).length },
   { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 2, count: q => q.lecterns.filter(slots => slots.every(s => s.item)).length },
-  { id: 'light', text: '點亮特殊雕像旁的火把', total: 5, count: q => q.shrines.filter(f => f.torches.every(t => q.itemManager.isTorchLit(t))).length },
 ]
 
 /**
@@ -61,9 +62,10 @@ export class QuestManager {
     this.slots = [] // { kind, type（放哪一種）, matrix, position, name, ghost, item, cell }
     this.lecterns = [] // 每張書台桌的 slots
     this.sources = [] // { type, title, name, position, motes, isUsed, cell }
-    this.shrines = [] // 旁邊要點亮的雕像（dungeon.features）
     this.motes = [] // { points, cell }
     this.gate = null // { mesh, feature, isOpen, time }
+    this.chests = [] // { lid, feature, target, isOpen, time, contents }
+    this.traps = [] // { mesh, feature, inverse, isPressed, time }
     this.isEscaped = false
     this.counts = ''
   }
@@ -77,23 +79,23 @@ export class QuestManager {
       if (obj.isPoints || obj.name === 'outline') obj.material.dispose()
     })
     this.group.clear()
-    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, isEscaped: false, counts: '' })
+    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], isEscaped: false, counts: '' })
     const { features } = this.dungeon
     features.forEach(feature => {
       const { kind } = feature
       if (kind === 'gate') this._addGate(feature)
+      if (kind === 'chest') this._addChest(feature)
+      if (kind === 'trap') this._addTrap(feature)
       if (SOURCES[kind]) this._addSource(feature, SOURCES[kind])
       if (kind === 'scholar') this._addLectern(feature)
       if (kind === 'swordKnight' || kind === 'ironKnight') this._addHand(feature)
     })
-    this.shrines = features.filter(f => LIT_SHRINES.includes(f.kind))
     this._render(true)
   }
 
   /** 地下城用別的畫質重建：位置都一樣，換成新的火把、碰撞 */
   refresh() {
     const { features } = this.dungeon
-    this.shrines = features.filter(f => LIT_SHRINES.includes(f.kind))
     if (!this.gate) return
     this.gate.feature = features.find(f => f.kind === 'gate')
     if (this.gate.isPassable) this._unblock()
@@ -107,20 +109,30 @@ export class QuestManager {
       s.use = held === 'emptyBottle' ? s.fill : null
       s.name = s.use ? s.title : `${s.title}（手上要拿空瓶）`
     })
-    return [...slots, ...sources, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : [])]
+    const chests = this.chests.filter(c => !c.isOpen).map(c => c.target)
+    return [...slots, ...sources, ...chests, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : [])]
   }
 
   /** 每個畫面：光點、柵欄、有沒有逃出去、進度；isVisible(cell) = 圖塊看不看得到 */
   update(delta, isVisible) {
     this.uniforms.time.value += delta
     this.motes.forEach(({ points, cell }) => (points.visible = isVisible(cell)))
+    this.chests.forEach(chest => {
+      chest.lid.visible = isVisible(chest.feature.cell)
+      if (chest.isOpen && chest.time < CHEST_SWING.length) this._swingLid(chest, delta)
+    })
+    this.traps.forEach(trap => {
+      trap.mesh.visible = isVisible(trap.feature.cell)
+      if (!trap.isPressed) this._checkTrap(trap)
+      else if (trap.time < TRAP_SINK) this._sink(trap, delta)
+    })
     const { gate } = this
     if (gate) {
       gate.mesh.visible = isVisible(gate.feature.cell)
       if (gate.isOpen && gate.time < GATE_RISE.length) this._raise(delta)
       const p = this._local ??= new THREE.Vector3()
       p.copy(this.player.position).applyMatrix4(gate.inverse)
-      if (gate.isPassable && !this.isEscaped && p.z > STAIRS_AT && Math.abs(p.x) < 3) {
+      if (gate.isPassable && !this.isEscaped && !this.player.isNoclip && p.z > gate.feature.top && Math.abs(p.x) < 3) { // 爬到樓梯頂才算逃出去
         this.isEscaped = true
         this.onEscape?.()
       }
@@ -145,7 +157,7 @@ export class QuestManager {
     source.fill = {
       name: isWater ? '裝聖水' : '裝土壤',
       time: FILL_TIME,
-      onTick: () => this.sounds?.scoop(isWater),
+      onTick: isWater ? () => this.sounds?.scoop(true) : null, // 裝土不用聲音
       run: () => {
         source.isUsed = true
         source.motes.points.visible = false
@@ -194,19 +206,93 @@ export class QuestManager {
     const gate = { mesh, feature, inverse: feature.matrix.clone().invert(), isOpen: false, isPassable: false, time: 0 }
     const open = () => {
       gate.isOpen = true
+      gate.time = -GATE_RISE.delay // 聲音先響，柵欄晚一點才動
       this.sounds?.gate(GATE_RISE.length)
     }
     gate.target = { name: '鐵柵欄', position: feature.position, aim: 1.7, cover: 2, range: 3.2, use: { name: '打開', time: GATE_TIME, run: open } }
     this.gate = gate
   }
 
-  /** 柵欄往上拉：一格一格，稍微頓挫；高過頭頂就可以通過 */
+  /** 寶箱：蓋子是會動的（箱身已經合併在圖塊裡）；按住右鍵 3 秒打開，蓋子往後翻開，裡面的東西出現 */
+  _addChest(feature) {
+    const groups = {}
+    feature.lid.forEach(([key, g]) => (groups[key] ??= []).push(g.clone()))
+    const lid = new THREE.Group()
+    Object.entries(groups).forEach(([key, list]) => {
+      lid.add(new THREE.Mesh(mergeGeometries(list), this.dungeon.materials[key]))
+      list.forEach(g => g.dispose())
+    })
+    lid.matrixAutoUpdate = false
+    const hinge = feature.matrix.clone().multiply(CHEST_LID)
+    lid.matrix.copy(hinge)
+    this.group.add(lid)
+    const chest = { lid, hinge, feature, isOpen: false, time: 0, contents: feature.contents ?? [] }
+    chest.target = {
+      name: '寶箱',
+      position: feature.position,
+      aim: 0.55,
+      cover: 0.6,
+      use: {
+        name: '打開寶箱',
+        time: CHEST_TIME,
+        run: () => {
+          chest.isOpen = true
+          this.sounds?.chest()
+        },
+      },
+    }
+    this.chests.push(chest)
+  }
+
+  /** 陷阱石塊：會動的一塊地板（tileBuilder.js 的 _buildTrap），踩到就慢慢陷下去（目前只有陷下去，還沒有機關） */
+  _addTrap(feature) {
+    const mesh = new THREE.Mesh(feature.geometry.clone(), this.dungeon.materials.trap)
+    mesh.matrixAutoUpdate = false
+    mesh.matrix.copy(feature.matrix)
+    this.group.add(mesh)
+    this.traps.push({ mesh, feature, inverse: feature.matrix.clone().invert(), isPressed: false, time: 0 })
+  }
+
+  /** 玩家的腳踩在石塊上（站在地上、不是飛行除錯）就觸發 */
+  _checkTrap(trap) {
+    const { player } = this
+    if (player.isNoclip || player.position.y > 0.35) return
+    const p = (this._trapLocal ??= new THREE.Vector3()).copy(player.position).applyMatrix4(trap.inverse)
+    const [w, d] = trap.feature.size
+    if (Math.abs(p.x) > w / 2 + 0.05 || Math.abs(p.z) > d / 2 + 0.05) return
+    trap.isPressed = true
+    this.sounds?.trap?.(TRAP_SINK)
+  }
+
+  /** 慢慢陷下去：起步、停下都慢一點 */
+  _sink(trap, delta) {
+    trap.time = Math.min(TRAP_SINK, trap.time + delta)
+    const drop = THREE.MathUtils.smoothstep(trap.time / TRAP_SINK, 0, 1) * trap.feature.drop
+    trap.mesh.matrix.copy(trap.feature.matrix).multiply(new THREE.Matrix4().makeTranslation(0, -drop, 0))
+  }
+
+  /** 蓋子往後翻（先快後慢，最後輕輕彈一下）；翻開一半時裡面的東西出現 */
+  _swingLid(chest, delta) {
+    const before = chest.time
+    chest.time = Math.min(CHEST_SWING.length, chest.time + delta)
+    const t = chest.time / CHEST_SWING.length
+    const ease = 1 - (1 - t) ** 3 + Math.sin(t * Math.PI) * 0.04
+    chest.lid.matrix.copy(chest.hinge).multiply(new THREE.Matrix4().makeRotationX(-ease * CHEST_SWING.angle))
+    const half = CHEST_SWING.length * 0.4
+    if (before < half && chest.time >= half) {
+      chest.contents.forEach((type, k) => {
+        const p = CHEST_INSIDE.clone().add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22, 0, 0)).applyMatrix4(chest.feature.matrix)
+        this.itemManager.add(type, p, Math.random() * Math.PI * 2)
+      })
+    }
+  }
+
+  /** 柵欄往上拉：順順的，起步、停下時慢一點；高過頭頂就可以通過 */
   _raise(delta) {
     const { gate } = this
     gate.time = Math.min(GATE_RISE.length, gate.time + delta)
-    const t = gate.time / GATE_RISE.length
-    const step = t * 24
-    const ratio = (Math.floor(step) + THREE.MathUtils.smoothstep(step % 1, 0, 0.7)) / 24
+    const t = Math.max(0, gate.time) / GATE_RISE.length
+    const ratio = THREE.MathUtils.smoothstep(t, 0, 1)
     gate.mesh.position.y = ratio * GATE_RISE.height
     if (gate.isPassable || gate.mesh.position.y < 2.1) return
     gate.isPassable = true

@@ -26,11 +26,12 @@ npx serve .
 | 滑鼠 | 看四周 |
 | Alt | 切換滑鼠：放開滑鼠操作右側設定面板（遊戲不暫停），再按一次或點畫面回到視角控制 |
 | 滑鼠右鍵 | 互動、放置：拿起對準的物件、牆上的火把（手上有東西就直接交換），拿著火把對準空的火把台 = 放上去；在背包裡 = 把指著的物件拿在手上 |
-| 按住右鍵 | 讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；點火 5 秒：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（篝火、火盆也可以）；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
+| 右鍵讀條 | 點一下開始讀條，再點一下停止；移開準心、走遠也會停止。讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；沒有對準東西時，熄滅手上燒著的火把 0.5 秒；點火：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（3 秒）；拿熄滅的火把對準篝火、火盆 1.5 秒點燃；拿燒著的火把對準沒有火的篝火 3 秒點燃；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
 | 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作。拿著鐵劍 = 揮砍：點一下普通揮，按住蓄力（1.2 秒蓄滿）再放開更有力 |
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
 | Q | 輕輕丟出手上的物件；在背包裡 = 丟掉指著的物件 |
 | E | 開關背包（遊戲不暫停，可以邊走邊開） |
+| P | 除錯用的自由視角：WASD 往看的方向飛、空白鍵上、C 下、Shift 加速，穿過任何東西、全部圖塊都畫、沒有霧；再按一次回到原本站的地方 |
 | 1 ~ 5 | 選背包的一格，拿著那格的物件（空的就是空手）；滾輪也可以切換 |
 | Esc | 背包開著 = 關背包；否則開選單（遊戲暫停）、再按一次回到遊戲；「重新開始」換一個新的地下城，「設定」可以調畫質（低 / 中 / 高）、滑鼠靈敏度、亮度、音量 |
 
@@ -49,6 +50,14 @@ npx serve .
 | `src/common/js/dungeon/parts.js` | 擺設的零件：木板、原木、骨頭、管子、曲面 |
 | `src/common/js/dungeon/monuments.js` | 雕像（騎士、鐵甲騎士、祈禱的修士、拿書的修士）、墓碑、鏟子 |
 | `src/common/js/dungeon/shrines.js` | 雕像前面的水池、書台桌與魔法書；出口的樓梯、鐵柵欄 |
+| `src/common/js/dungeon/hall.js` | 中央大廳：大水池（池底發光）、斷掉的石柱、掉下來的天花板石塊 |
+| `src/common/js/dungeon/waterfall.js` | 中央大廳的瀑布：落下的水柱、石堆、不規則的淺水、水花（shader 讓水流動） |
+| `src/common/js/dungeon/chest.js` | 鐵寶箱的模型（箱身、可以打開的蓋子） |
+| `src/common/js/dungeon/signs.js` | 門口旁邊刻的方位字（N、E、S、W，斷斷續續的刻痕） |
+| `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
+| `src/common/js/dungeon/torchShadows.js` | 火的影子：手上的火把、最後丟出去的火把投下真的影子（設定面板「陰影」） |
+| `src/common/js/render/postEffects.js` | 環境遮蔽（GTAO）：角落、牆腳、東西貼地的地方變暗（目前預設關掉） |
+| `src/common/js/dungeon/nightSky.js` | 外面的夜空（three.js 的 Sky，壓暗成夜晚）：中央大廳的破洞、出口樓梯頂看得到 |
 | `src/common/js/dungeon/questPlan.js` | 任務的東西放在哪些圖塊（整張地圖各幾處） |
 | `src/common/js/quests/questManager.js`、`motes.js` | 任務：進度、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
 | `src/common/js/ui/questPanel.js` | 左邊的任務清單 |
@@ -72,7 +81,9 @@ npx serve .
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
 | `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |
-| `src/sound/campfire.mp3` | 火的聲音（從 fighterMake 複製；目前沒有用，`main.js` 的 `fireSoundUrl` 填路徑就會播放） |
+| `src/sound/torch.wav` | 點燃的火把的燃燒聲（`main.js` 的 `fireSoundUrl`） |
+| `src/sound/exit_door.mp3` | 出口的鐵柵欄打開的聲音（`main.js` 的 `gateSoundUrl`） |
+| `src/sound/campfire.mp3` | 篝火的燃燒聲（`main.js` 的 `campfireSoundUrl`） |
 | `src/common/js/ui/menuSettings.js` | 選單的「設定」頁：畫質、滑鼠靈敏度、亮度、音量 |
 | `src/common/js/ui/tutorial.js` | 教學的指引清單（要加步驟就改 `STEPS`；教學地圖的物件在 `main.js` 的 `tutorialMap`） |
 | `src/common/js/ui/settingsPanel.js` | 右側設定面板（曝光、青苔、霧、火把、玩家、圖塊大小、種子；跟預設值不同的才存在瀏覽器） |
@@ -83,7 +94,7 @@ npx serve .
 
 ```js
 items: [
-  { type: 'redPotion', tile: 1, near: { east: 0.7, north: 2.2 } }, // 1 號圖塊，中央往東 0.7 m、往北 2.2 m 附近
+  { type: 'redPotion', tile: 'isStart', near: { east: 0.7, north: 2.2 } }, // 出發的圖塊，中央往東 0.7 m、往北 2.2 m 附近
   { type: 'redPotion', tile: 13, near: 'table' }, // 桌面、木桶或木箱上（那塊沒有就放地上）
   { type: 'redPotion', tile: 'random', near: 'corner', count: 3 }, // 隨機圖塊的角落，3 個
   { type: 'redPotion', tile: 'nearest', near: 'wholeTable' }, // 離出發點最近的完整桌子上

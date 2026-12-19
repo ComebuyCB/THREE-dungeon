@@ -3,7 +3,7 @@ import { SettingsPanel } from './settingsPanel.js'
 /** 選單的設定：data-key（settings 的欄位）→ 顯示的文字 */
 const FORMATS = {
   mouseSpeed: value => value.toFixed(2),
-  ambientIntensity: (value, base) => `${Math.round((value / base) * 100)}%`,
+  brightness: value => `${Math.round(value * 100)}%`,
   volume: value => `${Math.round(value * 100)}%`,
 }
 

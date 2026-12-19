@@ -6,7 +6,7 @@
   <title>Dungeon</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;600;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="src/common/css/index.css">
   <!-- importmap：讓 import 'three' 指向 CDN，不需打包工具 -->
   <script type="importmap">
@@ -60,7 +60,7 @@
         <label><input type="radio" name="quality" value="high"><span>高</span></label>
       </fieldset>
       <label class="index_settings-row"><span>滑鼠靈敏度</span><input type="range" data-key="mouseSpeed" min="0.2" max="3" step="0.05"><output></output></label>
-      <label class="index_settings-row"><span>亮度</span><input type="range" data-key="ambientIntensity" min="0" max="4.8" step="0.08"><output></output></label>
+      <label class="index_settings-row"><span>亮度</span><input type="range" data-key="brightness" min="0.5" max="2" step="0.05"><output></output></label>
       <label class="index_settings-row"><span>音量</span><input type="range" data-key="volume" min="0" max="1" step="0.05"><output></output></label>
       <div class="index_settings-actions">
         <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
@@ -121,6 +121,9 @@
   <div class="index_aim js-aim"></div>
   <div class="index_hold js-hold"><span></span><i></i></div>
   <p class="index_prompt is_hide js-prompt"></p>
+
+  <!-- 正上方：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->
+  <p class="index_timer is_hide js-timer" role="timer" aria-label="剩餘時間">10:00</p>
 
   <!-- 左上角：小地圖（北在上、東在右）、種子與目前所在的圖塊；右側是設定面板（settingsPanel.js） -->
   <div class="index_hud">

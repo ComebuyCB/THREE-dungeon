@@ -1,10 +1,11 @@
 import * as THREE from 'three'
+import { getCaveReverb } from '../audio/caveReverb.js'
 
 /**
- * TorchSounds：有點燃的火把、火盆發出的燃燒聲（3D 音效，越近越大聲）
+ * TorchSounds：火發出的燃燒聲（3D 音效，越近越大聲）；點燃的火把、篝火各用一組（main.js）
  * 整個地下城有幾百個火源，只讓離玩家 range 公尺內最近的 maxCount 個發聲
  * 距離衰減用線性模式：到 range 剛好變成 0，所以開始 / 停止播放時聽不出來
- * 每個火源有自己的音量（火把 0.1、火盆 0.2），master = 整體倍率（設定面板）
+ * 每個火源可以有自己的音量（沒給 = volume），master = 整體倍率（設定面板）
  *
  * 瀏覽器要使用者操作後才能播放聲音：在點「繼續」時呼叫 resume()
  */
@@ -13,10 +14,12 @@ export class TorchSounds {
     const def = {
       scene: null,
       camera: null, // 聽者（AudioListener 掛在鏡頭上）
+      listener: null, // 共用的 AudioListener（沒給 = 自己建一個；共用的話整體音量一起調）
       url: null, // 聲音檔（null = 沒有聲音）
-      range: 12, // 多遠以內聽得到（公尺）
-      refDistance: 1.5, // 這個距離以內是原本的音量
-      maxCount: 12, // 同時播放的上限
+      range: 4.5, // 多遠以內聽得到（公尺）
+      refDistance: 0.6, // 這個距離以內是原本的音量
+      maxCount: 8, // 同時播放的上限
+      volume: 0.25, // 一個火源的音量
     }
 
     // 1. merge options
@@ -28,8 +31,12 @@ export class TorchSounds {
     Object.assign(this, def)
 
     // 3. internal state
-    this.listener = new THREE.AudioListener()
-    this.camera.add(this.listener)
+    if (!this.listener) {
+      this.listener = new THREE.AudioListener()
+      this.camera.add(this.listener)
+      this.listener.gain.disconnect() // 改接到洞穴的回音（原本直接送到喇叭）
+      this.listener.gain.connect(getCaveReverb().input)
+    }
     this.group = new THREE.Group()
     this.group.name = 'torchSounds'
     this.scene.add(this.group)
@@ -64,17 +71,20 @@ export class TorchSounds {
     if (this.listener.context.state !== 'running') this.listener.context.resume()
   }
 
-  /** 每個畫面：留下最近的幾個、停掉離開範圍的 */
-  update(cameraPos) {
+  /** 每個畫面：留下最近的幾個、停掉離開範圍的；moving = 會動的火源（拿在手上、丟在地上、重新插回牆上的火把），位置每個畫面跟著走 */
+  update(cameraPos, moving = []) {
     if (!this.buffer || this.listener.context.state !== 'running') return
-    const wanted = this.sources
+    const wanted = [...this.sources, ...moving]
       .map(source => ({ source, d: source.position.distanceTo(cameraPos) }))
       .filter(o => o.d < (this.playing.has(o.source) ? this.range + 1 : this.range)) // 已在播的多留 1 m，避免在邊界反覆開關
       .sort((a, b) => a.d - b.d)
       .slice(0, this.maxCount)
     const keep = new Set(wanted.map(o => o.source))
     this.playing.forEach((audio, source) => {
-      if (keep.has(source)) return
+      if (keep.has(source)) {
+        audio.position.copy(source.position)
+        return
+      }
       this._release(audio)
       this.playing.delete(source)
     })
@@ -82,7 +92,7 @@ export class TorchSounds {
       if (this.playing.has(source)) return
       const audio = this.pool.pop() ?? this._createAudio()
       audio.position.copy(source.position)
-      audio.setVolume(source.volume)
+      audio.setVolume(source.volume ?? this.volume)
       audio.offset = Math.random() * this.buffer.duration // 每個從不同地方開始播，聽起來不會整齊同步
       this.group.add(audio)
       audio.play()

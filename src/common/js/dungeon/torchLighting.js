@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { DIRS, DOOR_HEIGHT } from './layout.js'
+import { TORCH_SHADOW_PARS } from './torchShadows.js'
 
 const HOLES_PER_SIDE = 2 // 每面牆最多幾個破洞（openings.js）
 const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
@@ -20,6 +21,7 @@ export class TorchLighting {
       torchGrid: { value: new THREE.Vector2(1, 16) }, // 一邊幾塊、圖塊大小（公尺）
       torchInset: { value: 0.925 }, // 牆擋光的平面離圖塊邊緣多遠（牆厚 1.125 - 石縫深度，石縫裡才照得到光）
       torchColor: { value: new THREE.Color() },
+      torchBlue: { value: new THREE.Color(0.17, 0.4, 0.82) }, // 出口的藍火（銅鹽燒出來的天藍色）
       torchTime: { value: 0 }, // 秒，閃動用
       torchRange: { value: new THREE.Vector2(16, 1.4) }, // 照多遠（公尺）、衰減
     }
@@ -38,6 +40,7 @@ export class TorchLighting {
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTorchWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;')
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${PARS}`)
+        .replace('#include <shadowmap_pars_fragment>', `#include <shadowmap_pars_fragment>\n${TORCH_SHADOW_PARS}`) // 最近幾支火的影子（torchShadows.js）
         .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)
     }
   }
@@ -59,6 +62,13 @@ export class TorchLighting {
       holes: holeRects(cell),
     }))
     this.uniforms.torchGrid.value.set(size, tileSize)
+    this.isDirty = true
+  }
+
+  /** 加上一支火（營火被點燃）；位置的算法跟 setTorches 一樣 */
+  addTorch(torch) {
+    const p = torch.position.clone().addScaledVector(torch.normal, 0.15)
+    this.rows[torch.cell.n - 1].lights.push({ torch, x: p.x, y: p.y + 0.08, z: p.z })
     this.isDirty = true
   }
 
@@ -102,7 +112,7 @@ export class TorchLighting {
         data[o] = x
         data[o + 1] = y
         data[o + 2] = z
-        data[o + 3] = intensity * torch.power * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) // 負的 = 營火、火盆（閃動比較大）
+        data[o + 3] = intensity * torch.power * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) + (torch.isBlue ? 1000 : 0) // 負的 = 營火、火盆（閃動比較大）；加 1000 = 藍火
       })
     })
     map.needsUpdate = true
@@ -134,6 +144,7 @@ uniform highp sampler2D torchMap;
 uniform vec2 torchGrid;
 uniform float torchInset;
 uniform vec3 torchColor;
+uniform vec3 torchBlue;
 uniform vec2 torchRange;
 uniform float torchTime;
 varying vec3 vTorchWorld;
@@ -185,6 +196,8 @@ const LIGHTS = `
     vec4 torch = texelFetch( torchMap, ivec2( i + ${FIRST_LIGHT}, row ), 0 );
     bool isMoving = torch.y > 50.0; // 會動的火把：閃動已經算在強度裡（下面的閃動跟位置有關，邊走會閃得很快）
     if ( isMoving ) torch.y -= 100.0;
+    bool isBlue = torch.w > 500.0; // 出口的藍火
+    if ( isBlue ) torch.w -= 1000.0;
     vec3 toLight = torch.xyz - vTorchWorld;
     float dist = length( toLight );
     if ( dist >= torchRange.x ) continue;
@@ -209,7 +222,9 @@ const LIGHTS = `
       strength *= torchThroughDoors( row, 0, l.x, p.x, l.z, p.z, l.y, p.y ) * torchThroughDoors( row, 2, l.z, p.z, l.x, p.x, l.y, p.y );
       if ( strength <= 0.0 ) continue;
     }
-    directLight.color = torchColor * strength;
+    strength *= torchShadow( ( viewMatrix * vec4( torch.xyz, 1.0 ) ).xyz ); // 有影子的火：被擋住的地方照不到
+    if ( strength <= 0.0 ) continue;
+    directLight.color = ( isBlue ? torchBlue : torchColor ) * strength;
     directLight.visible = true;
     RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
   }

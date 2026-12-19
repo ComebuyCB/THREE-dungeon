@@ -71,6 +71,7 @@ export class FirstPersonController {
     this.isExhausted = false // 體力用完：放開 Shift 或回復到三成才能再跑
     this.restTime = 0 // 多久沒跑步了（秒）
     this.isFrozen = false // 只能看四周，不能動（逃生成功之後）
+    this.isNoclip = false // 除錯用的自由視角：飛來飛去、穿過任何東西（setNoclip）
     this.isCrouch = false
     this.isAirborne = false // 跳起來、還沒落地
     this.riseSpeed = 0 // 在空中往上的速度（公尺 / 秒）
@@ -99,7 +100,7 @@ export class FirstPersonController {
         e.preventDefault() // 不要捲動頁面、按到有焦點的按鈕
         if (!e.repeat) this.isJumpQueued = true
       }
-      if (e.code === this.crouchKey && !e.repeat) this.setCrouch(!this.isCrouch)
+      if (e.code === this.crouchKey && !e.repeat && !this.isNoclip) this.setCrouch(!this.isCrouch)
     })
     document.addEventListener('keyup', e => this.keys.delete(e.code))
     window.addEventListener('blur', () => this.keys.clear())
@@ -139,8 +140,29 @@ export class FirstPersonController {
     this.onCrouchChange?.(isCrouch)
   }
 
+  /**
+   * 除錯用的自由視角：WASD 往看的方向飛、空白鍵往上、C 往下、Shift 加速，穿過任何東西
+   * 結束時回到開始飛之前站的地方
+   */
+  setNoclip(isOn) {
+    if (isOn === this.isNoclip) return
+    this.isNoclip = isOn
+    if (isOn) {
+      this._ground = this.position.clone()
+      this.position.y += this.eye
+      this.setCrouch(false)
+      return
+    }
+    this.position.copy(this._ground)
+    this.velocity.set(0, 0, 0)
+    this.isAirborne = false
+    this.isJumpQueued = false
+    this._applyCamera(0)
+  }
+
   /** 直接放到 (x, z)，面向 yaw */
   setPose(x, z, yaw = this.yaw, pitch = 0) {
+    this.isNoclip = false
     this.position.set(x, 0, z)
     this.velocity.set(0, 0, 0)
     this.isAirborne = false
@@ -157,6 +179,10 @@ export class FirstPersonController {
   /** 每個畫面：移動、碰撞、更新鏡頭 */
   update(delta) {
     if (this.isFrozen) this.keys.clear()
+    if (this.isNoclip) {
+      this._noclip(delta)
+      return
+    }
     const k = this.keys
     const forward = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0)
     const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0)
@@ -197,6 +223,21 @@ export class FirstPersonController {
   }
 
   // internal
+
+  /** 自由視角：position 就是眼睛的位置 */
+  _noclip(delta) {
+    const k = this.keys
+    const forward = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0)
+    const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0)
+    const rise = (k.has(this.jumpKey) ? 1 : 0) - (k.has(this.crouchKey) ? 1 : 0)
+    const speed = k.has('ShiftLeft') || k.has('ShiftRight') ? 30 : 9
+    const [sin, cos, up] = [Math.sin(this.yaw), Math.cos(this.yaw), Math.cos(this.pitch)]
+    const move = this._move.set(-sin * up * forward + cos * strafe, Math.sin(this.pitch) * forward + rise, -cos * up * forward - sin * strafe)
+    if (move.lengthSq() > 0) this.position.addScaledVector(move.normalize(), speed * delta)
+    this.isJumpQueued = false
+    this.camera.position.copy(this.position)
+    this.camera.rotation.set(this.pitch, this.yaw, 0)
+  }
 
   /** 體力：跑步減少、休息回復 */
   _updateEnergy(delta, isRun, isShift) {

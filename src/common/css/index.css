@@ -138,9 +138,18 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_hold.is_ready { --fill: #ffa25a; }
 .index_hold.is_on + .index_prompt { opacity: 0; }
 .index_prompt { position: fixed; top: 58%; left: 50%; z-index: 5; margin: 0; padding: 6px 16px; transform: translateX(-50%); background: var(--panel-bg); border-radius: 4px; color: var(--accent); font-size: 15px; white-space: pre; pointer-events: none; transition: opacity .15s ease; }
+.index_prompt.is_dim { color: rgba(232, 220, 200, .55); background: rgba(20, 16, 12, .35); } /* 看得到、但現在不能互動 */
 .index_prompt.is_hide { opacity: 0; }
 
 /* 左上角：小地圖與資訊（設定面板在右側） */
+/* 倒數計時：正上方中央；最後 3 分鐘（is_warn）變橘，最後 1 分鐘（is_alarm）紅色閃爍 */
+.index_timer { position: fixed; top: 12px; left: 50%; z-index: 5; margin: 0; transform: translateX(-50%); color: #f1ebe0; font-size: 30px; font-weight: 900; letter-spacing: .08em; font-variant-numeric: tabular-nums; text-shadow: 0 2px 3px #000, 0 0 6px rgba(0, 0, 0, .85), 1px 1px 0 #000, -1px -1px 0 #000; pointer-events: none; transition: color .4s ease; }
+.index_timer.is_hide { display: none; }
+.index_timer.is_warn { color: #ffb347; }
+.index_timer.is_alarm { color: #ff4a3a; animation: index_timer-blink 1s steps(1, end) infinite; }
+@keyframes index_timer-blink { 50% { color: #ffd2c8; } }
+.is_escaped .index_timer { visibility: hidden; }
+
 .index_hud { position: fixed; top: 16px; left: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
 .index_hud.is_hide { display: none; }
 .index_hud-map { background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); }

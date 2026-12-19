@@ -52,11 +52,12 @@ export function countOpenings(mask) {
 
 /**
  * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、每塊 2 ~ 4 個開口、全部連通
- * 4 × 4 以上另外有一塊出口（exit，只有 1 個開口），離出發點遠一點
- * @returns {{ size, tileSize, seed, exit: object | null, cells: { i, j, n, mask, type, rotation, x, z }[] }}
+ * 出發點（start）在最下面一排的中間（5 × 5 = 第 3 塊）
+ * 4 × 4 以上另外有一塊出口（exit，只有 1 個開口），離出發點遠一點；正中央一塊大廳（center，四面都打開），出口不會在它旁邊
+ * @returns {{ size, tileSize, seed, start: object, exit: object | null, center: object | null, cells: { i, j, n, mask, type, rotation, x, z, isStart, isCenter }[] }}
  *   cells 依編號排列（n = j × size + i + 1）；x / z = 圖塊中心的世界座標
  */
-export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance = 0.25 } = {}) {
+export function generateLayout({ size = 5, tileSize = 24, seed = 1, loopChance = 0.25 } = {}) {
   const rng = createRandom(seed)
   const index = (i, j) => j * size + i
 
@@ -70,17 +71,26 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
   }
   rng.shuffle(edges)
 
-  // 出口：只開一條邊。不能在角落旁邊（角落會只剩 1 個開口）
+  // 中央大廳：正中間那塊（偶數邊長取偏西南的那塊）
+  const mid = Math.floor((size - 1) / 2)
+  const center = size >= 4 ? index(mid, mid) : -1
+  const start = index(mid, 0)
+  // 出口：只開一條邊。不能在角落旁邊（角落會只剩 1 個開口），也不能是中央大廳或它的鄰居；在離出發點遠的那幾塊裡挑
+  // 出口的樓梯一路往上、比別的圖塊高，不會被擋住，所以不一定在最外圈
   const isCorner = (i, j) => (i === 0 || i === size - 1) && (j === 0 || j === size - 1)
-  const places = Array.from({ length: size * size }, (_, k) => [k % size, Math.floor(k / size)])
-    .filter(([i, j]) => i + j >= size - 1 && !DIRS.some(d => isCorner(i + d.di, j + d.dj)))
-  const exit = size >= 4 ? index(...rng.pick(places)) : -1
+  const far = ([i, j]) => Math.abs(i - mid) + j
+  const allowed = Array.from({ length: size * size }, (_, k) => [k % size, Math.floor(k / size)])
+    .filter(([i, j]) => !DIRS.some(d => isCorner(i + d.di, j + d.dj)) && Math.abs(i - mid) + Math.abs(j - mid) > 1 && index(i, j) !== start)
+  const farthest = Math.max(...allowed.map(far))
+  const places = allowed.filter(p => far(p) >= Math.max(2, farthest - 2))
+  const exit = size >= 4 && places.length ? index(...rng.pick(places)) : -1
   const isExitEdge = edge => edge.a === exit || edge.b === exit
 
-  // 2. 隨機生成樹：保證全部連通
+  // 2. 隨機生成樹：保證全部連通（中央大廳的四條邊先接上）
   const parent = Array.from({ length: size * size }, (_, k) => k)
   const find = k => (parent[k] === k ? k : (parent[k] = find(parent[k])))
-  edges.filter(edge => !isExitEdge(edge)).forEach(edge => {
+  const isCenterEdge = edge => edge.a === center || edge.b === center
+  ;[...edges.filter(isCenterEdge), ...edges.filter(edge => !isCenterEdge(edge))].filter(edge => !isExitEdge(edge)).forEach(edge => {
     const ra = find(edge.a)
     const rb = find(edge.b)
     if (ra === rb) return
@@ -121,5 +131,6 @@ export function generateLayout({ size = 5, tileSize = 16, seed = 1, loopChance =
     const j = Math.floor(k / size)
     return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize }
   })
-  return { size, tileSize, seed, exit: cells[exit] ?? null, cells }
+  cells.forEach((cell, k) => Object.assign(cell, { isStart: k === start, isCenter: k === center }))
+  return { size, tileSize, seed, start: cells[start], exit: cells[exit] ?? null, center: cells[center] ?? null, cells }
 }

@@ -1,11 +1,18 @@
 import * as THREE from 'three'
+import { getCaveReverb } from '../audio/caveReverb.js'
 
-/** ItemSounds：遊戲物件的聲音，用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、鐵柵欄、完成任務 */
+/**
+ * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
+ * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）；還沒載入好就用合成的
+ */
 export class ItemSounds {
-  constructor() {
+  constructor({ files = {} } = {}) {
     this.ctx = THREE.AudioContext.getContext() // 跟腳步聲、火聲共用
     this.master = this.ctx.createGain()
-    this.master.connect(this.ctx.destination)
+    this.master.connect(getCaveReverb().input) // 經過洞穴的回音
+    this.buffers = {}
+    const loader = new THREE.AudioLoader()
+    Object.entries(files).forEach(([name, url]) => url && loader.load(url, buffer => (this.buffers[name] = buffer)))
   }
 
   // public
@@ -66,6 +73,7 @@ export class ItemSounds {
 
   /** 鐵柵欄往上拉 length 秒：低沉的摩擦、鐵鍊一格一格，最後卡住 */
   gate(length) {
+    if (this._file('gate', 0.9)) return
     this._noise({ type: 'lowpass', from: 170, to: 240, q: 1.2, length, gain: 0.9, attack: 0.06 })
     this._noise({ type: 'bandpass', from: 520, to: 680, q: 5, length, gain: 0.35, attack: 0.1 })
     for (let t = 0.05; t < length - 0.1; t += 0.13 + Math.random() * 0.04) {
@@ -77,9 +85,25 @@ export class ItemSounds {
     this._noise({ type: 'lowpass', from: 500, to: 90, q: 0.6, length: 0.35, gain: 1, delay: length })
   }
 
-  /** 完成一項任務：兩個上升的鐘聲 */
+  /** 打開寶箱：鐵蓋子的鉸鏈嘎吱一聲，最後「咚」地靠到後面 */
+  chest() {
+    this._noise({ type: 'bandpass', from: 420, to: 760, q: 6, length: 0.45, gain: 0.35, attack: 0.2 })
+    for (let t = 0; t < 0.4; t += 0.045 + Math.random() * 0.02) this._tone({ from: 900 + Math.random() * 300, to: 700, length: 0.03, gain: 0.05, delay: t, attack: 0.003 })
+    this._tone({ from: 140, to: 90, length: 0.25, gain: 0.35, delay: 0.62, attack: 0.004 })
+    this._noise({ type: 'lowpass', from: 700, to: 150, q: 0.7, length: 0.18, gain: 0.6, delay: 0.62 })
+  }
+
+  /** 踩到陷阱石塊：石頭慢慢往下陷的摩擦聲，最後咚一聲卡住 */
+  trap(length = 1.6) {
+    this._noise({ type: 'lowpass', from: 380, to: 160, q: 1.2, length, gain: 0.45, attack: 0.35 })
+    this._noise({ type: 'bandpass', from: 260, to: 120, q: 3, length: length * 0.9, gain: 0.25, attack: 0.3 })
+    this._tone({ from: 95, to: 60, length: 0.3, gain: 0.4, delay: length - 0.05, attack: 0.005 })
+    this._noise({ type: 'lowpass', from: 500, to: 120, q: 0.7, length: 0.2, gain: 0.5, delay: length - 0.05 })
+  }
+
+  /** 完成一項任務（拿到聖水、土壤，放上書台桌…）：兩個上升的鐘聲，小小聲 */
   chime() {
-    ;[523, 784].forEach((hz, n) => [1, 2, 3.01].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 0.9 / (m + 1), gain: 0.13 / (m + 1), delay: n * 0.16, attack: 0.01 })))
+    ;[523, 784].forEach((hz, n) => [1, 2, 3.01].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 0.9 / (m + 1), gain: 0.075 / (m + 1), delay: n * 0.16, attack: 0.01 })))
   }
 
   /** 逃生成功 */
@@ -88,6 +112,19 @@ export class ItemSounds {
   }
 
   // internal
+
+  /** 播一個音檔（還沒載入好 = false，改用合成的） */
+  _file(name, gain = 1) {
+    const buffer = this.buffers[name]
+    if (!buffer) return false
+    const source = this.ctx.createBufferSource()
+    source.buffer = buffer
+    const volume = this.ctx.createGain()
+    volume.gain.value = gain
+    source.connect(volume).connect(this.master)
+    source.start()
+    return true
+  }
 
   /** 一段雜訊（風聲、火、摩擦）：經過濾波器，頻率從 from 滑到 to；attack = 前面多少比例是漸強 */
   _noise({ type, from, to = from, q = 1, length, gain, delay = 0, attack = 0.05 }) {

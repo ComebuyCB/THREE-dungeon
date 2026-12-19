@@ -12,11 +12,12 @@ const V = (x, y, z) => new THREE.Vector3(x, y, z)
 const at = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z)
 
 /** 燒紅的炭：大部分是黑的，縫隙透出橘光（材質 ember 不受光，顏色就是亮度） */
-function coal(position, r, rng, heat = 1) {
+const BLUE_GLOW = new THREE.Color(0.25, 1.1, 2.4) // 藍火的炭（銅鹽的火）
+function coal(position, r, rng, heat = 1, color = new THREE.Color(2.4, 0.5, 0.06)) {
   const phase = rng.range(0, 6)
   const glow = rng.range(0.3, 1) * heat
   const g = solid(rockGeometry(r, rng, { detail: 1, flat: 0.75 }), { matrix: at(position.x, position.y, position.z) })
-  return paint(g, new THREE.Color(2.4, 0.5, 0.06), {
+  return paint(g, color, {
     shade: (x, y, z) => 0.012 + glow * Math.max(0, Math.sin(x * 90 + phase) * Math.sin(y * 80 + phase * 2) * Math.sin(z * 85)) ** 0.7,
   })
 }
@@ -46,8 +47,48 @@ export function bracketParts(rng) {
   return { parts }
 }
 
-/** 火把本身（可以從牆上拿下來）：木柄、鐵籠裡纏著燒黑的布；原點在木柄底部，+y = 火焰的方向 */
-export function torchParts(rng, isLit) {
+/**
+ * 出口的固定火把座（拿不下來）：厚鐵背板有凸起的邊框與大鉚釘，兩支斜撐托住一個鐵杯，杯裡插著火把（isBlue = 藍火）；原點在牆面上，+z = 往室內
+ * 回傳的 flame = 火焰底部（座的座標）
+ */
+export function sconceParts(rng, isBlue = true) {
+  const parts = []
+  const metal = (key, g, tone = 1, isSmooth = true) => parts.push([key, solid(g, { tone: tone * rng.range(0.9, 1.1), isSmooth })])
+  // 背板：圓角長方形 + 一圈凸起的框 + 上下的尖飾
+  const plate = new THREE.Shape()
+  const [w, h, r] = [0.13, 0.36, 0.05]
+  plate.moveTo(-w + r, -h)
+  plate.lineTo(w - r, -h)
+  plate.quadraticCurveTo(w, -h, w, -h + r)
+  plate.lineTo(w, h - r)
+  plate.quadraticCurveTo(w, h, w - r, h)
+  plate.lineTo(-w + r, h)
+  plate.quadraticCurveTo(-w, h, -w, h - r)
+  plate.lineTo(-w, -h + r)
+  plate.quadraticCurveTo(-w, -h, -w + r, -h)
+  metal('iron', new THREE.ExtrudeGeometry(plate, { depth: 0.03, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 }), 0.85, false)
+  const frame = [V(-w + 0.02, -h + 0.02, 0.045), V(w - 0.02, -h + 0.02, 0.045), V(w - 0.02, h - 0.02, 0.045), V(-w + 0.02, h - 0.02, 0.045), V(-w + 0.02, -h + 0.02, 0.045)]
+  for (let k = 0; k < 4; k++) metal('steel', tube([frame[k], frame[k + 1]], 0.011, { segments: 6, steps: 2 }), 1.1)
+  ;[-1, 1].forEach(s => metal('steel', new THREE.ConeGeometry(0.035, 0.12, 6).rotateZ(s > 0 ? 0 : Math.PI).translate(0, s * (h + 0.05), 0.02), 1.05))
+  ;[[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -0.45], [0, 0.45]].forEach(([x, y]) => metal('steel', new THREE.SphereGeometry(0.018, 10, 8).scale(1, 1, 0.6).translate(x * (w - 0.045), y * (h - 0.05), 0.05), 1.3))
+  // 托架：一條粗的弧形主臂 + 兩支斜撐，接到鐵杯
+  const cup = V(0, -0.02, 0.27)
+  metal('iron', tube([V(0, -0.22, 0.04), V(0, -0.24, 0.14), V(0, -0.15, 0.25), cup.clone().setY(-0.08)], 0.018, { steps: 16 }))
+  ;[-1, 1].forEach(s => metal('iron', tube([V(s * 0.09, -0.3, 0.04), V(s * 0.07, -0.2, 0.18), V(s * 0.05, -0.08, cup.z)], 0.011, { steps: 10 })))
+  metal('iron', tube([V(0, 0.2, 0.04), V(0, 0.22, 0.16), V(0, 0.1, cup.z - 0.02)], 0.013, { steps: 10 }))
+  // 鐵杯：外擴的杯身 + 上下兩圈箍
+  const profile = [[0.035, -0.09], [0.06, -0.06], [0.07, 0.04], [0.085, 0.07]].map(([x, y]) => new THREE.Vector2(x, y))
+  metal('iron', new THREE.LatheGeometry(profile, 16).translate(cup.x, cup.y, cup.z), 0.9)
+  ;[[0.064, -0.045], [0.083, 0.06]].forEach(([rr, y]) => metal('steel', new THREE.TorusGeometry(rr, 0.008, 6, 20).rotateX(Math.PI / 2).translate(cup.x, cup.y + y, cup.z), 1.15))
+  // 火把：直直插在杯裡（固定），頭部纏布 + 藍色的炭
+  const foot = cup.clone().setY(cup.y - 0.32)
+  const torch = torchParts(rng, true, isBlue ? BLUE_GLOW : undefined)
+  torch.parts.forEach(([key, g]) => parts.push([key, g.translate(foot.x, foot.y, foot.z)]))
+  return { parts, flame: torch.flame.clone().add(foot) }
+}
+
+/** 火把本身（可以從牆上拿下來）：木柄、鐵籠裡纏著燒黑的布；原點在木柄底部，+y = 火焰的方向；glow = 炭的顏色 */
+export function torchParts(rng, isLit, glow = undefined) {
   const parts = []
   const iron = g => parts.push(['iron', solid(g, { tone: rng.range(0.8, 1.15), isSmooth: true })])
   parts.push(['timber', log(V(0, 0, 0), V(0, 0.56, 0), 0.026, rng, { tone: 0.8, char: t => THREE.MathUtils.smoothstep(t, 0.6, 1) })])
@@ -64,7 +105,7 @@ export function torchParts(rng, isLit) {
     iron(tube([c(0.032, 0.36), c(0.062, 0.41), c(0.077, 0.49), c(0.082, 0.57), c(0.098, 0.615)], t => 0.0065 * (1 - t * 0.45), { segments: 6, steps: 10 }))
   }
   ;[[0.07, 0.445], [0.08, 0.55]].forEach(([r, y]) => iron(new THREE.TorusGeometry(r, 0.0055, 6, 20).rotateX(Math.PI / 2).translate(0, y, 0)))
-  if (isLit) for (let k = 0; k < 6; k++) parts.push(['ember', coal(V(rng.range(-0.035, 0.035), 0.565, rng.range(-0.035, 0.035)), rng.range(0.015, 0.024), rng)])
+  if (isLit) for (let k = 0; k < 6; k++) parts.push(['ember', coal(V(rng.range(-0.035, 0.035), 0.565, rng.range(-0.035, 0.035)), rng.range(0.015, 0.024), rng, 1, glow)])
   return { parts, flame: V(0, 0.56, 0) }
 }
 
@@ -97,7 +138,8 @@ export function brazierParts(rng) {
 }
 
 /** 地上的營火：一圈石頭、灰燼、交疊的木柴（中間燒黑）、燒紅的炭；原點在地板上 */
-export function campfireParts(rng) {
+/** 營火；isLit = false：沒有火，炭是黑的（玩家可以用燒著的火把點燃） */
+export function campfireParts(rng, isLit = true) {
   const parts = []
   const count = rng.int(10, 12)
   for (let k = 0; k < count; k++) {
@@ -116,16 +158,16 @@ export function campfireParts(rng) {
     return 0.45 - v * 0.3
   })
   parts.push(['dirt', solid(ash, { isSmooth: true, color: new THREE.Color(0.8, 0.95, 1.2) })])
-  fuel(parts, rng, { y: 0.07, r: 0.3, coals: 36, logs: 6 })
+  fuel(parts, rng, { y: 0.07, r: 0.3, coals: 36, logs: 6, heat: isLit ? 1 : 0 })
   return { parts, flame: V(0, 0.1, 0), radius: 0.62, top: 0.3 }
 }
 
 /** 炭火堆與斜靠在一起的木柴 */
-function fuel(parts, rng, { y, r, coals, logs }) {
+function fuel(parts, rng, { y, r, coals, logs, heat = 1 }) {
   for (let k = 0; k < coals; k++) {
     const d = Math.sqrt(rng.next()) * r
     const a = rng.range(0, Math.PI * 2)
-    parts.push(['ember', coal(V(Math.cos(a) * d, y + (1 - d / r) * 0.06, Math.sin(a) * d), rng.range(0.025, 0.048), rng, 1.15 - (d / r) * 0.7)])
+    parts.push(['ember', coal(V(Math.cos(a) * d, y + (1 - d / r) * 0.06, Math.sin(a) * d), rng.range(0.025, 0.048), rng, heat * (1.15 - (d / r) * 0.7))])
   }
   for (let k = 0; k < logs; k++) {
     const a = (k / logs) * Math.PI * 2 + rng.range(-0.25, 0.25)
