@@ -29,8 +29,8 @@ const LIFE_SOIL = { color: 0x4a3320, roughness: 1, emissive: 0x0c1a04, emissiveI
 export const ITEM_TYPES = {
   redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(LIQUID) },
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按住右鍵。', ...bottle(null) },
-  holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。', ...bottle(HOLY_WATER) },
-  lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。', ...bottle(LIFE_SOIL, true) },
+  holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
+  lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
   ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，對著熄滅的火把按住右鍵可以點燃它。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按住右鍵可以點燃。', ...torch(false) },
@@ -58,6 +58,7 @@ export function pourLiquid(object, amount) {
 /** 瓶子；content = 裡面裝的東西的材質（null = 空瓶）；isSoil = 裝的是土：長出小小的嫩芽 */
 function bottle(content, isSoil = false) {
   return {
+    isBottle: true, // 史萊姆會把地上的瓶子吞進去
     radius: 0.12,
     bottom: 0.077,
     materials: () => ({

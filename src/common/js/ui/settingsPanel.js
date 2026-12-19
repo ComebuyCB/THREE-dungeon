@@ -1,4 +1,5 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
+import { ITEM_TYPES } from '../items/itemTypes.js'
 
 const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
 const OLD_KEY = 'dungeonMake.settings'
@@ -67,14 +68,6 @@ export class SettingsPanel {
     add(torch, 'flameScale', 0.3, 3, 0.05).name('火焰大小')
     if (game.fireSoundUrl || game.campfireSoundUrl) add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
 
-    const shadow = gui.addFolder('陰影（低畫質沒有）')
-    add(shadow, 'torchShadow').name('手上、丟出去的火把有影子')
-    add(shadow, 'shadowStrength', 0, 1, 0.05).name('影子深淺（1 = 全黑）')
-    add(shadow, 'shadowSize', [128, 256, 512, 1024]).name('影子解析度')
-    add(shadow, 'shadowSoftness', 0, 16, 0.5).name('影子邊緣柔和')
-    add(shadow, 'aoAmount', 0, 2, 0.05).name('環境遮蔽強度（角落變暗，0 = 沒有）')
-    add(shadow, 'aoRadius', 0.1, 2, 0.05).name('環境遮蔽範圍（m）')
-
     const moss = gui.addFolder('青苔 / 髒污')
     add(moss, 'mossAmount', 0, 2, 0.05).name('青苔多寡（0 = 沒有）')
     color(moss, 'mossColor').name('青苔顏色')
@@ -110,6 +103,31 @@ export class SettingsPanel {
     add(crouch, 'crouchStepVolume', 0, 2, 0.05).name('腳步音量')
     add(crouch, 'crouchEyeHeight', 0.6, 1.6, 0.05).name('眼睛高度（m）')
 
+    // 合成的腳步聲（footsteps.js 的 STEP_TUNE）
+    const steps = player.addFolder('腳步聲微調')
+    add(steps, 'stepThumpRun', 0, 2, 0.05).name('悶響：跑步時（走路的倍率）')
+    add(steps, 'stepThumpCrouch', 0, 2, 0.05).name('悶響：蹲走時（走路的倍率）')
+    const stone = steps.addFolder('石板（平時走路）')
+    add(stone, 'stepStoneThump', 0, 2, 0.05).name('悶響音量')
+    add(stone, 'stepStoneBody', 0, 1, 0.01).name('「咚」音量（震感）')
+    add(stone, 'stepStonePitch', 30, 160, 1).name('「咚」音高（Hz）')
+    add(stone, 'stepStoneTail', 1, 3, 0.05).name('尾音長度（倍）')
+    // 試聽：照目前的走路節奏連踩 4 步（不用真的走）
+    const preview = (surface, mode = 'walk') => () => {
+      const { footsteps, settings } = game
+      footsteps.ctx.resume()
+      const rate = settings[`${mode}StepRate`]
+      for (let k = 0; k < 4; k++) setTimeout(() => footsteps.step({ mode, surface }), (k * 1000) / rate)
+    }
+    const previews = (folder, surface) => [['walk', '走路'], ['run', '跑步'], ['crouch', '蹲走']].forEach(([mode, name]) => folder.add({ play: preview(surface, mode) }, 'play').name(`▶ 試聽${name}（4 步）`))
+    previews(stone, 'stone')
+    const soil = steps.addFolder('土（沙沙聲）')
+    add(soil, 'stepSoilThump', 0, 2, 0.05).name('悶響音量')
+    add(soil, 'stepSoilTail', 1, 3, 0.05).name('尾音長度（倍）')
+    add(soil, 'stepSoilRustle', 0, 3, 0.05).name('沙沙聲音量（倍）')
+    add(soil, 'stepSoilRustlePitch', 0.5, 2, 0.05).name('沙沙聲音高（倍）')
+    previews(soil, 'soil')
+
     const dungeon = gui.addFolder('地下城')
     add(dungeon, 'tileSize', [20, 24, 28, 32]).name('圖塊大小（m，改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
     add(dungeon, 'loopChance', 0, 1, 0.05).name('環路機率（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
@@ -130,6 +148,25 @@ export class SettingsPanel {
     this.seedController = dungeon.add(actions, 'seed').name('種子')
     dungeon.add(actions, 'useSeed').name('用這個種子生成')
     dungeon.add(actions, 'regenerate').name('隨機生成')
+
+    // 出口鐵柵欄（測試）：直接開、關，調速度、高度、延遲（開門聲先響，過多久柵欄才動）
+    const gateFolder = gui.addFolder('出口鐵柵欄（測試）')
+    add(gateFolder, 'gateRiseTime', 0.5, 10, 0.1).name('拉上去花幾秒')
+    add(gateFolder, 'gateHeight', 1, 4.4, 0.05).name('升多高（m）')
+    add(gateFolder, 'gateDelay', -1, 2, 0.01).name('延遲（+ 聲音先響、− 柵欄先動）')
+    gateFolder.add({ open: () => game.quests.openGate() }, 'open').name('▲ 開門（含聲音）')
+    gateFolder.add({ close: () => game.quests.closeGate() }, 'close').name('▼ 關門（放回地上）')
+
+    // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
+    const slimeFolder = gui.addFolder('史萊姆（測試）')
+    slimeFolder.add({ spawn: () => game.slimes.spawnInFront() }, 'spawn').name('▶ 在前方 5 m 生一隻')
+    slimeFolder.add({ time: () => (game.timeLeft = Math.min(game.timeLeft, 7 * 60 - 1)) }, 'time').name('⏩ 倒數跳到 6:59（開始生怪）')
+    slimeFolder.add({ cool: () => (game.slimes.cooldown = 0) }, 'cool').name('冷卻歸零（馬上找下一個位置）')
+    slimeFolder.add(game.slimes, 'isShownOnMap').name('小地圖顯示史萊姆（綠點）')
+
+    // 道具（測試）：每一種都可以直接拿（放進背包；背包滿了就放在面前的地上）
+    const itemFolder = gui.addFolder('道具（測試）')
+    Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))
 
     // 倒數計時：總時間存在設定裡；現在剩多少只是測試用（不存）
     const timer = gui.addFolder('倒數計時')

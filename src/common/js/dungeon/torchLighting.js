@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 import { DIRS, DOOR_HEIGHT } from './layout.js'
-import { TORCH_SHADOW_PARS } from './torchShadows.js'
 
 const HOLES_PER_SIDE = 2 // 每面牆最多幾個破洞（openings.js）
 const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
@@ -40,7 +39,6 @@ export class TorchLighting {
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTorchWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;')
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${PARS}`)
-        .replace('#include <shadowmap_pars_fragment>', `#include <shadowmap_pars_fragment>\n${TORCH_SHADOW_PARS}`) // 最近幾支火的影子（torchShadows.js）
         .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)
     }
   }
@@ -117,6 +115,40 @@ export class TorchLighting {
     })
     map.needsUpdate = true
   }
+}
+
+/**
+ * 某一點有多亮（火光）：跟 shader 一樣，所在圖塊與相通鄰居的火，強度 × 距離衰減（three.js 的 getDistanceAttenuation）
+ * isBlocked(from, to) = 中間被牆、石頭擋住（用物理的射線；不算洞口的形狀、閃動、影子）
+ * @returns {{ total: number, count: number, nearest: number }} total = 加起來的亮度、count = 照得到的火有幾支、nearest = 最近那支的距離
+ */
+export function lightLevelAt(lighting, point, isBlocked = null) {
+  const map = lighting.uniforms.torchMap.value
+  const { data, width } = map.image
+  const [size, tileSize] = [lighting.uniforms.torchGrid.value.x, lighting.uniforms.torchGrid.value.y]
+  const [range, decay] = [lighting.uniforms.torchRange.value.x, lighting.uniforms.torchRange.value.y]
+  const i = Math.round(-point.x / tileSize)
+  const j = Math.round(point.z / tileSize)
+  const result = { total: 0, count: 0, nearest: Infinity }
+  if (i < 0 || j < 0 || i >= size || j >= size || !data) return result
+  const row = (j * size + i) * width * 4
+  const total = data[row]
+  const light = new THREE.Vector3()
+  for (let k = 0; k < total; k++) {
+    const o = row + (FIRST_LIGHT + k) * 4
+    let [x, y, z, w] = [data[o], data[o + 1], data[o + 2], data[o + 3]]
+    if (y > 50) y -= 100 // 會動的火
+    if (w > 500) w -= 1000 // 藍火
+    const dist = light.set(x, y, z).distanceTo(point)
+    if (dist >= range) continue
+    const falloff = (1 / Math.max(dist ** decay, 0.01)) * Math.max(0, 1 - (dist / range) ** 4) ** 2
+    const strength = Math.abs(w) * falloff
+    if (strength <= 0 || isBlocked?.(point, light)) continue
+    result.total += strength
+    result.count++
+    result.nearest = Math.min(result.nearest, dist)
+  }
+  return result
 }
 
 /** 一個圖塊的洞口中心（沿著牆，4 個數）與破洞（每個 4 個數：沿著牆的中心、高度中心、半寬、半高；半寬 0 = 沒有），依 -x、+x、-z、+z 的牆排列 */
@@ -225,8 +257,6 @@ const LIGHTS = `
       strength *= torchThroughDoors( row, 0, l.x, p.x, l.z, p.z, l.y, p.y ) * torchThroughDoors( row, 2, l.z, p.z, l.x, p.x, l.y, p.y );
       if ( strength <= 0.0 ) continue;
     }
-    strength *= torchShadow( ( viewMatrix * vec4( torch.xyz, 1.0 ) ).xyz ); // 有影子的火：被擋住的地方照不到
-    if ( strength <= 0.0 ) continue;
     directLight.color = ( isBlue ? torchBlue : torchColor ) * strength;
     directLight.visible = true;
     RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );

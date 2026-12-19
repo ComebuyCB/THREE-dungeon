@@ -2,7 +2,7 @@ import * as THREE from 'three'
 
 /**
  * FirstPersonController：第一人稱走路、跳躍（沒有戰鬥）
- * - 滑鼠鎖定（Pointer Lock）後用滑鼠看四周；WASD 移動、Shift 跑步、C 切換蹲著慢走（再按一次或跑步就站起來）
+ * - 滑鼠鎖定（Pointer Lock）後用滑鼠看四周；WASD 移動、Shift 切換跑步（再按一次、停下來、蹲下、體力用完就變回走路）、C 切換蹲著慢走（再按一次或跑步就站起來）
  * - 跑步消耗體力（stamina），用完就只能走路；停止跑步一下子之後慢慢回復
  * - 空白鍵跳躍（按住會連續跳）：在空中腳比較高，所以跳得上平常走不上去的石頭
  * - 擺設（有 top 的圓）都要跳才上得去，頂面當成平的；走出邊緣就掉下來
@@ -26,12 +26,14 @@ export class FirstPersonController {
       slopeStep: 0.4, // 斜面（倒下的長桌）邊緣比腳高出這麼多就走不上去（公尺）
       walkSpeed: 2.2, // 走路速度（公尺 / 秒）
       runSpeed: 4.2, // 跑步速度（公尺 / 秒）
-      stamina: { run: 10, delay: 0.5, recover: 0.5 }, // 體力：跑幾秒見底、停止跑步多久後開始回復、回復速度是消耗的幾倍
+      stamina: { run: 10, delay: 0.5, recover: 0.8, rest: 1 }, // 體力：跑幾秒見底、停止跑步多久後開始回復、回復速度是消耗的幾倍（走路 recover，蹲走、靜止 rest）
       jumpKey: 'Space',
       jumpHeight: 0.9, // 跳多高（公尺，0 = 不能跳）
       gravity: 16, // 比真實的 9.8 大，跳起來才俐落（公尺 / 秒²）
       airControl: 0.35, // 在空中改變方向的能力（地上的倍率）
-      headLimit: 5, // 眼睛最高到哪裡（公尺，不要穿過天花板）
+      headLimit: 5, // 眼睛最高到哪裡（公尺，不要穿過天花板）；有 getCeiling 就照真正的天花板
+      getCeiling: null, // (x, z) → 天花板底面多高：頭頂（眼睛 + headRoom）碰到就停
+      headRoom: 0.15, // 頭頂比眼睛高多少
       crouchKey: 'KeyC', // 切換蹲著慢走
       crouchEyeHeight: 1.1, // 蹲著時的眼睛高度（公尺）
       crouchSpeedScale: 0.65, // 蹲著走的速度 = 走路速度 × 這個倍率
@@ -68,7 +70,8 @@ export class FirstPersonController {
     this.bobPhase = 0
     this._bobWeight = 1
     this.energy = 1 // 剩下的體力（0 ~ 1）
-    this.isExhausted = false // 體力用完：放開 Shift 或回復到三成才能再跑
+    this.isExhausted = false // 體力用完：要回復到一成才能再跑
+    this.isRunOn = false // Shift 切換的跑步
     this.restTime = 0 // 多久沒跑步了（秒）
     this.isFrozen = false // 只能看四周，不能動（逃生成功之後）
     this.isNoclip = false // 除錯用的自由視角：飛來飛去、穿過任何東西（setNoclip）
@@ -100,10 +103,17 @@ export class FirstPersonController {
         e.preventDefault() // 不要捲動頁面、按到有焦點的按鈕
         if (!e.repeat) this.isJumpQueued = true
       }
-      if (e.code === this.crouchKey && !e.repeat && !this.isNoclip) this.setCrouch(!this.isCrouch)
+      if (e.code === this.crouchKey && !e.repeat && !this.isNoclip) {
+        this.setCrouch(!this.isCrouch)
+        if (this.isCrouch) this.isRunOn = false // 蹲下就不跑
+      }
+      if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat && !this.isNoclip) this.isRunOn = !this.isRunOn // 跑步：按一下切換
     })
     document.addEventListener('keyup', e => this.keys.delete(e.code))
-    window.addEventListener('blur', () => this.keys.clear())
+    window.addEventListener('blur', () => {
+      this.keys.clear()
+      this.isRunOn = false
+    })
     document.addEventListener('mousemove', e => {
       // 還沒鎖定滑鼠也能看四周（按 Esc 回到遊戲後、瀏覽器還不准鎖定的那一下）
       if (!this.isEnabled || (!this.isLocked && !this.isLookFree) || this._isMouseSpike(e)) return
@@ -131,6 +141,7 @@ export class FirstPersonController {
     if (isEnabled) return
     this.keys.clear()
     this.isJumpQueued = false
+    this.isRunOn = false
   }
 
   /** 蹲下（慢走、鏡頭變低、腳步聲小）/ 站起來 */
@@ -186,9 +197,10 @@ export class FirstPersonController {
     const k = this.keys
     const forward = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0)
     const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0)
-    const isShift = k.has('ShiftLeft') || k.has('ShiftRight')
-    const isRun = isShift && forward > 0 && !this.isExhausted
-    this._updateEnergy(delta, isRun, isShift)
+    if (forward <= 0) this.isRunOn = false // 停下來（沒有往前走）就變回走路
+    const isRun = this.isRunOn && forward > 0 && !this.isExhausted
+    this._updateEnergy(delta, isRun, this.isCrouch || (forward === 0 && strafe === 0))
+    if (this.isExhausted) this.isRunOn = false // 體力用完：變回走路，回復到一成之後再按 Shift
     if (isRun) this.setCrouch(false) // 跑步就站起來
     const sin = Math.sin(this.yaw)
     const cos = Math.cos(this.yaw)
@@ -240,13 +252,13 @@ export class FirstPersonController {
   }
 
   /** 體力：跑步減少、休息回復 */
-  _updateEnergy(delta, isRun, isShift) {
-    const { run, delay, recover } = this.stamina
+  _updateEnergy(delta, isRun, isResting) {
+    const { run, delay, recover, rest } = this.stamina
     this.restTime = isRun ? 0 : this.restTime + delta
     if (isRun) this.energy = Math.max(0, this.energy - delta / run)
-    else if (this.restTime >= delay) this.energy = Math.min(1, this.energy + (delta / run) * recover)
+    else if (this.restTime >= delay) this.energy = Math.min(1, this.energy + (delta / run) * (isResting ? rest : recover)) // 蹲走、靜止回復得比走路快
     if (this.energy === 0) this.isExhausted = true
-    else if (!isShift || this.energy > 0.3) this.isExhausted = false
+    else if (this.energy > 0.1) this.isExhausted = false // 跑步是切換的：見底後要回復到一成才能再跑
   }
 
   /** 站在地上、按著跳躍鍵就起跳 */
@@ -264,8 +276,9 @@ export class FirstPersonController {
     const p = this.position
     p.y += this.riseSpeed * delta - (this.gravity * delta * delta) / 2
     this.riseSpeed -= this.gravity * delta
-    if (p.y + this.eye > this.headLimit) {
-      p.y = this.headLimit - this.eye
+    const limit = this.getCeiling ? this.getCeiling(p.x, p.z) - this.headRoom : this.headLimit
+    if (p.y + this.eye > limit) {
+      p.y = limit - this.eye
       this.riseSpeed = Math.min(0, this.riseSpeed)
     }
     if (p.y > ground || this.riseSpeed > 0) return

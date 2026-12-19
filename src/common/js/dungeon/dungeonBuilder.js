@@ -78,12 +78,12 @@ export class DungeonBuilder {
         continue
       }
       const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches, spots, solids, features, soil, map } = this.tileBuilder.build(cell, rng)
+      const { group, colliders, torches, spots, solids, features, soil, map, ceilingAt } = this.tileBuilder.build(cell, rng)
       group.position.set(cell.x, 0, cell.z)
       group.name = `tile_${cell.n}`
       this.root.add(group)
       const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
-      this.tiles.push({ cell, group, soil, map, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
+      this.tiles.push({ cell, group, soil, map, ceilingAt, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
       const made = torches.map(t => {
         this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
         if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
@@ -106,6 +106,12 @@ export class DungeonBuilder {
     this.lit.add(this.torches.indexOf(torch))
   }
 
+  /** 篝火、火盆熄滅（陷阱）：可以再用火把點燃 */
+  putOutFire(torch) {
+    torch.isLit = false
+    this.lit.delete(this.torches.indexOf(torch))
+  }
+
   /** 把牆上的火把拿走（托架留著） */
   takeTorch(torch) {
     this.taken.add(this.torches.indexOf(torch))
@@ -116,6 +122,19 @@ export class DungeonBuilder {
   removeCollider(cell, collider) {
     const tile = this.tiles[cell.n - 1]
     tile.colliders = tile.colliders.filter(c => c !== collider)
+  }
+
+  /** (x, z) 的天花板底面多高（出口的樓梯上比較高）；地下城外 = Infinity */
+  ceilingAt(x, z) {
+    const cell = this.getCell(x, z)
+    const tile = cell && this.tiles[cell.n - 1]
+    return tile?.ceilingAt ? tile.ceilingAt(x - cell.x, z - cell.z) : Infinity
+  }
+
+  /** 加回一個碰撞（柵欄關上，測試用） */
+  addCollider(cell, collider) {
+    const tile = this.tiles[cell.n - 1]
+    if (!tile.colliders.includes(collider)) tile.colliders.push(collider)
   }
 
   /** 世界座標 (x, z) 在哪個圖塊；在地下城外 = null */

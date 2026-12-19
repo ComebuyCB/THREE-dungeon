@@ -42,7 +42,6 @@ export class Rain {
     this.group = new THREE.Group()
     this.group.name = 'rain'
     this.group.add(this.lines, this.points)
-    this.group.userData.noAO = true
     this.scene.add(this.group)
   }
 

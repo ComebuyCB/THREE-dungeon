@@ -201,7 +201,7 @@ export class Minimap {
     })
   }
 
-  _drawDots({ potions = [], quests = [], items = [], marks = [] }, at, scale) {
+  _drawDots({ potions = [], quests = [], items = [], marks = [], slimes = [] }, at, scale) {
     const { ctx } = this
     const dot = (p, color, r) => {
       const [x, y] = at(p.x, p.z)
@@ -231,6 +231,7 @@ export class Minimap {
     })
     potions.forEach(p => dot(p, '#e0403a', 3))
     items.forEach(p => dot(p, '#ffd84a', 3))
+    slimes.forEach(p => dot(p, '#5fe36e', 4)) // 史萊姆（測試用，設定面板可以關）
     ctx.lineWidth = 1
   }
 

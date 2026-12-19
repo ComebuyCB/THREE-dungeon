@@ -59,8 +59,6 @@ npx serve .
 | `src/common/js/dungeon/chest.js` | 鐵寶箱的模型（箱身、可以打開的蓋子） |
 | `src/common/js/dungeon/wallMarks.js` | 玩家按 F 在牆上、地上刻的記號 |
 | `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
-| `src/common/js/dungeon/torchShadows.js` | 火的影子：手上的火把、最後丟出去的火把投下真的影子（設定面板「陰影」） |
-| `src/common/js/render/postEffects.js` | 環境遮蔽（GTAO）：角落、牆腳、東西貼地的地方變暗（目前預設關掉） |
 | `src/common/js/dungeon/nightSky.js` | 外面的夜空（three.js 的 Sky，壓暗成夜晚）：中央大廳的破洞、出口樓梯頂看得到 |
 | `src/common/js/dungeon/questPlan.js` | 任務的東西放在哪些圖塊（整張地圖各幾處） |
 | `src/common/js/quests/questManager.js`、`motes.js` | 任務：進度、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
@@ -78,7 +76,8 @@ npx serve .
 | `src/common/js/dungeon/textures.js` | 程式畫的貼圖（石塊表面、石頭），包含岩石裂痕 |
 | `src/common/js/dungeon/stoneBlocks.js` | 牆、地板、天花板的立體大石塊（大小、凸出、歪斜、缺角都不同） |
 | `src/common/js/dungeon/torchLights.js` | 火把的閃動、光暈、火焰動畫（GLB） |
-| `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光 |
+| `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光；`lightLevelAt` 算某一點有多亮（生怪、左下角除錯用） |
+| `src/common/js/monsters/slimes.js` | 史萊姆：太暗的地方從地板竄出來、跳向玩家；聖水灑到會融化 |
 | `src/common/js/ui/loadingScreen.js` | 載入進度條 |
 | `src/common/js/player/firstPersonController.js` | 第一人稱移動與碰撞 |
 | `src/common/js/ui/minimap.js` | 左上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 任務地點 / 任務道具 / 記號；O 切換整張地圖 |

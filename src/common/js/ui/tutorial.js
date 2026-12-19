@@ -7,7 +7,7 @@ const GROUPS = [
     title: '移動',
     steps: [
       { id: 'move', keys: 'W A S D', text: '走動，滑鼠環顧四周' },
-      { id: 'run', keys: 'Shift', text: '按住奔跑（消耗體力）' },
+      { id: 'run', keys: 'Shift', text: '切換奔跑，再按一次或停下就變回走路（消耗體力）' },
       { id: 'jump', keys: '空白鍵', text: '跳躍' },
       { id: 'crouch', keys: 'C', text: '蹲下慢行，再按一次站起' },
     ],

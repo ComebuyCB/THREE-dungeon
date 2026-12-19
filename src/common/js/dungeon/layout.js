@@ -84,8 +84,7 @@ export function generateLayout({ size = 5, tileSize = 24, seed = 1, loopChance =
   const far = ([i, j]) => Math.abs(i - startI) + j
   const allowed = Array.from({ length: size * size }, (_, k) => [k % size, Math.floor(k / size)])
     .filter(([i, j]) => !DIRS.some(d => isCorner(i + d.di, j + d.dj)) && Math.abs(i - mid) + Math.abs(j - mid) > 1 && index(i, j) !== start)
-  const farthest = Math.max(...allowed.map(far))
-  const places = allowed.filter(p => far(p) >= Math.max(2, farthest - 2))
+  const places = allowed.filter(p => far(p) >= 2) // 離出發點至少 2 格（不用挑最遠的那幾塊）
   const exit = size >= 4 && places.length ? index(...rng.pick(places)) : -1
 
   // 空地：不能是出發點、中央大廳（和它四周，大廳四面都要打開）、出口；剩下的要全部連得起來，出口也要有鄰居可以接

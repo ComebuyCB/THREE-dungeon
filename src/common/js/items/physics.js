@@ -37,6 +37,7 @@ export class Physics {
     this.world = new RAPIER.World({ x: 0, y: -this.gravity, z: 0 })
     this.world.timestep = STEP
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
+    this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
     this.time = 0
   }
 
@@ -51,6 +52,7 @@ export class Physics {
   clearStatics() {
     this.statics.forEach(list => list.forEach(collider => this.world.removeCollider(collider, false)))
     this.statics.clear()
+    this.isQueryDirty = true
   }
 
   /** 確保 (x, z) 周圍的圖塊有固定形狀 */
@@ -75,17 +77,22 @@ export class Physics {
       .setCcdEnabled(true) // 小東西掉得快也不會穿過地板
     const body = this.world.createRigidBody(desc)
     shapes.forEach(shape => this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution), body))
+    this.isQueryDirty = true
     return body
   }
 
   removeBody(body) {
     this.world.removeRigidBody(body)
+    this.isQueryDirty = true
   }
 
   /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀的距離；沒碰到 = max */
   distance(origin, direction, max) {
     this.ensure(origin.x, origin.z)
-    this.world.updateSceneQueries()
+    if (this.isQueryDirty) {
+      this.world.updateSceneQueries()
+      this.isQueryDirty = false
+    }
     const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, RAPIER.QueryFilterFlags.ONLY_FIXED)
     return hit ? hit.timeOfImpact : max
   }
@@ -108,6 +115,7 @@ export class Physics {
     this.time = Math.min(this.time + delta, STEP * 4)
     while (this.time >= STEP) {
       this.world.step()
+      this.isQueryDirty = true // 會動的東西動了
       this.time -= STEP
       awake.forEach(body => this._rest(body))
     }
@@ -136,6 +144,7 @@ export class Physics {
       if (this.statics.size <= max) return
       list.forEach(collider => this.world.removeCollider(collider, false))
       this.statics.delete(n)
+      this.isQueryDirty = true
     }
   }
 
@@ -157,6 +166,7 @@ export class Physics {
       add(desc?.setTranslation(cell.x, 0, cell.z))
     })
     add(RAPIER.ColliderDesc.cuboid(half, 0.5, half).setTranslation(cell.x, -0.55, cell.z))
+    this.isQueryDirty = true
     return list
   }
 }

@@ -5,11 +5,12 @@ import { Physics, RAPIER } from './physics.js'
 
 const DRINK_TIME = 2 // 喝一瓶藥水幾秒
 const HOLD_TIME = 0.5 // 喝藥水、熄滅火把要按住右鍵幾秒
+const POUR_TIME = 0.6 // 灑聖水、倒出土壤要按住右鍵幾秒
 const FIRE_TIME = 2 // 點火要幾秒（火把點火把、火把點營火）
 const CAMPFIRE_TIME = 1.5 // 從營火、火盆點燃火把要幾秒
 const CLICK_TIME = 0.3 // 比這個短算點一下（秒）：左鍵點一下 = 揮擊、按住超過 = 蓄力投擲
 const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力
-const THROW = { max: 2, speed: [5, 14] } // 投擲：按住左鍵超過 CLICK_TIME 開始蓄力，max 秒蓄滿；丟出去的速度（公尺 / 秒）
+const THROW = { max: 2, speed: [7.5, 21] } // 投擲：按住左鍵超過 CLICK_TIME 開始蓄力，max 秒蓄滿；丟出去的速度（公尺 / 秒）
 const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
 const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'], skeleton: ['skeleton'] } // near → 圖塊的 spots 是哪幾種
 
@@ -51,6 +52,8 @@ export class ItemManager {
       onHold: null, // (ratio, name, mark) → 按住滑鼠的讀條 0 ~ 1；name = 正在做什麼（喝藥水、點燃、扔出、蓄力揮砍…），空字串 = 沒有在讀條；mark = 讀條上的刻度（過了才丟得出去）
       onTorchTaken: null, // (torch) → 牆上的火把被拿走
       onFireLit: null, // (torch) → 沒有火的營火被點燃（dungeon.torches 的一筆）
+      onFireOut: null, // (torch) → 篝火、火盆熄滅（陷阱）
+      onPour: null, // (type) → 聖水、土壤灑出去（main.js：史萊姆的灑出動畫與效果）
       onChange: null, // () → 手上的物件變了、變成別種（藥水喝完）
       reach: 2.4, // 多遠拿得到（公尺，從眼睛算）
       nearRange: 3, // 多近算附近（公尺，水平距離）
@@ -71,6 +74,8 @@ export class ItemManager {
     this.items = [] // 全部物件（包含背包裡的）：{ type, object, body（在地上時才有）, bracket（插在哪個火把台）, slot（放在任務的哪個位置）, fire（燒著的火把）, kickTime }
     this.selected = 0 // 選中背包第幾格
     this.held = null // 手上的物件 = 選中那一格的（syncHand）
+    this.dims = [] // 陷阱：等一下要慢慢變暗的房間（dimCell）
+    this.keepOut = [] // { x, z, r }：不放物件的地方（起點倒下的鐵柵欄附近，main.js 設定）
     this.target = null // 對準的：物件，或牆上的火把、空的火把台、篝火（dungeon.torches 的一筆）、任務的東西（quests.getTargets）
     this.targetName = ''
     this.near = ''
@@ -93,6 +98,7 @@ export class ItemManager {
 
   /** 依 placements 放置全部物件（會先清掉舊的，背包也清空）；同一個地下城種子 = 同樣的位置；bag = 一開始背包裡的 [{ type, count }] */
   spawn(placements, bag = []) {
+    this.dims = [] // 新的地下城：還沒變暗的陷阱不算了
     this.items.forEach(item => {
       if (item.body) this.physics.removeBody(item.body)
       if (item.fire) this.torchLights.remove(item.fire)
@@ -146,6 +152,105 @@ export class ItemManager {
     return this.items.some(item => item.bracket === torch && item.type === 'torch')
   }
 
+  /**
+   * 陷阱：等 delay 秒（陷阱的聲音結束），整個圖塊的火花 fade 秒慢慢變暗，最後熄滅（extinguishCell）
+   * 變暗途中拿著火把走出房間也一樣會熄
+   */
+  dimCell(cell, delay, fade) {
+    this.dims.push({ cell, delay, fade, time: 0, fires: null, items: null })
+  }
+
+  _updateDims(delta) {
+    this.dims = this.dims.filter(dim => {
+      dim.time += delta
+      if (dim.time < dim.delay) return true
+      if (!dim.fires) {
+        // 開始變暗：牆上的火把、篝火、火盆（torchLights 的那一筆），房間裡燒著的火把物件
+        const sources = this.dungeon.torches.filter(t => t.cell === dim.cell && !t.isTaken && !t.isFixed && t.isLit !== false)
+        dim.fires = this.torchLights.torches.filter(t => sources.includes(t.source))
+        dim.items = this.items.filter(item => item.type === 'torch' && item.fire && item !== this.held && this.dungeon.getCell(item.object.position.x, item.object.position.z) === dim.cell) // 手上的火把不會熄
+        ;[...dim.fires, ...dim.items.map(item => item.fire)].forEach(fire => {
+          fire.douse = dim.fade
+          fire.goal = 0
+        })
+        return true
+      }
+      if (dim.time < dim.delay + dim.fade) return true
+      dim.items.filter(item => item === this.held && item.fire).forEach(item => (item.fire.goal = 1)) // 變暗途中被撿到手上：火回來
+      this.extinguishCell(dim.cell, dim.items.filter(item => item !== this.held))
+      return false
+    })
+  }
+
+  /**
+   * 陷阱：整個圖塊的火全部熄滅（牆上的火把、插著的、地上的、手上的火把，篝火、火盆）；出口的藍火不算
+   * onFireOut(fire) = 篝火、火盆熄滅（main.js 拿掉燈光與聲音）
+   */
+  extinguishCell(cell, also = []) {
+    this.dungeon.torches.forEach(torch => {
+      if (torch.cell !== cell || torch.isTaken || torch.isFixed || torch.isLit === false) return
+      if (torch.prop) this._change(this._takeTorch(torch), 'deadTorch') // 牆上的火把：換成熄滅的火把物件插在原本的托架
+      else this.onFireOut?.(torch)
+    })
+    this.items.forEach(item => {
+      if (item.type !== 'torch' || !item.object.parent) return // 背包裡的不算
+      const at = item === this.held ? this.camera.position : item.object.position
+      if (item !== this.held && (this.dungeon.getCell(at.x, at.z) === cell || also.includes(item))) this._change(item, 'deadTorch') // 手上的火把不會熄
+    })
+    this._setTarget(null)
+    this.onChange?.()
+  }
+
+  /** 灑出去（聖水、土壤）：瓶子變回空瓶，灑出去的動畫與效果在 main.js（onPour） */
+  _pour() {
+    const { type } = this.held
+    this.changeHeld('emptyBottle', 'pour')
+    this.onPour?.(type)
+  }
+
+  /** 史萊姆用：地上（有物理、沒插著）離 (x, z) r 公尺以內、高度 top 以下的瓶子 */
+  bottlesNear(x, z, r, top) {
+    return this.items.filter(item => item.body && ITEM_TYPES[item.type].isBottle && item.object.position.y < top && Math.hypot(item.object.position.x - x, item.object.position.z - z) < r)
+  }
+
+  /** 史萊姆把瓶子吞進去：拿掉物理（模型留在場景，史萊姆每個畫面把它擺在自己身體裡）；玩家還是可以直接拿回來（isSwallowed 變回 false）；回傳模型 */
+  swallow(item) {
+    this.physics.removeBody(item.body)
+    item.body = null
+    item.isSwallowed = true
+    return item.object
+  }
+
+  /** 史萊姆死掉：肚子裡的瓶子掉出來（世界座標 position，立著） */
+  spitOut(item, position) {
+    item.isSwallowed = false
+    item.object.removeFromParent()
+    item.object.position.copy(position)
+    item.object.position.y = Math.max(position.y, ITEM_TYPES[item.type].bottom + 0.02)
+    item.object.quaternion.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, Math.random() * Math.PI * 2)
+    item.object.scale.setScalar(1)
+    this._addToWorld(item)
+  }
+
+  /** 消化掉：整個拿掉 */
+  destroy(item) {
+    item.object.removeFromParent()
+    item.object.traverse(obj => obj.geometry?.dispose())
+    this.items = this.items.filter(other => other !== item)
+  }
+
+  /** 測試用：放一個物件到背包（滿了就放在面前的地上） */
+  giveItem(type) {
+    if (!this.inventory.slots.includes(null)) {
+      const forward = this._forward.set(0, 0, -1).applyQuaternion(this.camera.quaternion).setY(0).normalize()
+      this.add(type, this.camera.position.clone().addScaledVector(forward, 1).setY(this.camera.position.y - 0.6), Math.random() * Math.PI * 2)
+      return
+    }
+    this.inventory.add(this._create(type))
+    this.syncHand()
+    this.onChange?.()
+  }
+
   /** 手上的物件變成另一種（空瓶 → 聖水瓶） */
   changeHeld(type, action = 'fill') {
     this._change(this.held, type)
@@ -164,12 +269,17 @@ export class ItemManager {
 
   /** 按下右鍵：先看對準的東西（拿起、交換、放火把、任務），沒有才使用手上的物件；使用、點燃要讀條（正在讀條 = 停止） */
   press() {
+    if (this.holding && !this.holding.run) {
+      this.stopHold() // 正在蓄力投擲（按著左鍵）：按右鍵取消，放開左鍵也不會丟出去
+      return
+    }
     if (this.holding?.run) {
       this.stopHold()
       return
     }
     if (this.drinking || this.holding || this.swing) return
-    const { target, held } = this
+    const { held } = this
+    const target = this.target?.isCreature ? null : this.target // 史萊姆：只是顯示名字，按右鍵跟對著空氣一樣（灑聖水）
     if (target?.isTaken) this._putTorch(target)
     else if (target?.ghost) this._putSlot(target)
     else if (target && 'use' in target) {
@@ -179,6 +289,7 @@ export class ItemManager {
     else if (target && (target.object || target.prop) && !target.isFixed) this._take(target)
     // 沒有對準東西（對著空氣）：要一直按住右鍵，放開就取消
     else if (held && ITEM_TYPES[held.type].drink) this._startHold('喝藥水', () => this._startDrink(), { isPress: true })
+    else if (held && ITEM_TYPES[held.type].pour) this._startHold(ITEM_TYPES[held.type].pour, () => this._pour(), { isPress: true, time: POUR_TIME })
     else if (held?.type === 'torch') this._startHold('熄滅', () => this.changeHeld('deadTorch', 'extinguish'), { isPress: true })
   }
 
@@ -275,6 +386,7 @@ export class ItemManager {
   /** 每個畫面：物理、手上的物件跟著鏡頭、找出對準的物件；isActive = 可以互動（不是選單、沒有打開背包） */
   update(delta, isActive) {
     this._kick(delta)
+    this._updateDims(delta)
     this.physics.update(delta, this.items.filter(item => item.body).map(item => item.body))
     this.items.forEach(item => {
       if (!item.body || item.body.isSleeping()) return
@@ -394,6 +506,8 @@ export class ItemManager {
     const { bracket, slot } = item
     const from = { position: item.object.position.clone(), quaternion: item.object.quaternion.clone() }
     if (item.body) this.physics.removeBody(item.body)
+    if (item.isSwallowed) item.object.scale.setScalar(1) // 從史萊姆肚子裡拿回來
+    item.isSwallowed = false
     item.body = null
     item.bracket = null
     item.slot = null
@@ -415,7 +529,7 @@ export class ItemManager {
 
   /** 開始讀條：time 秒後執行 run；onTick = 讀條途中每隔一下呼叫（聲音） */
   _startHold(name, run, { time: total = HOLD_TIME, onTick = null, isPress = false } = {}) {
-    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: this.target, isPress } // isPress = 要一直按住（放開就取消）
+    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: isPress ? null : this.target, isPress } // 對著空氣的（喝、熄滅、灑出去）：準心移開不會中斷 // isPress = 要一直按住（放開就取消）
   }
 
   /** 讀條：換了物件、點火時移開準心、打開背包或選單就取消 */
@@ -477,7 +591,8 @@ export class ItemManager {
     const { hold } = ITEM_TYPES[item.type]
     const { camera } = this
     const { object } = item
-    item.pick = Math.min(1, item.pick + delta / 0.22)
+    item.pick = Math.min(1, item.pick + delta / (item.pickTime ?? 0.22)) // pickTime：這一次拿出來花幾秒（開場慢慢拿出火把）
+    if (item.pick >= 1) item.pickTime = undefined
     const t = 1 - (1 - item.pick) ** 3
     const offset = this._v.set(...hold.position)
     const euler = new THREE.Euler(...hold.rotation)
@@ -657,7 +772,7 @@ export class ItemManager {
   _nearby(isAll = false) {
     const { x, z } = this.camera.position
     const isClose = p => Math.hypot(p.x - x, p.z - z) < this.nearRange
-    const items = this.items.filter(item => (item.body || item.bracket || item.slot) && isClose(item.object.position))
+    const items = this.items.filter(item => (item.body || item.bracket || item.slot || item.isSwallowed) && isClose(item.object.position)) // isSwallowed = 在史萊姆肚子裡（拿得回來）
     const held = this.held?.type
     const isHoldingTorch = !!held && ITEM_TYPES[held].isTorch
     const isUsable = torch => {
@@ -665,7 +780,7 @@ export class ItemManager {
       if (torch.isFixed) return held === 'deadTorch' // 出口的藍火：拿不下來，只能借火
       return !torch.isTaken || (isHoldingTorch && !this.items.some(item => item.bracket === torch))
     }
-    const quests = this.quests?.getTargets(held).filter(target => isClose(target.position)) ?? []
+    const quests = this.quests?.getTargets(held).filter(target => isClose(target.position) && (isAll || !target.isPassive)) ?? [] // isPassive = 只顯示名字（史萊姆：沒拿聖水瓶）
     return [...items, ...this.dungeon.torches.filter(torch => isClose(torch.position) && (isAll ? !torch.isTaken : isUsable(torch))), ...quests]
   }
 
@@ -739,7 +854,7 @@ export class ItemManager {
     const { cell, colliders, spots } = tile === 'random' ? rng.pick(tiles.filter(t => !t.cell.isVoid)) : tile === 'nearest' ? nearestTile(tiles, t => t.spots.some(fits)) : tiles[tile - 1]
     const { radius } = ITEM_TYPES[type]
     const inner = layout.tileSize / 2 - 1.8 // 離牆一點距離
-    const isFarFromItems = (x, z) => this.items.every(item => !item.body || Math.hypot(item.object.position.x - x, item.object.position.z - z) > 0.35)
+    const isFarFromItems = (x, z) => this.items.every(item => !item.body || Math.hypot(item.object.position.x - x, item.object.position.z - z) > 0.35) && this.keepOut.every(k => Math.hypot(k.x - x, k.z - z) > k.r)
 
     if (kinds) {
       const spot = rng.shuffle(spots.filter(fits)).find(({ position: p }) => isFarFromItems(p.x, p.z))

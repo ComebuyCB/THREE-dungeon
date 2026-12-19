@@ -28,11 +28,21 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_start.is_setting { background: none; }
 /* 是否教學：打開時取代選單內容 */
 .index_start:not(.is_asking) .index_ask, .index_start.is_asking .index_start-box:not(.index_ask) { display: none; }
+/* 逃生成功的結算 */
+.index_start:not(.is_result) .index_result, .index_start.is_result .index_start-box:not(.index_result) { display: none; }
+.index_result { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
+.index_result-list { display: grid; grid-template-columns: auto auto; gap: 10px 32px; margin: 0; font-size: 15px; }
+.index_result-list dt { color: rgba(233, 226, 214, .7); }
+.index_result-list dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .index_ask { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
 .index_ask-text { margin: 0; font-size: 15px; line-height: 1.8; text-align: center; }
 
 .index_start:not(.is_setting) .index_settings, .index_start.is_setting .index_start-box:not(.index_settings) { display: none; }
-.index_settings { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
+.index_settings { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; transition: background .15s ease, border-color .15s ease; }
+/* 按住亮度的滑桿：整個設定視窗變透明（看得到後面的畫面），只留亮度那一行 */
+.index_settings.is_peek { background: transparent; border-color: transparent; }
+.index_settings.is_peek > :not(.is_active) { opacity: .1; }
+.index_settings > * { transition: opacity .15s ease; }
 .index_settings-title { margin: 0; color: var(--accent); font-size: 24px; font-weight: 600; letter-spacing: .3em; text-indent: .3em; }
 .index_settings-row { display: grid; grid-template-columns: 88px 220px 48px; align-items: center; gap: 16px; font-size: 15px; }
 .index_settings-row input { width: 100%; margin: 0; accent-color: var(--accent); cursor: pointer; }
@@ -58,7 +68,8 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 
 /* 左下角：操作說明；只在選單（Esc）顯示 */
 .index_keys { position: fixed; bottom: 16px; left: 16px; z-index: 15; display: none; gap: 6px; margin: 0; padding: 0; list-style: none; color: rgba(233, 226, 214, .85); font-size: 13px; text-shadow: 0 1px 3px #000; pointer-events: none; }
-.is_menu .index_keys { display: grid; }
+.is_menu .index_keys { display: grid; gap: 4px; }
+.is_menu .index_hud { visibility: hidden; } /* 選單：左邊是操作說明（分組之後比較長），小地圖先藏起來 */
 .index_keys > li { display: flex; align-items: center; gap: 8px; }
 .index_keys > .index_keys-group, .index_tutorial-list > .index_tutorial-group { margin-top: 6px; color: var(--accent); font-size: 12px; letter-spacing: .15em; }
 .index_keys > .index_keys-group:first-child, .index_tutorial-list > .index_tutorial-group:first-child { margin-top: 0; }
@@ -155,4 +166,6 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_hud { position: fixed; top: 16px; left: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
 .index_hud.is_hide { display: none; }
 .index_hud-map { background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); }
+.index_light { position: fixed; bottom: 16px; left: 16px; z-index: 5; margin: 0; color: rgba(233, 226, 214, .8); font: 12px/1.6 var(--ff-NotoSerifTC); white-space: pre-line; text-shadow: 0 1px 3px #000; pointer-events: none; }
+.is_menu .index_light, .is_escaped .index_light { visibility: hidden; }
 .index_hud-info { margin: 0; color: rgba(233, 226, 214, .75); font-size: 12px; white-space: pre-line; }

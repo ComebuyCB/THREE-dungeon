@@ -54,6 +54,17 @@ export class MenuSettings {
       this._apply()
       this.game.setQuality(this.game.defaults.quality)
     })
+    // 按住亮度的滑桿：設定視窗變透明（只留那一行），放開恢復
+    const box = document.querySelector(this.el)
+    box.querySelectorAll('.js-peek').forEach(row => {
+      const input = row.querySelector('input')
+      const peek = isOn => {
+        box.classList.toggle('is_peek', isOn)
+        row.classList.toggle('is_active', isOn)
+      }
+      input.addEventListener('pointerdown', () => peek(true))
+      ;['pointerup', 'pointercancel', 'blur'].forEach(type => input.addEventListener(type, () => peek(false)))
+    })
     this.inputs.forEach(input => {
       input.addEventListener('input', () => {
         this.game.settings[input.dataset.key] = Number(input.value)

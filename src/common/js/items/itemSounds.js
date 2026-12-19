@@ -3,7 +3,7 @@ import { getCaveReverb } from '../audio/caveReverb.js'
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
- * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）；還沒載入好就用合成的
+ * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）；還沒載入好就用合成的
  */
 export class ItemSounds {
   constructor({ files = {} } = {}) {
@@ -11,6 +11,7 @@ export class ItemSounds {
     this.master = this.ctx.createGain()
     this.master.connect(getCaveReverb().input) // 經過洞穴的回音
     this.buffers = {}
+    this.placed = [] // 有位置的聲音（柵欄）：{ panner, position, cell, end }，每個畫面依聽者更新（牆會擋住，沿著能走的路傳過來）
     const loader = new THREE.AudioLoader()
     Object.entries(files).forEach(([name, url]) => url && loader.load(url, buffer => (this.buffers[name] = buffer)))
   }
@@ -51,7 +52,7 @@ export class ItemSounds {
       const tone = 0.8 + Math.random() * 0.7
       this._tone({ from: 380 * tone, to: 760 * tone, length: 0.07, gain: 0.12 })
       this._noise({ type: 'bandpass', from: 1100, to: 700, q: 1.5, length: 0.16, gain: 0.12 })
-    } else this._noise({ type: 'bandpass', from: 900, to: 380, q: 0.8, length: 0.16, gain: 0.45 })
+    } else this.rustle?.() // 土：走在土上的沙沙聲（main.js 接上 footsteps.rustle）
   }
 
   /** 揮劍劃過空氣；power 0 ~ 1 = 蓄力多少 */
@@ -61,8 +62,16 @@ export class ItemSounds {
 
   /** 劍敲到石頭 */
   clang(power) {
-    ;[1, 2.76, 4.1, 5.4].forEach((k, n) => this._tone({ from: 620 * k, to: 612 * k, length: 0.4 / (n + 1) + 0.1, gain: (0.13 + power * 0.12) / (n + 1), attack: 0.004 }))
-    this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: 0.3 })
+    const v = 0.5 // 整體音量
+    ;[1, 2.76, 4.1, 5.4].forEach((k, n) => this._tone({ from: 620 * k, to: 612 * k, length: 0.4 / (n + 1) + 0.1, gain: (v * (0.13 + power * 0.12)) / (n + 1), attack: 0.004 }))
+    this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: v * 0.3 })
+  }
+
+  /** 史萊姆跳一下落地：像水滴的「啵」（往上滑的高音）；volume 0 ~ 1（離越遠越小） */
+  squish(volume) {
+    if (volume < 0.02) return
+    const pitch = 0.85 + Math.random() * 0.3
+    this._tone({ from: 520 * pitch, to: 880 * pitch, length: 0.05, gain: 0.08 * volume, attack: 0.3 })
   }
 
   /** 拿著一般的東西揮擊、打到東西：悶悶的一聲 */
@@ -77,9 +86,26 @@ export class ItemSounds {
     this._noise({ type: 'lowpass', from: 900, to: 300, q: 0.7, length: 0.1, gain: 0.35 })
   }
 
-  /** 鐵柵欄往上拉 length 秒：低沉的摩擦、鐵鍊一格一格，最後卡住 */
-  gate(length) {
-    if (this._file('gate', 0.9)) return
+  /**
+   * 每個畫面：有位置的聲音照聽者（鏡頭）的位置更新；paths = dungeon.soundPath（牆會擋住聲音，從洞口繞過來 = 比較遠、比較小聲）
+   * 聽者的位置由 THREE.AudioListener（掛在鏡頭上）設定
+   */
+  update(cameraPos, paths) {
+    const now = this.ctx.currentTime
+    this.placed = this.placed.filter(sound => now < sound.end)
+    this.placed.forEach(sound => {
+      const { distance, toward } = paths ? paths(cameraPos, sound.position, sound.cell) : { distance: cameraPos.distanceTo(sound.position), toward: sound.position }
+      const at = toward === sound.position ? toward : cameraPos.clone().addScaledVector(toward.clone().sub(cameraPos).normalize(), distance)
+      const { panner } = sound
+      panner.positionX.value = at.x
+      panner.positionY.value = at.y
+      panner.positionZ.value = at.z
+    })
+  }
+
+  /** 鐵柵欄往上拉 length 秒：低沉的摩擦、鐵鍊一格一格，最後卡住；place = { position, cell }：聲音從那裡傳出來（柵欄上面、天花板裡） */
+  gate(length, place = null) {
+    if (this._file('gate', 0.9, { place })) return
     this._noise({ type: 'lowpass', from: 170, to: 240, q: 1.2, length, gain: 0.9, attack: 0.06 })
     this._noise({ type: 'bandpass', from: 520, to: 680, q: 5, length, gain: 0.35, attack: 0.1 })
     for (let t = 0.05; t < length - 0.1; t += 0.13 + Math.random() * 0.04) {
@@ -104,12 +130,15 @@ export class ItemSounds {
     ;[0, 0.16].forEach(delay => this._noise({ type: 'bandpass', from: 2600, to: 1500, q: 1.4, length: 0.13, gain: 0.3, attack: 0.1, delay }))
   }
 
-  /** 踩到陷阱石塊：石頭慢慢往下陷的摩擦聲，最後咚一聲卡住 */
+  /** 踩到陷阱石塊：完整播放陷阱的音檔（trap.mp3）；音檔還沒載入就用合成的摩擦聲 */
+  /** 陷阱：回傳聲音有幾秒（火等聲音結束才開始變暗） */
   trap(length = 1.6) {
+    if (this._file('trap', 0.4)) return this.buffers.trap.duration
     this._noise({ type: 'lowpass', from: 380, to: 160, q: 1.2, length, gain: 0.45, attack: 0.35 })
     this._noise({ type: 'bandpass', from: 260, to: 120, q: 3, length: length * 0.9, gain: 0.25, attack: 0.3 })
     this._tone({ from: 95, to: 60, length: 0.3, gain: 0.4, delay: length - 0.05, attack: 0.005 })
     this._noise({ type: 'lowpass', from: 500, to: 120, q: 0.7, length: 0.2, gain: 0.5, delay: length - 0.05 })
+    return length + 0.15
   }
 
   /** 完成一項任務（拿到聖水、土壤，放上書台桌…）：兩個上升的鐘聲，小小聲 */
@@ -125,15 +154,28 @@ export class ItemSounds {
   // internal
 
   /** 播一個音檔（還沒載入好 = false，改用合成的） */
-  _file(name, gain = 1) {
+  /** 播放音檔；stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
+  _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null } = {}) {
     const buffer = this.buffers[name]
     if (!buffer) return false
     const source = this.ctx.createBufferSource()
     source.buffer = buffer
     const volume = this.ctx.createGain()
-    volume.gain.value = gain
-    source.connect(volume).connect(this.master)
-    source.start()
+    const t = this.ctx.currentTime
+    volume.gain.setValueAtTime(gain, t)
+    if (place) {
+      const panner = this.ctx.createPanner()
+      Object.assign(panner, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 4, rolloffFactor: 1.2, maxDistance: 200 })
+      ;['X', 'Y', 'Z'].forEach(k => (panner[`position${k}`].value = place.position[k.toLowerCase()]))
+      source.connect(volume).connect(panner).connect(this.master)
+      this.placed.push({ panner, position: place.position, cell: place.cell, end: t + buffer.duration + 0.1 })
+    } else source.connect(volume).connect(this.master)
+    source.start(t)
+    if (stopAt !== null) {
+      volume.gain.setValueAtTime(gain, t + stopAt)
+      volume.gain.linearRampToValueAtTime(0, t + stopAt + fade)
+      source.stop(t + stopAt + fade + 0.05)
+    }
     return true
   }
 

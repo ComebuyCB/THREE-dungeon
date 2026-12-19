@@ -130,7 +130,7 @@ export class TorchLights {
     this.torches.forEach(torch => {
       // 點燃、熄滅：火焰、光暈、燈光一起慢慢變大（IGNITE 秒）、變小（DOUSE 秒，比較快）
       if (torch.grow !== torch.goal) {
-        torch.grow = torch.goal > torch.grow ? Math.min(torch.goal, torch.grow + delta / IGNITE) : Math.max(torch.goal, torch.grow - delta / DOUSE)
+        torch.grow = torch.goal > torch.grow ? Math.min(torch.goal, torch.grow + delta / IGNITE) : Math.max(torch.goal, torch.grow - delta / (torch.douse ?? DOUSE)) // douse = 這支火自己的熄滅秒數（陷阱：慢慢變暗）
         torch.level = THREE.MathUtils.smoothstep(torch.grow, 0, 1)
         torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1) * torch.level)
         torch.flame?.scale.setScalar(this.flameScale * torch.size * torch.level)

@@ -25,6 +25,7 @@ const SHRINE_TORCH = 1.95 // 特殊雕像兩旁的火把台離雕像多遠（公
 const STAIRS = { half: EXIT_HALF, slope: 0.44, lintel: EXIT_LINTEL, lead: 2, escape: 3 } // 出口：通道半寬、每公尺升高多少、門口多高、天花板比樓梯提早多少開始升高、離洞口多遠算逃出去（公尺）
 const LIFE_IN_GRAVEYARD = 4 // 墓碑房有幾處有生命氣息的土
 const TRAP = { chance: 0.5, rise: 0.05, sink: 0.05, wall: 2 } // 陷阱石塊：幾成的圖塊有、比旁邊的石板凸出多少、踩下去陷到多低、離牆至少多遠
+const START_CLEAR = 4 // 起點倒下的鐵柵欄：中心多遠以內不放地上的擺設、物件（火把不算）
 const GATE = { width: 4.9, height: 4.4, depth: 0.5 } // 鐵柵欄（兩側、上面藏在石頭裡）；depth = 離牆面多深
 
 /**
@@ -70,11 +71,41 @@ export class TileBuilder {
 
   /** 全部圖塊有洞口的邊：洞口的輪廓與牆上的破洞（openings.js），存在 cell.openings（方向 → 資料）；build 之前要先算好 */
   planOpenings(layout) {
+    this.layout = layout
     layout.cells.forEach(cell => {
       cell.openings = Object.fromEntries(DIRS.filter(d => cell.mask & d.bit).map(d => [d.key, cell.gone?.has(d.key) ? this._goneOpening() : planOpening(layout, cell, d, this)]))
       // 起點（固定房）：背後（南邊，地圖的外圈）有一個跟出口一樣整齊的門，被崩塌的大石頭堵死了（假的，走不過去）
       if (cell.isStart && !(cell.mask & 4)) cell.openings.S = { ...planOpening(layout, cell, DIRS[2], this, true), isBlocked: true }
     })
+  }
+
+  /**
+   * 相鄰的兩面牆都整面拿掉（沒有牆的門連著接）：那個轉角沒有牆會補到（南北牆包含轉角、東西牆只延伸到圖塊邊緣，兩面都拿掉了），
+   * 四塊圖塊交界的柱子會缺一角 → 補一根跟牆一樣的石柱（四面都是石塊）
+   */
+  _buildGoneCorners(ctx) {
+    const { cell, rng, colliders, stones } = ctx
+    const { half, wall, height } = this
+    const isGone = d => !!cell.openings?.[d.key]?.isGone
+    const inner = half - wall
+    const look = { hasBack: true, open: ['+x', '-x', '+y', '-y'], relief: 1.4, grid: 0.36, wear: 0.6 }
+    DIRS.forEach((a, k) => {
+      const b = DIRS[(k + 1) % 4]
+      if (!isGone(a) || !isGone(b)) return
+      const [cx, cz] = [(a.x + b.x) * (inner + wall / 2), (a.z + b.z) * (inner + wall / 2)]
+      splitRange(-0.06, height + 0.3, 0.5, 0.95, rng).forEach(([y0, y1]) => {
+        const size = wall - 0.03
+        stones.block(makeMatrix(new THREE.Vector3(cx, (y0 + y1) / 2, cz), { y: rng.range(-0.03, 0.03) }), size, y1 - y0 - 0.025, size, rng, look)
+      })
+      colliders.push({ type: 'box', minX: cx - wall / 2, maxX: cx + wall / 2, minZ: cz - wall / 2, maxZ: cz + wall / 2 })
+    })
+  }
+
+  /** 這個圖塊通往出口的那一邊（出口旁邊的圖塊才有；出口自己 = null） */
+  _exitDir(cell) {
+    const exit = this.layout?.exit
+    if (!exit || cell === exit) return null
+    return DIRS.find(d => cell.mask & d.bit && cell.i + d.di === exit.i && cell.j + d.dj === exit.j) ?? null
   }
 
   /** 整面牆都沒有的門（questPlan.js 的 gone）：當成一個跟牆一樣寬、一樣高的洞口；旁邊兩面牆一路鋪到圖塊邊緣，跟鄰居的牆接起來 */
@@ -160,10 +191,12 @@ export class TileBuilder {
     ctx.trap = this._planTrap(cell, extra, ctx)
     if (ctx.exit) this._buildExit(torchPlan, ctx)
     else DIRS.forEach(dir => this._buildSide(dir, !!(cell.mask & dir.bit) || !!cell.openings?.[dir.key]?.isBlocked, torchPlan.get(dir) ?? [], ctx))
+    this._buildGoneCorners(ctx)
     torchPlan.forEach((list, dir) => list.forEach((u, k) => {
       const isShrine = ctx.shrine?.dir === dir
       const isBlocked = !!cell.openings?.[dir.key]?.isBlocked
-      const torch = this._buildTorch(this._frame(dir), u, ctx, isShrine ? ctx.shrine.states[k] : isBlocked ? 'dead' : undefined)
+      const isToExit = this._exitDir(cell) === dir
+      const torch = this._buildTorch(this._frame(dir), u, ctx, isShrine ? ctx.shrine.states[k] : isBlocked ? 'dead' : isToExit ? 'lit' : undefined)
       if (isShrine) ctx.shrine.torches.push(torch)
     }))
     this._buildProps(ctx)
@@ -202,9 +235,11 @@ export class TileBuilder {
     addBatch('vine', ctx.vines, this.materials.vine)
     addBatch('canopy', ctx.canopy, this.materials.canopy)
     // 天花板的石頭不用一塊塊算，一片平的就好（往上丟的東西不會飛出去）
+    // 出口：天花板跟著樓梯升高，改用一段一段的天花板石塊（_buildExit 的 roofBoxes）
     const ceilingBox = { matrix: new THREE.Matrix4().makeTranslation(0, this.height + 0.35, 0), w: this.half * 2, h: 1, d: this.half * 2 }
+    const ceilingAt = ctx.roofAt ?? (() => this.height - 0.15) // 天花板底面多高（圖塊座標；人物的頭頂用）
     const soil = ctx.plots.flatMap(p => p.slabs) // 土（不鋪石板）的範圍：走路的聲音不一樣
-    return { group, soil, map: ctx.map, colliders: ctx.colliders, torches: ctx.torches, spots: ctx.spots, features: ctx.features, solids: { boxes: [...ctx.stones.boxes, ...ctx.floor.boxes, ceilingBox], hulls: ctx.hulls } }
+    return { group, soil, map: ctx.map, ceilingAt, colliders: ctx.colliders, torches: ctx.torches, spots: ctx.spots, features: ctx.features, solids: { boxes: [...ctx.stones.boxes, ...ctx.floor.boxes, ...(ctx.roofBoxes ?? [ceilingBox])], hulls: ctx.hulls } }
   }
 
   /** 每一邊的座標框：toLocal(u, v, y) → 圖塊座標；matrix(u, v, y) → 方塊擺放矩陣（方塊的 x 沿著牆）；shift = 整面牆往室內移多少（圖塊裡面的牆） */
@@ -311,8 +346,12 @@ export class TileBuilder {
     })
     // 天花板的石塊：每段約兩階，往下的那一面（階梯狀的邊）露出來
     const down = new THREE.Matrix4().makeBasis(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, -1, 0)) // 石塊的正面朝下
+    // 物理（往上丟的東西）、人物的頭頂：照這些天花板石塊的位置（不用一片平的天花板，樓梯上的天花板比較高）
+    ctx.roofBoxes = []
+    ctx.roofAt = (x, z) => roof(THREE.MathUtils.clamp(exit.fromLocal(x, z).s, -half, end))
     splitRange(-half + wall * 0.4, end, 0.75, 0.95, rng).forEach(([s0, s1]) => {
       const y = roof(s1)
+      ctx.roofBoxes.push({ matrix: exit.matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, y + roofDepth / 2, (s0 + s1) / 2)), w: STAIRS.half * 2 + 0.7, h: roofDepth, d: s1 - s0 + 0.02 })
       splitRange(-STAIRS.half - 0.35, STAIRS.half + 0.35, 1.1, 1.8, rng).forEach(([x0, x1]) => {
         const matrix = exit.matrix.clone().multiply(new THREE.Matrix4().makeTranslation((x0 + x1) / 2, y + roofDepth / 2 - rng.range(0, 0.06), (s0 + s1) / 2)).multiply(down)
         matrix.multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rng.range(-0.03, 0.03), rng.range(-0.03, 0.03), rng.range(-0.01, 0.01))))
@@ -433,15 +472,20 @@ export class TileBuilder {
       colliders.push(h > 1.1 ? { type: 'circle', x: 0, z: -inner + s, r: r * 0.85, isTall: true } : { type: 'circle', x: 0, z: -inner + s, r: r * 0.6, dome: { r, y: 0, h } })
       placed.push({ x: 0, z: -inner + s, r: width(s) + 0.3 })
     }
-    // 4. 倒下來的鐵柵欄：在石堆旁邊，平躺在地上，有一點歪
+    // 4. 倒下來的鐵柵欄：在石堆旁邊，平躺在地上；尖刺那一頭（底）朝北（離開堵死的牆、往房間裡）= 0°，往外側（柵欄在哪一邊就往哪邊）斜 15° ~ 45°
     const side = own.sign()
-    const yaw = side * own.range(0.2, 0.45)
-    const origin = at(side * (width(depth * 0.7) + 2.9), depth * 0.85, 0.05)
+    const tilt = THREE.MathUtils.degToRad(own.range(15, 45))
+    const spike = new THREE.Vector3(side * Math.sin(tilt), 0, Math.cos(tilt)) // 尖刺朝哪邊（+z = 北，離開堵死的牆）
+    const yaw = Math.atan2(spike.x, spike.z) // 頂端 = (-sin yaw, -cos yaw) = 尖刺的反方向
+    const reach = (GATE.height / 2) * Math.sin(tilt) + (GATE.width / 2) * Math.cos(tilt) // 斜放之後，往左右佔多寬（半寬）
+    const center = at(side * (inner - 0.35 - reach), depth * 0.85, 0.05) // 柵欄中間：靠著側牆（斜得越多越往中間）
+    const origin = center.clone().addScaledVector(spike, GATE.height / 2) // 原點 = 尖刺那一頭
     const matrix = new THREE.Matrix4().makeTranslation(origin).multiply(new THREE.Matrix4().makeRotationY(yaw)).multiply(new THREE.Matrix4().makeRotationZ(side * 0.03)).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2))
     gateParts(GATE).forEach(g => addReady('iron', g.applyMatrix4(matrix)))
     hulls.push(hullPoints(new THREE.BoxGeometry(GATE.width, GATE.height, 0.12).translate(0, GATE.height / 2, 0).applyMatrix4(matrix)))
     const middle = new THREE.Vector3(0, GATE.height / 2, 0).applyMatrix4(new THREE.Matrix4().makeRotationY(yaw).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2)))
-    placed.push({ x: origin.x + middle.x, z: origin.z + middle.z, r: GATE.height / 2 + 0.3 })
+    placed.push({ x: origin.x + middle.x, z: origin.z + middle.z, r: START_CLEAR }) // 鐵柵欄附近 4 m 不放地上的擺設（開場站在柵欄上）
+    ctx.features.push({ kind: 'fallenGate', position: new THREE.Vector3(origin.x + middle.x, 0.1, origin.z + middle.z), yaw }) // main.js：開場站的位置；物件也不放在附近
   }
 
   /** 出口的洞口：兩面牆、洞口上緣垂下一大片藤蔓（逃出生天，外面就是大自然） */
@@ -555,6 +599,8 @@ export class TileBuilder {
       rng.shuffle([...DIRS]).filter(dir => dir !== shrine?.dir).slice(0, extra).forEach(dir => put(dir, -Math.sign(plan.get(dir)?.[0] ?? 1) * rng.range(2.5, inner - 1.5)))
     }
     if (cell.openings?.S?.isBlocked) plan.set(DIRS[2], [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4]) // 起點背後崩塌的那面牆：門的兩側固定各一支熄滅的火把
+    const toExit = this._exitDir(cell)
+    if (toExit) plan.set(toExit, [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4]) // 通往出口的門：兩側固定各一支點亮的火把
     return plan
   }
 

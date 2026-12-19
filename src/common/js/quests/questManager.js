@@ -5,13 +5,16 @@ import { CHEST_INSIDE, CHEST_LID, CHEST_SCALE } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { createMotes } from './motes.js'
+import { EXIT_LINTEL } from '../dungeon/openings.js'
 
-const FILL_TIME = 5 // 裝聖水、土要按住幾秒
+const FILL_TIME = 3 // 裝聖水、土要按住幾秒
 const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成完成任務才能開）
 const CHEST_TIME = 3 // 打開寶箱要按住幾秒
 const CHEST_SWING = { length: 1.1, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
 const TRAP_SINK = 1.6 // 陷阱石塊踩下去，花幾秒陷到底
-const GATE_RISE = { length: 4, height: 3.5, delay: 0.1 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起
+const TRAP_DELAY = 2 // 踩到陷阱後幾秒，房間的火開始熄滅
+const TRAP_FADE = 1 // 陷阱的聲音結束後，房間的火花幾秒慢慢變暗、熄滅
+export const GATE_RISE = { length: 3.6, height: 3.6, delay: 0 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起（設定面板「出口鐵柵欄（測試）」可調）
 
 /** 可以裝進空瓶的東西：雕像的種類 → 裝成哪一種物件、光點 */
 const SOURCES = {
@@ -24,7 +27,7 @@ const BOOK_MOTES = { color: '#8a7bff', radius: 0.2, height: 0.9, count: 22 }
 export const QUESTS = [
   { id: 'sword', text: '將鐵劍放到對的雕像手上', total: 1, count: q => q.slots.filter(s => s.kind === 'ironKnight' && s.item).length },
   { id: 'lifeSoil', text: '取得「生命土壤」', total: 2, count: q => q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length },
-  { id: 'holyWater', text: '取得「聖水」', total: 2, count: q => q.sources.filter(s => s.type === 'holyWater' && s.isUsed).length },
+  { id: 'holyWater', text: '取得「聖水」', total: 2, count: q => Math.min(2, q.sources.filter(s => s.type === 'holyWater').reduce((sum, s) => sum + s.fills, 0)) }, // 聖水池可以重複裝：算裝了幾瓶
   { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 2, count: q => q.lecterns.filter(slots => slots.every(s => s.item)).length },
 ]
 
@@ -110,7 +113,8 @@ export class QuestManager {
       s.name = s.title // 不寫要拿什麼（教學、自己探索）：能用的時候名字會亮起來
     })
     const chests = this.chests.filter(c => !c.isOpen).map(c => c.target)
-    return [...slots, ...sources, ...chests, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : [])]
+    const extra = this.getExtraTargets?.(held) ?? [] // 史萊姆（main.js 接上）：拿著聖水瓶可以灑
+    return [...slots, ...sources, ...chests, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : []), ...extra]
   }
 
   /** 每個畫面：光點、柵欄、有沒有逃出去、進度；isVisible(cell) = 圖塊看不看得到 */
@@ -152,16 +156,20 @@ export class QuestManager {
   }
 
   _addSource({ position, cell }, { type, name, motes }) {
-    const source = { type, title: name, name, position, cell, isUsed: false, aim: 0.55, cover: 0.7, motes: this._addMotes(motes, position, cell) }
+    const source = { type, title: name, name, position, cell, isUsed: false, fills: 0, aim: 0.55, cover: 0.7, motes: this._addMotes(motes, position, cell) }
     const isWater = type === 'holyWater'
     source.fill = {
       name: isWater ? '裝聖水' : '裝土壤',
       time: FILL_TIME,
-      onTick: isWater ? () => this.sounds?.scoop(true) : null, // 裝土不用聲音
+      onTick: () => this.sounds?.scoop(isWater), // 水聲 / 沙沙聲（一樣的頻率）
       run: () => {
-        source.isUsed = true
-        source.motes.points.visible = false
-        this.motes = this.motes.filter(m => m !== source.motes)
+        source.fills++
+        if (!isWater) {
+          // 土壤：裝一次就沒了；聖水池可以一直裝
+          source.isUsed = true
+          source.motes.points.visible = false
+          this.motes = this.motes.filter(m => m !== source.motes)
+        }
         this.itemManager.changeHeld(type)
       },
     }
@@ -206,11 +214,32 @@ export class QuestManager {
     const gate = { mesh, feature, inverse: feature.matrix.clone().invert(), isOpen: false, isPassable: false, time: 0 }
     const open = () => {
       gate.isOpen = true
-      gate.time = -GATE_RISE.delay // 聲音先響，柵欄晚一點才動
-      this.sounds?.gate(GATE_RISE.length)
+      const { delay, length } = GATE_RISE
+      gate.time = -Math.max(0, delay) // 延遲 > 0：聲音先響，柵欄晚一點才動
+      // 聲音從柵欄上面（門頂的天花板裡，柵欄拉上去的地方）傳出來：越遠越小聲，牆會擋住
+      const place = { position: gate.feature.position.clone().setY(EXIT_LINTEL + 0.4), cell: gate.feature.cell }
+      if (delay >= 0) this.sounds?.gate(length, place)
+      else setTimeout(() => this.sounds?.gate(length, place), -delay * 1000) // 延遲 < 0：柵欄先動，聲音晚一點才響
     }
     gate.target = { name: '鐵柵欄', position: feature.position, aim: 1.7, cover: 2, range: 3.2, use: { name: '打開', time: GATE_TIME, run: open } }
+    gate.open = open
     this.gate = gate
+  }
+
+  /** 測試用（設定面板）：直接打開柵欄（有聲音），不用讀條 */
+  openGate() {
+    if (!this.gate || this.gate.isOpen) return
+    this.gate.open()
+  }
+
+  /** 測試用（設定面板）：柵欄放回地上、關上（擋住路） */
+  closeGate() {
+    const { gate } = this
+    if (!gate) return
+    Object.assign(gate, { isOpen: false, time: 0 })
+    gate.mesh.position.y = 0
+    if (gate.isPassable) this.dungeon.addCollider(gate.feature.cell, gate.feature.collider)
+    gate.isPassable = false
   }
 
   /** 寶箱：蓋子是會動的（箱身已經合併在圖塊裡）；按住右鍵 3 秒打開，蓋子往後翻開，裡面的東西出現 */
@@ -264,6 +293,7 @@ export class QuestManager {
     if (Math.abs(p.x) > w / 2 + 0.05 || Math.abs(p.z) > d / 2 + 0.05) return
     trap.isPressed = true
     this.sounds?.trap?.(TRAP_SINK)
+    this.itemManager?.dimCell(trap.feature.cell, TRAP_DELAY, TRAP_FADE) // 2 秒後，整個房間的火變暗、熄滅
   }
 
   /** 慢慢陷下去：起步、停下都慢一點 */
