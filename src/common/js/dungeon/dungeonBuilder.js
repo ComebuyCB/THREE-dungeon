@@ -72,13 +72,18 @@ export class DungeonBuilder {
     this.tileBuilder.planOpenings(layout)
     let last = performance.now()
     for (const cell of layout.cells) {
+      if (cell.isVoid) {
+        // 空地：不生成（四周鄰居那一邊都是牆，看不到也進不去）；留一筆空的，tiles 還是依編號排列
+        this.tiles.push({ cell, group: new THREE.Group(), soil: [], map: [], colliders: [], spots: [], solids: { boxes: [], hulls: [] } })
+        continue
+      }
       const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches, spots, solids, features, soil } = this.tileBuilder.build(cell, rng)
+      const { group, colliders, torches, spots, solids, features, soil, map } = this.tileBuilder.build(cell, rng)
       group.position.set(cell.x, 0, cell.z)
       group.name = `tile_${cell.n}`
       this.root.add(group)
       const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
-      this.tiles.push({ cell, group, soil, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
+      this.tiles.push({ cell, group, soil, map, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
       const made = torches.map(t => {
         this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
         if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))

@@ -11,7 +11,7 @@ const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成
 const CHEST_TIME = 3 // 打開寶箱要按住幾秒
 const CHEST_SWING = { length: 1.1, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
 const TRAP_SINK = 1.6 // 陷阱石塊踩下去，花幾秒陷到底
-const GATE_RISE = { length: 3.4, height: 4.1, delay: 0.1 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起
+const GATE_RISE = { length: 4, height: 3.5, delay: 0.1 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起
 
 /** 可以裝進空瓶的東西：雕像的種類 → 裝成哪一種物件、光點 */
 const SOURCES = {

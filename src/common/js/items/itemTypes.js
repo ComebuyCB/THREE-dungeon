@@ -9,6 +9,7 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  * 遊戲物件的種類。要新增一種，在 ITEM_TYPES 加一筆：
  *   name：顯示的名字；note：背包裡的敘述；radius：放置時要留的空間（公尺）；bottom：原點到底部的距離（公尺）
  *   aim：準心離多近算對準（公尺，不填 = ItemManager 的 aim）
+ *   span：長的東西沿著物件的 y 軸從哪裡到哪裡都對得到（[下, 上]，公尺；不填 = 只看中心點）
  *   materials()：自己的材質（同一種共用，會接上火把的燈光）；沒有這個 = 用地下城的材質
  *   iconWidth：畫圖示時加粗幾倍（細長的東西縮小之後才看得清楚）
  *   iconMaterials()：畫背包圖示用的材質（不填 = materials()）
@@ -18,7 +19,7 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
- *   isWeapon：左鍵揮砍（不是扔出）
+ *   isWeapon：武器（左鍵點一下揮擊時揮得比較大、比較有力，打到東西鏗一聲）
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
@@ -30,7 +31,7 @@ export const ITEM_TYPES = {
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按住右鍵。', ...bottle(null) },
   holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。', ...bottle(HOLY_WATER) },
   lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', note: '左鍵揮砍，按住蓄力再放開更有力。', isWeapon: true, ...sword() },
+  ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，對著熄滅的火把按住右鍵可以點燃它。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按住右鍵可以點燃。', ...torch(false) },
 }
@@ -140,7 +141,8 @@ function sword() {
     radius: 0.3,
     iconWidth: 2,
     bottom: 0.2,
-    aim: 0.4,
+    aim: 0.2,
+    span: [-0.19, GUARD + BLADE], // 劍柄尾端到劍尖都拿得起來
     materials: () => ({
       blade: new THREE.MeshStandardMaterial({ color: 0xbfd0de, emissive: 0x10161c, roughness: 0.2, metalness: 0.55, flatShading: true }),
       guard: new THREE.MeshStandardMaterial({ color: 0x6d7884, emissive: 0x06080a, roughness: 0.35, metalness: 0.6 }),

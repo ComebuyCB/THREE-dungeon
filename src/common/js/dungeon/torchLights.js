@@ -140,7 +140,7 @@ export class TorchLights {
       if (torch.isMoving) this._place(torch)
       torch.halo.visible = isShown
       if (torch.flame) torch.flame.visible = isShown
-      const amount = torch.size > 1 ? 0.2 : 0.12 // 火焰本身的明暗：營火晃得比火把大
+      const amount = (torch.size > 1 ? 0.2 : 0.12) * 1.25 // 火焰本身的明暗：營火晃得比火把大
       torch.flicker = 0.9 + amount * (0.6 * Math.sin(t * 3.1 + torch.phase) + 0.4 * Math.sin(t * 7.3 + torch.phase * 1.7))
       torch.mixer?.update(delta)
     })

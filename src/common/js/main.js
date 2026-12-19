@@ -111,7 +111,7 @@ class DungeonGame {
         flameScale: 1,
         volume: 1, // 總音量（選單「設定」的音量，0 ~ 1），乘在全部聲音上
         fireVolume: 1, // 火聲音量倍率（0 = 靜音）
-        torchShadow: true, // 手上的火把、最後丟出去的火把有真的影子（低畫質一律沒有）
+        torchShadow: false, // 預設關閉（很吃效能）； 手上的火把、最後丟出去的火把有真的影子（低畫質一律沒有）
         shadowSize: 128, // 影子貼圖解析度
         shadowSoftness: 10, // 影子邊緣多柔
         shadowStrength: 0.6, // 影子多深（1 = 被擋住的地方完全沒有火光，0 = 沒有影子）
@@ -636,7 +636,7 @@ class DungeonGame {
     this.exitSounds.setSources(this.dungeon.features.filter(f => f.kind === 'moonlight').map(f => ({ position: f.position, cell: f.cell })))
     const hall = this.dungeon.tiles.find(t => t.cell.isCenter)
     this.rain.setArea(hall, this.dungeon.features.find(f => f.kind === 'rain'))
-    this.minimap.setLayout(layout)
+    this.minimap.setLayout(layout, this.dungeon.tiles)
     const { start } = layout
     const dir = DIRS.find(d => start.mask & d.bit)
     const { door } = start.openings[dir.key]
@@ -646,6 +646,7 @@ class DungeonGame {
     this.escapeTime = 0
     document.body.classList.remove('is_escaped')
     this.timeLeft = this.settings.timeLimit * 60 // 每座新的地下城重新倒數（教學的地圖不計時）
+    this.isTimerStarted = false // 開始走路才開始倒數
     this.timerEl.classList.toggle('is_hide', isTutorial)
     this._updateTimer(0)
     this.itemManager.spawn(items, bag)
@@ -769,7 +770,8 @@ class DungeonGame {
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
     this._updateStamina()
-    this._updateTimer(this.isPlaying && !this.escapeTime ? delta : 0)
+    if (!this.isTimerStarted && this.isPlaying && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isTimerStarted = true
+    this._updateTimer(this.isPlaying && this.isTimerStarted && !this.escapeTime ? delta : 0)
     this.torchSounds.update(this.camera.position, this.itemManager.items.filter(item => item.fire).map(item => item.fire))
     this.campfireSounds.update(this.camera.position)
     this.hallSounds.update(this.camera.position)
@@ -781,7 +783,7 @@ class DungeonGame {
     this.minimap.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell, this._mapDots())
     if (cell !== this.currentCell) {
       this.currentCell = cell
-      this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.isCenter ? '中央大廳' : cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '出口'}）` : '—'}`
+      this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.isCenter ? '中央大廳' : cell.isExit ? '出口' : cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '死路'}）` : '—'}`
     }
     this.postEffects.render()
     if (!this.escapeTime) return

@@ -20,12 +20,15 @@ export function planQuests({ seed, exit, cells }) {
   cells.forEach(cell => Object.assign(cell, { isExit: cell === exit, shrine: null, hasLife: false, needsBarrel: false, needsSkeleton: false, theme: null, fire: undefined, gone: new Set() }))
   if (!exit) return
   const rng = createRandom(mixSeed(seed, 4111))
-  const free = cells.filter(cell => cell !== exit && !cell.isCenter && !cell.isStart)
+  const free = cells.filter(cell => cell !== exit && !cell.isCenter && !cell.isStart && !cell.isVoid) // 空地（layout.js）不算
   const walls = rng.shuffle(free.filter(cell => countOpenings(cell.mask) < 4))
   const far = (a, b) => Math.abs(a.i - b.i) + Math.abs(a.j - b.j)
 
-  // 鐵劍與要放劍的雕像離遠一點，其他的隨機
-  const sword = walls.shift()
+  // 鐵劍與要放劍的雕像離遠一點，其他的隨機；拿劍的雕像一定在雕像房（出口接著的那一塊不能是特殊房）
+  const exitDir = DIRS.find(d => exit.mask & d.bit)
+  const byExit = cells.find(cell => cell.i === exit.i + exitDir.di && cell.j === exit.j + exitDir.dj)
+  const sword = walls.find(cell => cell !== byExit) ?? walls[0]
+  walls.splice(walls.indexOf(sword), 1)
   const iron = walls.find(cell => far(cell, sword) >= 3) ?? walls[0]
   walls.splice(walls.indexOf(iron), 1)
   sword.shrine = 'swordKnight'
@@ -43,13 +46,12 @@ export function planQuests({ seed, exit, cells }) {
   const pick = createRandom(mixSeed(seed, 6007))
   // 墓碑房：一定是其中一塊有生命土壤的墓地（整間都是土，比較好找）
   // 出口房接著的那一塊不能是特殊房（看起來很怪）
-  const exitDir = DIRS.find(d => exit.mask & d.bit)
-  const byExit = cells.find(cell => cell.i === exit.i + exitDir.di && cell.j === exit.j + exitDir.dj)
   const graveyard = open.slice(0, GRAVES).find(cell => cell !== byExit && !cell.needsBarrel && !cell.needsSkeleton) ?? open.slice(0, GRAVES).find(cell => cell !== byExit)
   if (graveyard) graveyard.theme = 'graveyard'
   const plain = pick.shuffle(free.filter(cell => !cell.shrine && !cell.hasLife && cell !== byExit))
   plain.sort((a, b) => Number(a.needsBarrel || a.needsSkeleton) - Number(b.needsBarrel || b.needsSkeleton))
-  THEMES.filter(theme => theme !== 'graveyard').forEach((theme, k) => plain[k] && (plain[k].theme = theme))
+  sword.theme = 'statues' // 雕像房 = 拿劍的雕像那一塊
+  THEMES.filter(theme => theme !== 'graveyard' && theme !== 'statues').forEach((theme, k) => plain[k] && (plain[k].theme = theme))
 
   // 火堆（篝火、火盆）：起點一定有一個點燃的；木頭房、寶藏房一定有點燃的火盆；中央水池、出口、其他特殊房沒有
   // 普通房（不含起點）最多 FIRE_ROOMS 塊各一個，點燃 : 熄滅 = 1 : 1（熄滅的是篝火，火盆一定燒著）

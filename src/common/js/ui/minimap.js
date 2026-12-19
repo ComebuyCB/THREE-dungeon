@@ -4,6 +4,7 @@ import { DIRS } from '../dungeon/layout.js'
  * Minimap：左上角的小地圖（北在上、東在右）
  * - 平常（local）：以玩家為中心，只畫進去過的圖塊（走進一個圖塊就整塊點亮，一直留著）；
  *   跟它們相通、還沒進去過的圖塊畫成深色（可以去、還沒去過），其他的一律不畫
+ *   地形：深褐色 = 土（墓碑房、大樹下面）、白灰色方塊 = 雕像、橘褐色小長方形 = 寶箱、深灰色半圓 = 起點堵住門的落石堆、深色圓 = 中央的大樹
  *   紅點 = 地上的紅藥水、白圈 = 任務的地點、黃點 = 任務的道具（鐵劍、空瓶、聖水瓶、土壤瓶）、白色叉叉 = 玩家自己刻的記號
  * - 除錯（full，按 O 切換）：整張地圖、圖塊編號、全部的點
  */
@@ -17,6 +18,11 @@ export class Minimap {
       unknownColor: 'rgba(70, 56, 40, .55)', // 相通、還沒進去過的圖塊
       exitColor: 'rgba(150, 200, 255, .6)', // 出口（進去過）：淡藍色
       exitUnknownColor: 'rgba(150, 200, 255, .25)', // 出口（相通、還沒進去過）：半透明的淡藍色
+      soilColor: 'rgba(96, 66, 40, .8)', // 土（墓碑房、大樹下面）：跟土一樣的深褐色
+      statueColor: 'rgba(205, 202, 194, .85)', // 雕像：白灰色的方塊
+      rubbleColor: 'rgba(78, 76, 72, .9)', // 起點的落石堆：深灰色的半圓
+      treeColor: 'rgba(58, 40, 24, .95)', // 中央的大樹（樹幹）
+      chestColor: 'rgba(196, 140, 60, .95)', // 寶箱：木頭的橘褐色
       wallColor: 'rgba(232, 184, 112, .65)',
       playerColor: '#ffd59a',
       view: 6.6, // 平常的小地圖看得到幾個圖塊寬
@@ -43,8 +49,10 @@ export class Minimap {
 
   // public
 
-  setLayout(layout) {
+  /** tiles = DungeonBuilder.tiles（每個圖塊的 soil、map：小地圖上的地形） */
+  setLayout(layout, tiles = []) {
     this.layout = layout
+    this.tiles = tiles
     this.explored = new Set()
   }
 
@@ -89,7 +97,7 @@ export class Minimap {
     layout.cells.forEach(c => {
       const isKnown = this.explored.has(c)
       if ((!isKnown && !next.has(c)) || Math.abs(c.x - player.x) > reach || Math.abs(c.z - player.z) > reach) return
-      ctx.fillStyle = c.isExit ? (isKnown ? this.exitColor : this.exitUnknownColor) : !isKnown ? this.unknownColor : c === current ? this.currentColor : this.roomColor
+      ctx.fillStyle = c.isExit ? (isKnown ? this.exitColor : this.exitUnknownColor) : !isKnown ? this.unknownColor : this.currentColor // 進去過的都跟正在探索的一樣亮
       const [x0, y0] = at(c.x + inner, c.z + inner)
       ctx.fillRect(x0, y0, inner * 2 * s, inner * 2 * s)
       // 洞口：從房間一直畫到圖塊的邊（鄰居畫另一半）
@@ -104,6 +112,7 @@ export class Minimap {
         ctx.fillRect(Math.min(...xs), Math.min(...ys), Math.abs(xs[1] - xs[0]), Math.abs(ys[1] - ys[0]))
       })
     })
+    this.explored.forEach(c => this._drawTerrain(c, at, s))
     const isInExplored = p => {
       const i = Math.round(-p.x / tileSize)
       const j = Math.round(p.z / tileSize)
@@ -124,6 +133,7 @@ export class Minimap {
     // 格子 (i, j) 的左上角：i 往東 = 往右、j 往北 = 往上
     const origin = (i, j) => [padding + i * cell, padding + (size - 1 - j) * cell]
     layout.cells.forEach(c => {
+      if (c.isVoid) return // 空地
       const [x, y] = origin(c.i, c.j)
       const inset = cell * 0.14
       const lane = cell * 0.08
@@ -153,6 +163,42 @@ export class Minimap {
     const at = (wx, wz) => [padding + (-wx / tileSize + 0.5) * cell, padding + (size - 1 - wz / tileSize + 0.5) * cell]
     this._drawDots(dots, at, 0.7)
     this._drawPlayer(...at(player.x, player.z), player.yaw)
+  }
+
+  /** 圖塊裡的地形：土、雕像、落石堆、大樹（圖塊座標 → 世界座標：x + c.x、z + c.z） */
+  _drawTerrain(c, at, s) {
+    const tile = this.tiles?.[c.n - 1]
+    if (!tile) return
+    const { ctx } = this
+    ctx.fillStyle = this.soilColor
+    tile.soil?.forEach(([x0, x1, z0, z1]) => {
+      const [ax, ay] = at(c.x + x1, c.z + z1)
+      ctx.fillRect(ax, ay, (x1 - x0) * s + 0.5, (z1 - z0) * s + 0.5)
+    })
+    tile.map?.forEach(m => {
+      const [x, y] = at(c.x + m.x, c.z + m.z)
+      const r = m.shape === 'square' ? Math.max(3, m.r * s) : m.r * s // 雕像至少 6 像素寬，看得清楚
+      if (m.shape === 'chest') {
+        // 寶箱：照實際大小、方向的小長方形（木頭色）
+        ctx.save()
+        ctx.translate(x, y)
+        ctx.rotate(m.yaw)
+        ctx.fillStyle = this.chestColor
+        ctx.fillRect((-m.w / 2) * s, (-m.d / 2) * s, Math.max(5, m.w * s), Math.max(3, m.d * s))
+        ctx.restore()
+        return
+      }
+      if (m.shape === 'square') {
+        ctx.fillStyle = this.statueColor
+        ctx.fillRect(x - r, y - r, r * 2, r * 2)
+        return
+      }
+      ctx.fillStyle = m.shape === 'half' ? this.rubbleColor : this.treeColor
+      ctx.beginPath()
+      if (m.shape === 'half') ctx.arc(x, y, r, Math.PI, Math.PI * 2) // 起點的南牆：北在上，半圓往上（房間裡）凸
+      else ctx.arc(x, y, r, 0, Math.PI * 2)
+      ctx.fill()
+    })
   }
 
   _drawDots({ potions = [], quests = [], items = [], marks = [] }, at, scale) {

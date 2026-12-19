@@ -1,26 +1,48 @@
 /**
- * 教學要學的動作（id = ItemManager、BagWindow 的 onAction，或 update 自己判斷的 move / run / jump / crouch）
+ * 教學要學的動作，分組顯示（id = ItemManager、BagWindow 的 onAction，或 update 自己判斷的 move / run / jump / crouch）
  * keys 會畫成按鍵的樣子
  */
-const STEPS = [
-  { id: 'move', keys: 'W A S D', text: '走動，滑鼠看四周' },
-  { id: 'run', keys: 'Shift', text: '按住往前跑' },
-  { id: 'jump', keys: '空白鍵', text: '跳躍' },
-  { id: 'crouch', keys: 'C', text: '蹲下慢走，再按一次站起來' },
-  { id: 'pick', keys: '右鍵', text: '空手對準地上的藥水，拿到手上' },
-  { id: 'swap', keys: '右鍵', text: '手上有東西時對準另一個，直接交換' },
-  { id: 'drink', keys: '點右鍵', text: '使用手上的藥水（讀條中再點一下 = 停止）' },
-  { id: 'toss', keys: 'Q', text: '丟下手上的物品' },
-  { id: 'throw', keys: '按住左鍵', text: '扔出手上的物品，按越久越遠' },
-  { id: 'hotkey', keys: '1 ～ 5', text: '（或滾輪）切換手上的物品' },
-  { id: 'takeTorch', keys: '右鍵', text: '對準牆上的火把，拿下來' },
-  { id: 'putTorch', keys: '右鍵', text: '拿著火把對準空的火把台，放回去' },
-  { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準燒著的火，讀條跑完就點燃' },
-  { id: 'bag', keys: 'E', text: '打開背包，再按一次關閉' },
-  { id: 'bagTake', keys: '右鍵', text: '背包裡：指著物品，拿在手上' },
-  { id: 'bagMove', keys: '左鍵', text: '背包裡：拿起物品，放到別格' },
-  { id: 'bagDrop', keys: 'Q', text: '背包裡：指著物品，丟掉' },
+const GROUPS = [
+  {
+    title: '移動',
+    steps: [
+      { id: 'move', keys: 'W A S D', text: '走動，滑鼠環顧四周' },
+      { id: 'run', keys: 'Shift', text: '按住奔跑（消耗體力）' },
+      { id: 'jump', keys: '空白鍵', text: '跳躍' },
+      { id: 'crouch', keys: 'C', text: '蹲下慢行，再按一次站起' },
+    ],
+  },
+  {
+    title: '手持物品',
+    steps: [
+      { id: 'hotkey', keys: '1 ～ 5', text: '切換手上的物品（也可用滾輪）' },
+      { id: 'swing', keys: '點左鍵', text: '揮擊' },
+      { id: 'throw', keys: '按住左鍵', text: '蓄力投擲，按越久丟越遠' },
+      { id: 'toss', keys: 'Q', text: '放下手上的物品' },
+      { id: 'drink', keys: '按住右鍵', text: '喝下手上的藥水（放開即中斷）' },
+    ],
+  },
+  {
+    title: '互動',
+    steps: [
+      { id: 'pick', keys: '右鍵', text: '空手對準地上的藥水，撿起來' },
+      { id: 'swap', keys: '右鍵', text: '手上有物品時對準另一個，直接交換' },
+      { id: 'takeTorch', keys: '右鍵', text: '對準牆上的火把，取下來' },
+      { id: 'putTorch', keys: '右鍵', text: '拿著火把對準空的火把台，插回去' },
+      { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準火源，讀條完成即點燃（再點一下中斷）' },
+    ],
+  },
+  {
+    title: '背包',
+    steps: [
+      { id: 'bag', keys: 'E', text: '開啟／關閉背包' },
+      { id: 'bagTake', keys: '右鍵', text: '指著物品，拿到手上' },
+      { id: 'bagMove', keys: '左鍵', text: '拿起物品，移到別格' },
+      { id: 'bagDrop', keys: 'Q', text: '指著物品，丟棄' },
+    ],
+  },
 ]
+const STEPS = GROUPS.flatMap(g => g.steps)
 const MOVE_DISTANCE = 2 // 走（跑）多遠才算學會（公尺）
 const END_DELAY = 2.5 // 全部做完後停多久才結束（秒）
 
@@ -50,11 +72,17 @@ export class Tutorial {
     this.el = document.querySelector(def.el)
     this.titleEl = document.querySelector(def.titleEl)
     const list = document.querySelector(def.listEl)
-    this.rows = new Map(STEPS.map(({ id, keys, text }) => {
-      const row = document.createElement('li')
-      row.innerHTML = `<i aria-hidden="true"></i><kbd>${keys}</kbd><span>${text}</span>`
-      list.appendChild(row)
-      return [id, row]
+    this.rows = new Map(GROUPS.flatMap(({ title, steps }) => {
+      const head = document.createElement('li')
+      head.className = 'index_tutorial-group'
+      head.textContent = title
+      list.appendChild(head)
+      return steps.map(({ id, keys, text }) => {
+        const row = document.createElement('li')
+        row.innerHTML = `<i aria-hidden="true"></i><kbd>${keys}</kbd><span>${text}</span>`
+        list.appendChild(row)
+        return [id, row]
+      })
     }))
 
     // 4. setup runtime state

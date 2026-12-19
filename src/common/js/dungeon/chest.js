@@ -7,7 +7,7 @@ import { solid } from './parts.js'
  * 回傳 { parts: 箱身（合併進圖塊，地板、四面牆有碰撞）, lid: 蓋子的 parts（原點 = 後面上緣的轉軸）, size }
  */
 export const CHEST = { w: 0.9, d: 0.56, h: 0.46, wall: 0.05 } // 做的時候的大小（放大之前）
-export const CHEST_SCALE = 3 // 整個寶箱放大幾倍（做好再放大，貼圖照放大後的大小投影）
+export const CHEST_SCALE = 1.5 // 整個寶箱放大幾倍（做好再放大，貼圖照放大後的大小投影）
 export const CHEST_SIZE = { w: CHEST.w * CHEST_SCALE, d: CHEST.d * CHEST_SCALE, h: CHEST.h * CHEST_SCALE } // 放大後的大小
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z)

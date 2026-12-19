@@ -65,6 +65,12 @@ export class ItemSounds {
     this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: 0.3 })
   }
 
+  /** 拿著一般的東西揮擊、打到東西：悶悶的一聲 */
+  knock(power) {
+    this._tone({ from: 180, to: 110, length: 0.09, gain: 0.25 + power * 0.2, attack: 0.004 })
+    this._noise({ type: 'lowpass', from: 900, q: 0.7, length: 0.05, gain: 0.25 + power * 0.15 })
+  }
+
   /** 劍、瓶子放上去：「喀」 */
   put() {
     this._tone({ from: 900, to: 480, length: 0.05, gain: 0.2, attack: 0.005 })

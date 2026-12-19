@@ -207,7 +207,7 @@ const LIGHTS = `
     bool isBig = torch.w < 0.0; // 營火、火盆
     float strength = abs( torch.w ) * getDistanceAttenuation( dist, torchRange.x, torchRange.y );
     // 閃動：越靠近火越明顯，離遠了就穩定；營火晃得比火把大。最快每秒 1.4 次、幅度也小，才不傷眼睛
-    float flicker = isBig ? 0.16 * ( 1.0 - smoothstep( 1.0, 10.0, dist ) ) : 0.09 * ( 1.0 - smoothstep( 0.5, 6.0, dist ) );
+    float flicker = isBig ? 0.2 * ( 1.0 - smoothstep( 1.0, 10.0, dist ) ) : 0.1125 * ( 1.0 - smoothstep( 0.5, 6.0, dist ) );
     if ( flicker > 0.0 && ! isMoving ) {
       float phase = torch.x * 7.3 + torch.z * 4.1;
       strength *= 1.0 + flicker * ( 0.5 * sin( torchTime * 2.3 + phase ) + 0.3 * sin( torchTime * 5.1 + phase * 1.7 ) + 0.2 * sin( torchTime * 8.7 + phase * 2.3 ) );

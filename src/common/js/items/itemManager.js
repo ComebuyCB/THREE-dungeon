@@ -5,11 +5,11 @@ import { Physics, RAPIER } from './physics.js'
 
 const DRINK_TIME = 2 // 喝一瓶藥水幾秒
 const HOLD_TIME = 0.5 // 喝藥水、熄滅火把要按住右鍵幾秒
-const FIRE_TIME = 3 // 點火要幾秒（火把點火把、火把點營火）
+const FIRE_TIME = 2 // 點火要幾秒（火把點火把、火把點營火）
 const CAMPFIRE_TIME = 1.5 // 從營火、火盆點燃火把要幾秒
-const CLICK_TIME = 0.3 // 比這個短算點一下（秒）
-const SWING = { charge: 1.2, length: [0.36, 0.5], reach: 2.1 } // 揮砍：蓄力最多幾秒、揮一下幾秒（沒有蓄力 ~ 蓄滿）、打得到多遠（公尺）
-const THROW = { min: 0.5, max: 2, speed: [5, 14] } // 按住左鍵蓄力：至少、最多幾秒，丟出去的速度（公尺 / 秒）
+const CLICK_TIME = 0.3 // 比這個短算點一下（秒）：左鍵點一下 = 揮擊、按住超過 = 蓄力投擲
+const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力
+const THROW = { max: 2, speed: [5, 14] } // 投擲：按住左鍵超過 CLICK_TIME 開始蓄力，max 秒蓄滿；丟出去的速度（公尺 / 秒）
 const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
 const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'], skeleton: ['skeleton'] } // near → 圖塊的 spots 是哪幾種
 
@@ -17,7 +17,8 @@ const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarre
  * ItemManager：可以互動的遊戲物件（跟地下城的擺設分開，地下城只負責場景）
  * - 放置（placements，main.js 設定）：指定圖塊與大概的位置，自動找最近的空位，不會跟擺設、牆、其他物件重疊
  * - 右鍵對準東西：拿起（手上有東西就跟它交換）、拿下牆上的火把、把火把放回空的火把台
- * - 讀條（點一下右鍵開始，再點一下、移開準心、走遠就停止）：喝藥水、熄滅手上的火把（沒有對準東西時）；
+ * - 讀條：對著空氣（沒有對準東西）的喝藥水、熄滅手上的火把 = 要一直按住右鍵，放開就取消；
+ *   對準東西的（點火、任務）= 點一下右鍵開始，再點一下、移開準心、走遠就停止；
  *   點火：手上與對準的一個燒著、一個熄滅，熄滅的就會被點燃（3 秒；從營火、火盆點燃火把 1.5 秒；燒著的火把可以點燃沒有火的營火）
  * - 任務的東西（quests/questManager.js）：放到雕像手上、書台桌上，用空瓶裝，打開鐵柵欄
  * - 手上 = 背包裡選中的那一格（selected），用 1 ~ 5 或滾輪切換；空格 = 空手
@@ -176,28 +177,32 @@ export class ItemManager {
       if (use) this._startHold(use.name, use.run, use)
     } else if (target && this._isFirePair(target)) this._startHold('點燃', () => this._ignite(target), { time: !target.object && !target.prop && held.type === 'deadTorch' ? CAMPFIRE_TIME : FIRE_TIME })
     else if (target && (target.object || target.prop) && !target.isFixed) this._take(target)
-    else if (held && ITEM_TYPES[held.type].drink) this._startHold('喝藥水', () => this._startDrink())
-    else if (held?.type === 'torch') this._startHold('熄滅', () => this.changeHeld('deadTorch', 'extinguish'))
+    // 沒有對準東西（對著空氣）：要一直按住右鍵，放開就取消
+    else if (held && ITEM_TYPES[held.type].drink) this._startHold('喝藥水', () => this._startDrink(), { isPress: true })
+    else if (held?.type === 'torch') this._startHold('熄滅', () => this.changeHeld('deadTorch', 'extinguish'), { isPress: true })
   }
 
-  /** 按下左鍵：手上有物件就開始蓄力；武器 = 揮砍 */
+  /** 按下左鍵：手上有物件就開始計時（放開時決定是揮擊還是投擲） */
   startThrow() {
     if (!this.held || this.drinking || this.holding || this.swing) return
-    this.holding = { name: ITEM_TYPES[this.held.type].isWeapon ? '蓄力揮砍' : '扔出', time: 0, item: this.held }
+    this.holding = { name: '投擲', time: 0, item: this.held }
   }
 
-  /** 放開左鍵（isThrow）：蓄力夠久就丟出去；右鍵的讀條是切換的（再點一下才停），放開不影響 */
+  /**
+   * 放開滑鼠：左鍵（isThrow）很快放開 = 揮擊，按住超過 CLICK_TIME = 投擲（越久越遠）
+   * 右鍵：對著空氣的讀條（喝藥水、熄滅）放開就取消；對準東西的讀條是切換的（再點一下才停），放開不影響
+   */
   letGo(isThrow) {
     const { holding } = this
+    if (!isThrow && holding?.isPress) this.stopHold()
     if (!isThrow || !holding || holding.run) return
     this.stopHold()
     if (holding.item !== this.held) return
-    if (ITEM_TYPES[this.held.type].isWeapon) {
-      this._startSwing(holding.time)
+    if (holding.time < CLICK_TIME) {
+      this._startSwing()
       return
     }
-    if (holding.time < THROW.min) return
-    const power = Math.min(1, (holding.time - THROW.min) / (THROW.max - THROW.min))
+    const power = Math.min(1, (holding.time - CLICK_TIME) / (THROW.max - CLICK_TIME))
     this.discard(this.held, THREE.MathUtils.lerp(...THROW.speed, power))
     this.onAction?.('throw')
   }
@@ -409,8 +414,8 @@ export class ItemManager {
   }
 
   /** 開始讀條：time 秒後執行 run；onTick = 讀條途中每隔一下呼叫（聲音） */
-  _startHold(name, run, { time: total = HOLD_TIME, onTick = null } = {}) {
-    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: this.target }
+  _startHold(name, run, { time: total = HOLD_TIME, onTick = null, isPress = false } = {}) {
+    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: this.target, isPress } // isPress = 要一直按住（放開就取消）
   }
 
   /** 讀條：換了物件、點火時移開準心、打開背包或選單就取消 */
@@ -422,12 +427,8 @@ export class ItemManager {
       return
     }
     holding.time += delta
-    if (!holding.run && ITEM_TYPES[holding.item.type].isWeapon) {
-      if (holding.time > CLICK_TIME) this.onHold?.(Math.min(1, holding.time / SWING.charge), holding.name)
-      return
-    }
     if (!holding.run) {
-      this.onHold?.(Math.min(1, holding.time / THROW.max), holding.name, THROW.min / THROW.max)
+      if (holding.time > CLICK_TIME) this.onHold?.(Math.min(1, (holding.time - CLICK_TIME) / (THROW.max - CLICK_TIME)), holding.name) // 點一下（揮擊）不顯示讀條
       return
     }
     if (holding.time > holding.tick) {
@@ -504,15 +505,16 @@ export class ItemManager {
     }
   }
 
-  /** 放開左鍵：揮出去；time = 蓄力了多久 */
-  _startSwing(time) {
-    const power = THREE.MathUtils.clamp((time - CLICK_TIME) / (SWING.charge - CLICK_TIME), 0, 1)
-    this.swing = { time: 0, length: THREE.MathUtils.lerp(...SWING.length, power), power, charge: power, isHit: false }
+  /** 左鍵點一下：揮擊（每種物件都可以；武器揮得比較大、比較有力） */
+  _startSwing() {
+    const isWeapon = !!ITEM_TYPES[this.held.type].isWeapon
+    const { length, power, reach } = isWeapon ? SWING.weapon : SWING.other
+    this.swing = { time: 0, length, power, reach, isWeapon, isHit: false }
     this.sounds?.swing(power)
     this.onAction?.('swing')
   }
 
-  /** 揮砍途中：劍劃過前面的那一刻，打飛前方地上的物件；打到牆、石頭就鏗一聲 */
+  /** 揮擊途中：手上的東西劃過前面的那一刻，打飛前方地上的物件；打到東西：劍 = 鏗一聲，其他 = 悶悶的一聲 */
   _swing(delta) {
     const { swing, camera } = this
     swing.time += delta
@@ -528,40 +530,46 @@ export class ItemManager {
       if (!item.body) return
       const to = this._v.subVectors(item.object.position, camera.position)
       const dist = to.length()
-      if (dist > SWING.reach || to.dot(forward) < dist * 0.8) return
+      if (dist > swing.reach || to.dot(forward) < dist * 0.8) return
       isTouched = true
       const speed = 2.5 + swing.power * 5
       item.body.setLinvel({ x: forward.x * speed, y: 1.5 + swing.power * 1.5, z: forward.z * speed }, true)
       item.body.setAngvel({ x: Math.random() * 8 - 4, y: Math.random() * 8 - 4, z: Math.random() * 8 - 4 }, true)
     })
-    if (isTouched || this.physics.distance(camera.position, forward, SWING.reach) < SWING.reach) this.sounds?.clang(swing.power)
+    if (!isTouched && this.physics.distance(camera.position, forward, swing.reach) >= swing.reach) return
+    if (swing.isWeapon) this.sounds?.clang(swing.power)
+    else this.sounds?.knock(swing.power)
   }
 
-  /** 武器的動作：蓄力時往右後方舉起來，揮的時候從右上砍到左下，再回到原位 */
+  /**
+   * 揮擊、投擲的動作（每種物件都一樣，武器的幅度比較大）
+   * - 揮擊：從右上往左下揮過去，再回到原位
+   * - 投擲蓄力（按住超過 CLICK_TIME）：往右後方、肩膀上面拉回來，蓄滿了微微顫抖
+   */
   _poseWeapon(offset, euler) {
     const { swing, holding } = this
     const { smoothstep, lerp } = THREE.MathUtils
     if (swing) {
       const t = swing.time / swing.length
-      const cut = smoothstep(t, 0.05, 0.5) // 砍下去
+      const cut = smoothstep(t, 0.05, 0.5) // 揮下去
       const back = smoothstep(t, 0.6, 1) // 收回來
-      const start = 0.35 + 0.65 * swing.charge
-      const mix = (from, to) => lerp(lerp(from * start, to, cut), 0, back)
+      const start = swing.isWeapon ? 0.8 : 0.5 // 從多高開始揮（點一下沒有蓄力：從半空中開始）
+      const size = swing.isWeapon ? 1 : 0.65
+      const mix = (from, to) => lerp(lerp(from * start, to, cut), 0, back) * size
       offset.x += mix(0.1, -0.5)
       offset.y += mix(0.28, -0.02)
       offset.z += mix(0.08, -0.16)
       euler.x += mix(0.75, -0.75)
       euler.y += mix(-0.2, 0.3)
       euler.z += mix(-0.7, 1.45)
-    } else if (holding && !holding.run && ITEM_TYPES[holding.item.type].isWeapon) {
-      const t = smoothstep(holding.time, 0.08, SWING.charge)
-      const shake = holding.time > SWING.charge ? Math.sin(holding.time * 45) * 0.0025 : 0 // 蓄滿了：微微顫抖
-      offset.x += 0.1 * t + shake
-      offset.y += 0.28 * t
-      offset.z += 0.08 * t
-      euler.x += 0.75 * t
-      euler.y -= 0.2 * t
-      euler.z -= 0.7 * t
+    } else if (holding && !holding.run) {
+      const t = smoothstep(holding.time, CLICK_TIME * 0.6, THREE.MathUtils.lerp(CLICK_TIME, THROW.max, 0.6)) // 點一下（還沒過 CLICK_TIME）幾乎不動
+      const shake = holding.time > THROW.max ? Math.sin(holding.time * 45) * 0.0025 : 0 // 蓄滿了：微微顫抖
+      offset.x += 0.08 * t + shake
+      offset.y += 0.16 * t
+      offset.z += 0.2 * t // 往後拉（靠近肩膀）
+      euler.x -= 0.6 * t // 往後仰，準備往前丟
+      euler.z -= 0.25 * t
     }
   }
 
@@ -598,6 +606,7 @@ export class ItemManager {
     item.fire ??= this.torchLights.addMoving(cell ?? this.dungeon.layout.cells[0], item.isIgniting)
     item.isIgniting = false
     const { fire } = item
+    fire.power = item === this.held ? 1.2 : 1 // 亮度：拿在手上 1.2、地上 1（牆上的火把 1、篝火與火盆 2）
     if (cell) fire.cell = cell
     object.updateMatrixWorld()
     fire.position.copy(flame).applyMatrix4(object.matrixWorld)
@@ -627,7 +636,11 @@ export class ItemManager {
       bestOff = off
     }
     list.forEach(target => {
-      if (target.object) check(target, target.object.position, ITEM_TYPES[target.type].aim, target.slot?.cover)
+      if (target.object) {
+        const { aim, span } = ITEM_TYPES[target.type]
+        if (!span) check(target, target.object.position, aim, target.slot?.cover)
+        else for (let k = 0; k <= 8; k++) check(target, this._box.set(0, THREE.MathUtils.lerp(...span, k / 8), 0).applyMatrix4(target.object.matrixWorld), aim, target.slot?.cover) // 長的東西（劍）：整條都對得到
+      }
       else if (!target.prop) check(target, target.position, target.aim ?? 0.45, target.cover ?? FIRE_RADIUS, target.range)
       else {
         const { bottom, aim } = ITEM_TYPES[torchType(target)]
@@ -723,7 +736,7 @@ export class ItemManager {
     const { layout, tiles } = this.dungeon
     const kinds = SPOT_KINDS[near]
     const fits = s => kinds?.includes(s.kind)
-    const { cell, colliders, spots } = tile === 'random' ? rng.pick(tiles) : tile === 'nearest' ? nearestTile(tiles, t => t.spots.some(fits)) : tiles[tile - 1]
+    const { cell, colliders, spots } = tile === 'random' ? rng.pick(tiles.filter(t => !t.cell.isVoid)) : tile === 'nearest' ? nearestTile(tiles, t => t.spots.some(fits)) : tiles[tile - 1]
     const { radius } = ITEM_TYPES[type]
     const inner = layout.tileSize / 2 - 1.8 // 離牆一點距離
     const isFarFromItems = (x, z) => this.items.every(item => !item.body || Math.hypot(item.object.position.x - x, item.object.position.z - z) > 0.35)
