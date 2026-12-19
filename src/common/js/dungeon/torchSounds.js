@@ -20,6 +20,7 @@ export class TorchSounds {
       refDistance: 0.6, // 這個距離以內是原本的音量
       maxCount: 8, // 同時播放的上限
       volume: 0.25, // 一個火源的音量
+      paths: null, // (聽者位置, 聲源位置, 聲源的圖塊) → { distance, toward }：牆會擋住聲音，聲音沿著能走的路、從洞口傳過來（dungeon.soundPath）
     }
 
     // 1. merge options
@@ -74,24 +75,33 @@ export class TorchSounds {
   /** 每個畫面：留下最近的幾個、停掉離開範圍的；moving = 會動的火源（拿在手上、丟在地上、重新插回牆上的火把），位置每個畫面跟著走 */
   update(cameraPos, moving = []) {
     if (!this.buffer || this.listener.context.state !== 'running') return
+    const reach = o => o.d < (this.playing.has(o.source) ? this.range + 1 : this.range) // 已在播的多留 1 m，避免在邊界反覆開關
     const wanted = [...this.sources, ...moving]
       .map(source => ({ source, d: source.position.distanceTo(cameraPos) }))
-      .filter(o => o.d < (this.playing.has(o.source) ? this.range + 1 : this.range)) // 已在播的多留 1 m，避免在邊界反覆開關
+      .filter(reach) // 直線距離就太遠的不用算路
+      .map(o => {
+        if (!this.paths) return { ...o, at: o.source.position }
+        // 隔著牆：聲音從路上的第一個洞口那個方向來，距離 = 走過去的路有多長
+        const { distance, toward } = this.paths(cameraPos, o.source.position, o.source.cell)
+        const at = toward === o.source.position ? toward : cameraPos.clone().addScaledVector(toward.clone().sub(cameraPos).normalize(), distance)
+        return { ...o, d: distance, at }
+      })
+      .filter(reach)
       .sort((a, b) => a.d - b.d)
       .slice(0, this.maxCount)
-    const keep = new Set(wanted.map(o => o.source))
+    const keep = new Map(wanted.map(o => [o.source, o.at]))
     this.playing.forEach((audio, source) => {
       if (keep.has(source)) {
-        audio.position.copy(source.position)
+        audio.position.copy(keep.get(source))
         return
       }
       this._release(audio)
       this.playing.delete(source)
     })
-    wanted.forEach(({ source }) => {
+    wanted.forEach(({ source, at }) => {
       if (this.playing.has(source)) return
       const audio = this.pool.pop() ?? this._createAudio()
-      audio.position.copy(source.position)
+      audio.position.copy(at)
       audio.setVolume(source.volume ?? this.volume)
       audio.offset = Math.random() * this.buffer.duration // 每個從不同地方開始播，聽起來不會整齊同步
       this.group.add(audio)

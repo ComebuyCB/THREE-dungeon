@@ -37,6 +37,11 @@ export class Footsteps {
     this.muffle.frequency.value = 900
     this.muffle.Q.value = 0.5
     this.muffle.connect(this.master)
+    this.soft = this.ctx.createBiquadFilter() // 踩在土上：沙沙聲要留一點高音，低通放寬
+    this.soft.type = 'lowpass'
+    this.soft.frequency.value = 3200
+    this.soft.Q.value = 0.5
+    this.soft.connect(this.master)
     this.noise = this._createNoise()
     this.buffers = []
     this.isLeft = false
@@ -54,7 +59,7 @@ export class Footsteps {
   /**
    * 踩一步：mode = 'walk' | 'run' | 'crouch'；音量依 levels，跑步的碎石聲多一點
    */
-  step({ mode = 'walk' } = {}) {
+  step({ mode = 'walk', surface = 'stone' } = {}) {
     const isRun = mode === 'run'
     if (this.ctx.state !== 'running') return
     this.isLeft = !this.isLeft
@@ -64,12 +69,17 @@ export class Footsteps {
     level.gain.value = this.levels[mode] ?? 1
     const t = this.ctx.currentTime + 0.005
     const isSample = this.buffers.length > 0
-    pan.connect(level).connect(isSample ? this.master : this.muffle)
+    const isSoil = surface === 'soil' && !isSample
+    pan.connect(level).connect(isSample ? this.master : isSoil ? this.soft : this.muffle)
     if (isSample) {
       this._playSample(pan, t, isRun)
       return
     }
     const weight = rand(0.85, 1.1)
+    if (isSoil) {
+      this._soil(pan, t, weight, isRun)
+      return
+    }
     this._impact(pan, t, weight, rand(0.8, 0.95))
     this._impact(pan, t + rand(0.05, 0.08) * (isRun ? 0.7 : 1), weight * rand(0.3, 0.45), rand(0.9, 1.05)) // 腳尖
     this._grit(pan, t + 0.01, isRun ? rand(4, 8) : rand(2, 5))
@@ -96,6 +106,20 @@ export class Footsteps {
     osc.connect(gain).connect(out)
     osc.start(t)
     osc.stop(t + 0.12)
+  }
+
+  /**
+   * 踩在土上：悶一點的落地聲，加上一陣「沙沙」的摩擦聲（好幾段高頻雜訊疊在一起，比石板上的長、軟）
+   * （試做的版本：不好聽的話 step 不要傳 surface 就回到原本的聲音）
+   */
+  _soil(out, t, weight, isRun) {
+    this._noiseBurst(out, t, { type: 'lowpass', freq: rand(110, 150), q: 0.7, gain: 0.8 * weight, attack: 0.006, decay: 0.09 })
+    const scuffs = isRun ? rand(4, 6) : rand(3, 4)
+    for (let k = 0; k < Math.round(scuffs); k++) {
+      this._noiseBurst(out, t + rand(0, 0.09), { type: 'bandpass', freq: rand(1800, 4200), q: rand(0.6, 1.2), gain: rand(0.05, 0.1) * weight, attack: rand(0.01, 0.025), decay: rand(0.05, 0.11) })
+    }
+    this._noiseBurst(out, t + rand(0.04, 0.07), { type: 'highpass', freq: 2500, q: 0.5, gain: 0.05 * weight, attack: 0.02, decay: 0.12 }) // 腳尖拖過土面
+    this._grit(out, t + 0.02, isRun ? rand(2, 4) : rand(0, 2)) // 土裡的小石子
   }
 
   /** 碎石：幾個很短的高頻小聲響 */

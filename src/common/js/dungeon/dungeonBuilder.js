@@ -63,22 +63,22 @@ export class DungeonBuilder {
       this.taken.clear()
       this.lit.clear()
     }
-    this.tileBuilder.hallStyle = layout.hallStyle ?? 'waterfall' // 中央大廳：'waterfall' = 瀑布、'pool' = 大水池
+    this.tileBuilder.hallStyle = layout.hallStyle ?? 'tree' // 中央大廳：'tree' = 大樹、'pool' = 大水池
     this.tileBuilder.coldFires = createRandom(mixSeed(layout.seed, 7919)).chance(0.5) ? 0.6 : 0 // 一半的地圖：營火有六成沒有火
     this.clear()
     this.layout = layout
     this.tileBuilder.half = layout.tileSize / 2
+    planQuests(layout) // 先決定房間的用途（沒有牆的門要避開特殊房），再算洞口
     this.tileBuilder.planOpenings(layout)
-    planQuests(layout)
     let last = performance.now()
     for (const cell of layout.cells) {
       const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches, spots, solids, features } = this.tileBuilder.build(cell, rng)
+      const { group, colliders, torches, spots, solids, features, soil } = this.tileBuilder.build(cell, rng)
       group.position.set(cell.x, 0, cell.z)
       group.name = `tile_${cell.n}`
       this.root.add(group)
       const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
-      this.tiles.push({ cell, group, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
+      this.tiles.push({ cell, group, soil, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
       const made = torches.map(t => {
         this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
         if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
@@ -120,6 +120,65 @@ export class DungeonBuilder {
     const j = Math.round(z / tileSize)
     if (i < 0 || j < 0 || i >= size || j >= size) return null
     return this.layout.cells[j * size + i]
+  }
+
+  /**
+   * 聲音走的路（牆會擋住聲音）：從 from 走到 to，只能穿過洞口（門的正中間）
+   * 回傳 { distance: 走的路有多長（每穿過一個洞口再多算 DOOR_LOSS 公尺）, toward: 聲音從哪個方向來（路上的第一個洞口；同一個圖塊 = 聲源本身） }
+   * toCell = 聲源在哪個圖塊（不給 = 用位置找；出口樓梯頂在圖塊外面，要給）
+   */
+  soundPath(from, to, toCell = this.getCell(to.x, to.z)) {
+    const start = this.getCell(from.x, from.z)
+    if (!start || !toCell || start === toCell) return { distance: from.distanceTo(to), toward: to }
+    const { size } = this.layout
+    const half = this.layout.tileSize / 2
+    const DOOR_LOSS = 2
+    const doorOf = (cell, d) => new THREE.Vector3(cell.x + d.x * half, from.y, cell.z + d.z * half)
+    // Dijkstra：節點 = 洞口；圖塊不多，每次重算就好
+    const best = new Map() // 洞口的 key → { distance, first: 第一個洞口的位置 }
+    const queue = []
+    const neighbor = (cell, d) => {
+      const [i, j] = [cell.i + d.di, cell.j + d.dj]
+      return i < 0 || j < 0 || i >= size || j >= size ? null : this.layout.cells[j * size + i]
+    }
+    const push = (cell, d, distance, first) => {
+      const next = neighbor(cell, d)
+      if (!next) return // 出口往外的洞口
+      const key = [cell.n, next.n].sort((a, b) => a - b).join('-') // 兩邊共用同一個洞口
+      if ((best.get(key)?.distance ?? Infinity) <= distance) return
+      const entry = { distance, first, at: doorOf(cell, d), next }
+      best.set(key, entry)
+      queue.push(entry)
+    }
+    DIRS.filter(d => start.mask & d.bit).forEach(d => {
+      const at = doorOf(start, d)
+      push(start, d, from.distanceTo(at) + DOOR_LOSS, at)
+    })
+    let result = null
+    while (queue.length) {
+      queue.sort((a, b) => a.distance - b.distance)
+      const { distance, first, at, next } = queue.shift()
+      if (result && distance >= result.distance) break
+      if (next === toCell) {
+        const total = distance + at.distanceTo(to)
+        if (!result || total < result.distance) result = { distance: total, toward: first }
+        continue
+      }
+      DIRS.filter(d => next.mask & d.bit).forEach(d => {
+        const door = doorOf(next, d)
+        if (door.distanceTo(at) > 0.1) push(next, d, distance + at.distanceTo(door) + DOOR_LOSS, first)
+      })
+    }
+    return result ?? { distance: Infinity, toward: to }
+  }
+
+  /** (x, z) 踩在什麼上面：'soil' = 土（墓碑房、大樹下面）、'stone' = 石板（腳步聲用） */
+  surfaceAt(x, z) {
+    const cell = this.getCell(x, z)
+    const tile = cell && this.tiles[cell.n - 1]
+    if (!tile?.soil?.length) return 'stone'
+    const [u, v] = [x - cell.x, z - cell.z]
+    return tile.soil.some(([x0, x1, z0, z1]) => u > x0 - 0.05 && u < x1 + 0.05 && v > z0 - 0.05 && v < z1 + 0.05) ? 'soil' : 'stone'
   }
 
   /** (x, z) 附近（所在圖塊與周圍 8 塊）的碰撞 */

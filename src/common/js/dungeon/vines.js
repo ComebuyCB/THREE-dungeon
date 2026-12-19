@@ -55,6 +55,11 @@ export class VineBatch {
     }
   }
 
+  /** 一片葉子（大樹的樹冠用，tree.js）：葉柄在 base、葉尖朝 tip、葉面朝 normal */
+  leaf(base, tip, normal, size, color) {
+    this._leaf(base, tip, normal, size, color)
+  }
+
   toGeometry() {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3))

@@ -74,6 +74,9 @@ export async function createDungeonMaterials(renderer, onProgress = () => {}) {
     bone: make(bone, { normalScale: new THREE.Vector2(1.1, 1.1), roughness: 0.92, vertexColors: true }, { base: 0.04, low: 0.1, up: 0.1 }),
     vine: new THREE.MeshStandardMaterial({ roughness: 0.75, vertexColors: true, side: THREE.DoubleSide }),
   }
+  // 中央大廳的大樹在天花板上面的部分（樹枝、樹冠）：火把照不到，月光的明暗直接畫在頂點顏色上（tree.js），襯著夜空才看得出輪廓
+  materials.canopy = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+  materials.canopyWood = new THREE.MeshBasicMaterial({ map: materials.timber.map, vertexColors: true })
   ;[materials.wall, materials.floor, materials.trap, materials.ceiling].forEach(useFaceNormal)
   ;[materials.wall, materials.floor, materials.trap, materials.ceiling, materials.vine].forEach(material => material.color.multiplyScalar(COLOR_RANGE))
   return materials

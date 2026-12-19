@@ -16,9 +16,10 @@ const MOUND = 0.13 // 每座墳再隆起多少
 /**
  * @param {number[][]} slabs 拿掉的石板 [x0, x1, z0, z1][]
  * @param {{ x: number, z: number, yaw: number }[]} graves 墓碑的位置與朝向（墳在碑的前面）
+ * @param {((x: number, z: number) => number) | null} hill 再往上堆多高（中央大廳的大樹：越靠樹越高）
  * @returns {{ geometries: THREE.BufferGeometry[], hulls: Float32Array[] }} 幾何（材質 dirt）與物理形狀
  */
-export function soilGeometry(slabs, graves, rng) {
+export function soilGeometry(slabs, graves, rng, hill = null) {
   const x0 = Math.min(...slabs.map(s => s[0])) - SPREAD
   const x1 = Math.max(...slabs.map(s => s[1])) + SPREAD
   const z0 = Math.min(...slabs.map(s => s[2])) - SPREAD
@@ -58,7 +59,7 @@ export function soilGeometry(slabs, graves, rng) {
   }, 0)
   const heightAt = (x, z, d) => {
     const inner = smoothstep(d + bump(x * 0.6, z * 0.6) * 0.05, 0, 0.34)
-    return lerp(-0.05, SOIL_HEIGHT, inner) + inner * (moundAt(x, z) * (1 + bump(x, z) * 0.3) + bump(x, z) * 0.02 + bump(x * 2.7, z * 2.7) * 0.012)
+    return lerp(-0.05, SOIL_HEIGHT, inner) + inner * ((hill ? hill(x, z) : 0) + moundAt(x, z) * (1 + bump(x, z) * 0.3) + bump(x, z) * 0.02 + bump(x * 2.7, z * 2.7) * 0.012)
   }
 
   // 3. 網格（範圍外的格子不放）

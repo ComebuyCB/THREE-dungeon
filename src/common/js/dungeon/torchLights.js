@@ -9,6 +9,9 @@ import { Flames } from './flames.js'
  * - 火焰：程式畫的火焰與火星（flames.js）；給 flameUrl（火焰動畫 GLB）就改用它，每支火把複製一份、動畫錯開播
  * - 燈光：每支點著的火把都一直亮著，遠處的也是（做法見 torchLighting.js），只有靠近火的地方會輕微閃動（營火比火把明顯）；材質要先用 applyTo 接上
  */
+const IGNITE = 1.4 // 點燃：火從 0 長到原本的大小要幾秒
+const DOUSE = 0.45 // 熄滅：火縮到 0 要幾秒（比點燃快）
+
 export class TorchLights {
   constructor(options) {
     const def = {
@@ -86,9 +89,9 @@ export class TorchLights {
     this.lighting.setTorches(fixed, layout)
   }
 
-  /** 營火被點燃：加上火焰與燈光；source = dungeon.torches 的一筆 */
+  /** 營火被點燃：加上火焰與燈光，火從 0 慢慢變大（IGNITE 秒）；source = dungeon.torches 的一筆 */
   lightFire(source) {
-    const torch = this._create({ position: source.position, normal: source.normal, size: source.size ?? 1, power: source.power ?? 1, cell: source.cell, source })
+    const torch = this._create({ position: source.position, normal: source.normal, size: source.size ?? 1, power: source.power ?? 1, cell: source.cell, source, grow: 0 })
     this.torches.push(torch)
     this.flames.set(this.torches)
     this.lighting.addTorch(torch)
@@ -106,8 +109,8 @@ export class TorchLights {
    * 加一支會動的火把（遊戲物件）；之後直接改回傳值的 position（火焰底部）、light（光的位置）、cell、size
    * @param {object} cell 所在的圖塊
    */
-  addMoving(cell) {
-    const torch = this._create({ position: new THREE.Vector3(), light: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), size: 1, power: 1, cell, isMoving: true })
+  addMoving(cell, isIgniting = false) {
+    const torch = this._create({ position: new THREE.Vector3(), light: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0), size: 1, power: 1, cell, isMoving: true, grow: isIgniting ? 0 : 1 })
     this.torches.push(torch)
     this.flames.set(this.torches)
     return torch
@@ -125,6 +128,14 @@ export class TorchLights {
     this.time += delta
     const t = this.time
     this.torches.forEach(torch => {
+      // 點燃、熄滅：火焰、光暈、燈光一起慢慢變大（IGNITE 秒）、變小（DOUSE 秒，比較快）
+      if (torch.grow !== torch.goal) {
+        torch.grow = torch.goal > torch.grow ? Math.min(torch.goal, torch.grow + delta / IGNITE) : Math.max(torch.goal, torch.grow - delta / DOUSE)
+        torch.level = THREE.MathUtils.smoothstep(torch.grow, 0, 1)
+        torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1) * torch.level)
+        torch.flame?.scale.setScalar(this.flameScale * torch.size * torch.level)
+        this.lighting.isDirty = true
+      }
       const isShown = isVisible(torch.cell)
       if (torch.isMoving) this._place(torch)
       torch.halo.visible = isShown
@@ -141,7 +152,9 @@ export class TorchLights {
 
   /** size / power：火焰大小、燈光強度的倍數（火盆比牆上的火把大） */
   _create(options) {
-    const torch = { flicker: 1, phase: Math.random() * 100, flame: null, halo: new THREE.Sprite(options.isBlue ? this.blueHaloMaterial : this.haloMaterial), mixer: null, ...options }
+    const torch = { flicker: 1, phase: Math.random() * 100, flame: null, halo: new THREE.Sprite(options.isBlue ? this.blueHaloMaterial : this.haloMaterial), mixer: null, grow: 1, ...options }
+    torch.goal = 1 // grow 往 goal 走（熄滅 = 把 goal 設成 0，等 grow 到 0 再拿掉）
+    torch.level = THREE.MathUtils.smoothstep(torch.grow, 0, 1) // 火的大小、亮度倍率
     this._place(torch)
     this.group.add(torch.halo)
     this._addFlame(torch)
@@ -151,9 +164,9 @@ export class TorchLights {
   /** 光暈、火焰動畫放到火把的位置；拿在手上的光暈小一點，才不會整片橘色蓋在眼前 */
   _place(torch) {
     torch.halo.position.copy(torch.position).y += 0.1 * torch.size
-    torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1))
+    torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1) * torch.level)
     torch.flame?.position.copy(torch.position)
-    torch.flame?.scale.setScalar(this.flameScale * torch.size)
+    torch.flame?.scale.setScalar(this.flameScale * torch.size * torch.level)
   }
 
   _removeFlame(torch) {

@@ -113,7 +113,8 @@ export class SettingsPanel {
     const dungeon = gui.addFolder('地下城')
     add(dungeon, 'tileSize', [20, 24, 28, 32]).name('圖塊大小（m，改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
     add(dungeon, 'loopChance', 0, 1, 0.05).name('環路機率（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
-    add(dungeon, 'hallStyle', { 瀑布: 'waterfall', 大水池: 'pool' }).name('中央大廳（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
+    add(dungeon, 'hallStyle', { 大樹: 'tree', 大水池: 'pool' }).name('中央大廳（改了重新生成）').onFinishChange(() => game.regenerate(game.currentSeed))
+    add(dungeon, 'weather', { 下雨: 'rain', 晴天: 'clear' }).name('天氣')
     const actions = {
       seed: game.currentSeed,
       regenerate: () => game.regenerate(Math.floor(Math.random() * 1e9) + 1),

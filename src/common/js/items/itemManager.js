@@ -456,8 +456,10 @@ export class ItemManager {
     object.scale.copy(before.scale)
     this.scene.remove(before)
     before.traverse(obj => obj.geometry?.dispose())
-    if (item.fire) this.torchLights.remove(item.fire)
-    item.fire = null
+    const isDoused = item.type === 'torch' && !ITEM_TYPES[type].flame // 熄滅：火留著慢慢縮小（_updateFire 縮到 0 才拿掉）
+    if (item.fire && !isDoused) this.torchLights.remove(item.fire)
+    if (!isDoused) item.fire = null
+    item.isIgniting = item.type === 'deadTorch' && type === 'torch' // 點燃：火從 0 慢慢長大
     item.type = type
     item.object = object
     this.scene.add(object)
@@ -580,18 +582,21 @@ export class ItemManager {
     this.onAction?.('drink')
   }
 
-  /** 燒著的火把：看得到時有火焰與燈光（收在背包裡沒有），位置跟著物件 */
+  /** 燒著的火把：看得到時有火焰與燈光（收在背包裡沒有），位置跟著物件；剛熄滅的火把：火還跟著，慢慢縮到 0 才拿掉 */
   _updateFire(item) {
-    const { flame } = ITEM_TYPES[item.type]
+    const isDousing = !ITEM_TYPES[item.type].flame && !!item.fire
+    const flame = ITEM_TYPES[item.type].flame ?? (isDousing ? ITEM_TYPES.torch.flame : null)
     if (!flame) return
     const { object } = item
-    if (!object.parent) {
+    if (!object.parent || (isDousing && item.fire.grow <= 0)) {
       if (item.fire) this.torchLights.remove(item.fire)
       item.fire = null
       return
     }
+    if (isDousing) item.fire.goal = 0
     const cell = this.dungeon.getCell(object.position.x, object.position.z)
-    item.fire ??= this.torchLights.addMoving(cell ?? this.dungeon.layout.cells[0])
+    item.fire ??= this.torchLights.addMoving(cell ?? this.dungeon.layout.cells[0], item.isIgniting)
+    item.isIgniting = false
     const { fire } = item
     if (cell) fire.cell = cell
     object.updateMatrixWorld()

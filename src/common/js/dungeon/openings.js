@@ -21,14 +21,14 @@ const MARGIN = 0.6 // 洞口與破洞之間至少留多寬的石頭
  *   door：洞口中心的 u（0 = 牆的正中間，每個洞口隨機偏移；出口、中央大廳的門固定在正中間）；extra：每一側比一般的洞口寬多少；rows：每排石頭的 [y0, y1]；lintel：洞口上緣；voids：沒有石頭的長方形 { u0, u1, y0, y1 }（洞口也是一排一個）；
  *   holes：破洞的外框（火光、看得到哪些圖塊用）；u = 這個圖塊自己的座標框（tileBuilder.js 的 _frame）
  */
-export function planOpening({ seed, exit, center }, cell, dir, { half, wall, height, holeHalf, holeHeight }) {
+export function planOpening({ seed, exit, center }, cell, dir, { half, wall, height, holeHalf, holeHeight }, isExitLike = false) {
   // 同一條邊：我的南 / 西邊 = 鄰居的北 / 東邊；兩邊的 u 方向相反
   const isOwn = dir.bit <= 2
   const [i, j] = isOwn ? [cell.i, cell.j] : [cell.i + dir.di, cell.j + dir.dj]
   const rng = createRandom(mixSeed(seed, 5000 + (j * 64 + i) * 2 + (dir.x ? 1 : 0)))
   const isNear = tile => tile && [cell, { i: cell.i + dir.di, j: cell.j + dir.dj }].some(c => c.i === tile.i && c.j === tile.j)
   const isWide = isNear(center)
-  const isExit = isNear(exit) // 出口的門：固定寬度、正中間
+  const isExit = isNear(exit) || isExitLike // 出口的門：固定寬度、正中間（起點背後被堵死的門也一樣）
   const extra = isWide ? WIDE_EXTRA : 0
   const most = isWide || isExit ? 0 : Math.max(0, half - wall - DOOR_MAX - CORNER)
   const door = rng.range(-most, most)

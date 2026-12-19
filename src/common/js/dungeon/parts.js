@@ -16,7 +16,7 @@ export function paint(geometry, color, { matrix = null, isSmooth = false, shade 
   const colors = new Float32Array(pos.count * 3)
   const own = g.getAttribute('shade')
   for (let i = 0; i < pos.count; i++) {
-    const k = (shade ? shade(pos.getX(i), pos.getY(i), pos.getZ(i)) : 1) * (own ? own.getX(i) : 1)
+    const k = (shade ? shade(pos.getX(i), pos.getY(i), pos.getZ(i), i) : 1) * (own ? own.getX(i) : 1)
     colors.set([color.r * k, color.g * k, color.b * k], i * 3)
   }
   g.setAttribute('color', new THREE.BufferAttribute(colors, 3))

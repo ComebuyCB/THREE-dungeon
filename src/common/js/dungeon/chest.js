@@ -6,7 +6,9 @@ import { solid } from './parts.js'
  * 原點在箱子底部中央，+z = 正面（鎖的那面）；寬沿著 x
  * 回傳 { parts: 箱身（合併進圖塊，地板、四面牆有碰撞）, lid: 蓋子的 parts（原點 = 後面上緣的轉軸）, size }
  */
-export const CHEST = { w: 0.9, d: 0.56, h: 0.46, wall: 0.05 }
+export const CHEST = { w: 0.9, d: 0.56, h: 0.46, wall: 0.05 } // 做的時候的大小（放大之前）
+export const CHEST_SCALE = 3 // 整個寶箱放大幾倍（做好再放大，貼圖照放大後的大小投影）
+export const CHEST_SIZE = { w: CHEST.w * CHEST_SCALE, d: CHEST.d * CHEST_SCALE, h: CHEST.h * CHEST_SCALE } // 放大後的大小
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z)
 const at = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z)
@@ -15,9 +17,10 @@ export function chestParts(rng) {
   const { w, d, h, wall } = CHEST
   const parts = []
   const tone = () => rng.range(0.85, 1.1)
-  const iron = (g, isSolid = false) => parts.push(['iron', solid(g, { tone: tone() * 0.85 }), isSolid])
-  const steel = g => parts.push(['steel', solid(g, { tone: tone() })])
-  const dark = g => parts.push(['iron', solid(g, { tone: 0.15 })]) // 鑰匙孔：很暗的鐵
+  const S = CHEST_SCALE
+  const iron = (g, isSolid = false) => parts.push(['iron', solid(g.scale(S, S, S), { tone: tone() * 0.85 }), isSolid])
+  const steel = g => parts.push(['steel', solid(g.scale(S, S, S), { tone: tone() })])
+  const dark = g => parts.push(['iron', solid(g.scale(S, S, S), { tone: 0.15 })]) // 鑰匙孔：很暗的鐵
 
   // 箱身：底板、四面鐵板（各自是凸包，打開後東西放得進去）
   iron(new THREE.BoxGeometry(w, wall, d).translate(0, wall / 2 + 0.05, 0), true)
@@ -54,8 +57,8 @@ export function chestParts(rng) {
   const lid = []
   const R = d / 2
   const flat = 0.62
-  const lidIron = g => lid.push(['iron', solid(g, { tone: tone() * 0.85 })])
-  const lidSteel = g => lid.push(['steel', solid(g, { tone: tone() })])
+  const lidIron = g => lid.push(['iron', solid(g.scale(S, S, S), { tone: tone() * 0.85 })])
+  const lidSteel = g => lid.push(['steel', solid(g.scale(S, S, S), { tone: tone() })])
   const arch = new THREE.CylinderGeometry(R, R, w, 18, 1, false, 0, Math.PI).rotateZ(Math.PI / 2) // 軸沿著 x、拱往上
   lidIron(arch.scale(1, flat, 1).translate(0, 0.012, R))
   lidIron(new THREE.BoxGeometry(w, 0.024, d).translate(0, 0.012, R)) // 蓋子的底板（打開時看得到裡面）
@@ -63,9 +66,9 @@ export function chestParts(rng) {
   // 前面垂下來的扣片（蓋住鎖板的上半）
   lidSteel(new THREE.BoxGeometry(0.08, 0.12, 0.016).translate(0, -0.03, d + 0.02))
   lidSteel(new THREE.SphereGeometry(0.012, 8, 6).translate(0, 0.0, d + 0.03))
-  return { parts, lid, size: { ...CHEST } }
+  return { parts, lid, size: { ...CHEST_SIZE } }
 }
 
 /** 寶箱裡面放東西的地方（箱子的座標） */
-export const CHEST_INSIDE = V(0, 0.1 + 0.005, 0)
-export const CHEST_LID = at(0, CHEST.h, -CHEST.d / 2) // 蓋子轉軸的位置
+export const CHEST_INSIDE = V(0, (0.1 + 0.005) * CHEST_SCALE, 0)
+export const CHEST_LID = at(0, CHEST_SIZE.h, -CHEST_SIZE.d / 2) // 蓋子轉軸的位置

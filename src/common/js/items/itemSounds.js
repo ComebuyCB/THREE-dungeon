@@ -93,6 +93,11 @@ export class ItemSounds {
     this._noise({ type: 'lowpass', from: 700, to: 150, q: 0.7, length: 0.18, gain: 0.6, delay: 0.62 })
   }
 
+  /** 在牆上刻記號：石頭刮兩下 */
+  scratch() {
+    ;[0, 0.16].forEach(delay => this._noise({ type: 'bandpass', from: 2600, to: 1500, q: 1.4, length: 0.13, gain: 0.3, attack: 0.1, delay }))
+  }
+
   /** 踩到陷阱石塊：石頭慢慢往下陷的摩擦聲，最後咚一聲卡住 */
   trap(length = 1.6) {
     this._noise({ type: 'lowpass', from: 380, to: 160, q: 1.2, length, gain: 0.45, attack: 0.35 })

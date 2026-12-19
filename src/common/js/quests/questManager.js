@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { gateParts, LECTERN_SLOTS } from '../dungeon/shrines.js'
-import { CHEST_INSIDE, CHEST_LID } from '../dungeon/chest.js'
+import { CHEST_INSIDE, CHEST_LID, CHEST_SCALE } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { createMotes } from './motes.js'
@@ -9,7 +9,7 @@ import { createMotes } from './motes.js'
 const FILL_TIME = 5 // 裝聖水、土要按住幾秒
 const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成完成任務才能開）
 const CHEST_TIME = 3 // 打開寶箱要按住幾秒
-const CHEST_SWING = { length: 0.7, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
+const CHEST_SWING = { length: 1.1, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
 const TRAP_SINK = 1.6 // 陷阱石塊踩下去，花幾秒陷到底
 const GATE_RISE = { length: 3.4, height: 4.1, delay: 0.1 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起
 
@@ -107,7 +107,7 @@ export class QuestManager {
     const sources = this.sources.filter(s => !s.isUsed)
     sources.forEach(s => {
       s.use = held === 'emptyBottle' ? s.fill : null
-      s.name = s.use ? s.title : `${s.title}（手上要拿空瓶）`
+      s.name = s.title // 不寫要拿什麼（教學、自己探索）：能用的時候名字會亮起來
     })
     const chests = this.chests.filter(c => !c.isOpen).map(c => c.target)
     return [...slots, ...sources, ...chests, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : [])]
@@ -230,13 +230,15 @@ export class QuestManager {
     chest.target = {
       name: '寶箱',
       position: feature.position,
-      aim: 0.55,
-      cover: 0.6,
+      aim: 0.55 * CHEST_SCALE * 0.8,
+      cover: 0.6 * CHEST_SCALE,
+      range: 3.5,
       use: {
         name: '打開寶箱',
         time: CHEST_TIME,
         run: () => {
           chest.isOpen = true
+          this._fillChest(chest) // 蓋子還關著的時候就放進去：打開時東西已經在裡面，不會看到它突然冒出來
           this.sounds?.chest()
         },
       },
@@ -271,20 +273,20 @@ export class QuestManager {
     trap.mesh.matrix.copy(trap.feature.matrix).multiply(new THREE.Matrix4().makeTranslation(0, -drop, 0))
   }
 
-  /** 蓋子往後翻（先快後慢，最後輕輕彈一下）；翻開一半時裡面的東西出現 */
+  /** 寶箱裡的東西：放在箱底，橫著排開 */
+  _fillChest(chest) {
+    chest.contents.forEach((type, k) => {
+      const p = CHEST_INSIDE.clone().add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22 * CHEST_SCALE, 0, 0)).applyMatrix4(chest.feature.matrix)
+      this.itemManager.add(type, p, Math.random() * Math.PI * 2)
+    })
+  }
+
+  /** 蓋子往後翻（先快後慢，最後輕輕彈一下） */
   _swingLid(chest, delta) {
-    const before = chest.time
     chest.time = Math.min(CHEST_SWING.length, chest.time + delta)
     const t = chest.time / CHEST_SWING.length
     const ease = 1 - (1 - t) ** 3 + Math.sin(t * Math.PI) * 0.04
     chest.lid.matrix.copy(chest.hinge).multiply(new THREE.Matrix4().makeRotationX(-ease * CHEST_SWING.angle))
-    const half = CHEST_SWING.length * 0.4
-    if (before < half && chest.time >= half) {
-      chest.contents.forEach((type, k) => {
-        const p = CHEST_INSIDE.clone().add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22, 0, 0)).applyMatrix4(chest.feature.matrix)
-        this.itemManager.add(type, p, Math.random() * Math.PI * 2)
-      })
-    }
   }
 
   /** 柵欄往上拉：順順的，起步、停下時慢一點；高過頭頂就可以通過 */

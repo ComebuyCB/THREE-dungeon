@@ -31,6 +31,8 @@ npx serve .
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
 | Q | 輕輕丟出手上的物件；在背包裡 = 丟掉指著的物件 |
 | E | 開關背包（遊戲不暫停，可以邊走邊開） |
+| F | 在前面的牆或地板刻一個記號（迷路時用；小地圖上也看得到） |
+| O | 除錯用：小地圖切換成整張地圖 |
 | P | 除錯用的自由視角：WASD 往看的方向飛、空白鍵上、C 下、Shift 加速，穿過任何東西、全部圖塊都畫、沒有霧；再按一次回到原本站的地方 |
 | 1 ~ 5 | 選背包的一格，拿著那格的物件（空的就是空手）；滾輪也可以切換 |
 | Esc | 背包開著 = 關背包；否則開選單（遊戲暫停）、再按一次回到遊戲；「重新開始」換一個新的地下城，「設定」可以調畫質（低 / 中 / 高）、滑鼠靈敏度、亮度、音量 |
@@ -51,9 +53,11 @@ npx serve .
 | `src/common/js/dungeon/monuments.js` | 雕像（騎士、鐵甲騎士、祈禱的修士、拿書的修士）、墓碑、鏟子 |
 | `src/common/js/dungeon/shrines.js` | 雕像前面的水池、書台桌與魔法書；出口的樓梯、鐵柵欄 |
 | `src/common/js/dungeon/hall.js` | 中央大廳：大水池（池底發光）、斷掉的石柱、掉下來的天花板石塊 |
-| `src/common/js/dungeon/waterfall.js` | 中央大廳的瀑布：落下的水柱、石堆、不規則的淺水、水花（shader 讓水流動） |
+| `src/common/js/dungeon/tree.js` | 中央大廳的大樹：樹幹、樹根、天花板上面的樹枝與樹冠 |
+| `src/common/js/dungeon/water.js` | 中央大廳的水：滴水的水窪、天花板的水滴與水花（shader 算落下與濺起） |
+| `src/common/js/dungeon/rain.js` | 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花（高度圖 + 每個畫面在 JS 裡算） |
 | `src/common/js/dungeon/chest.js` | 鐵寶箱的模型（箱身、可以打開的蓋子） |
-| `src/common/js/dungeon/signs.js` | 門口旁邊刻的方位字（N、E、S、W，斷斷續續的刻痕） |
+| `src/common/js/dungeon/wallMarks.js` | 玩家按 F 在牆上、地上刻的記號 |
 | `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
 | `src/common/js/dungeon/torchShadows.js` | 火的影子：手上的火把、最後丟出去的火把投下真的影子（設定面板「陰影」） |
 | `src/common/js/render/postEffects.js` | 環境遮蔽（GTAO）：角落、牆腳、東西貼地的地方變暗（目前預設關掉） |
@@ -77,7 +81,7 @@ npx serve .
 | `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光 |
 | `src/common/js/ui/loadingScreen.js` | 載入進度條 |
 | `src/common/js/player/firstPersonController.js` | 第一人稱移動與碰撞 |
-| `src/common/js/ui/minimap.js` | 左上角小地圖 |
+| `src/common/js/ui/minimap.js` | 左上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 任務地點 / 任務道具 / 記號；O 切換整張地圖 |
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
 | `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |

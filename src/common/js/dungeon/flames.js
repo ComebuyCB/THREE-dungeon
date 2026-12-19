@@ -57,7 +57,7 @@ export class Flames {
   /** flameScale = 大小倍率（0 = 不畫）；isVisible(cell) = 圖塊看不看得到 */
   update(time, flameScale, isVisible) {
     this.uniforms.time.value = time
-    const sizes = this.torches.map(torch => (isVisible(torch.cell) ? torch.size * flameScale : 0))
+    const sizes = this.torches.map(torch => (isVisible(torch.cell) ? torch.size * flameScale * (torch.level ?? 1) : 0)) // level = 點燃、熄滅時慢慢變大、變小
     this.meshes.forEach(mesh => {
       const { info, base } = mesh.geometry.attributes
       mesh.userData.list?.forEach((f, k) => {

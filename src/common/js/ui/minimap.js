@@ -2,7 +2,10 @@ import { DIRS } from '../dungeon/layout.js'
 
 /**
  * Minimap：左上角的小地圖（北在上、東在右）
- * 每個圖塊畫成一個房間、有開口的邊畫出通道（位置跟洞口一樣）；標上圖塊編號；玩家是一個指向面向的三角形
+ * - 平常（local）：以玩家為中心，只畫進去過的圖塊（走進一個圖塊就整塊點亮，一直留著）；
+ *   跟它們相通、還沒進去過的圖塊畫成深色（可以去、還沒去過），其他的一律不畫
+ *   紅點 = 地上的紅藥水、白圈 = 任務的地點、黃點 = 任務的道具（鐵劍、空瓶、聖水瓶、土壤瓶）、白色叉叉 = 玩家自己刻的記號
+ * - 除錯（full，按 O 切換）：整張地圖、圖塊編號、全部的點
  */
 export class Minimap {
   constructor(options) {
@@ -11,8 +14,14 @@ export class Minimap {
       padding: 6,
       roomColor: 'rgba(214, 176, 120, .28)',
       currentColor: 'rgba(232, 184, 112, .55)',
+      unknownColor: 'rgba(70, 56, 40, .55)', // 相通、還沒進去過的圖塊
+      exitColor: 'rgba(150, 200, 255, .6)', // 出口（進去過）：淡藍色
+      exitUnknownColor: 'rgba(150, 200, 255, .25)', // 出口（相通、還沒進去過）：半透明的淡藍色
       wallColor: 'rgba(232, 184, 112, .65)',
       playerColor: '#ffd59a',
+      view: 6.6, // 平常的小地圖看得到幾個圖塊寬
+      wall: 1.125, // 牆厚（TileBuilder 的 wall）
+      holeHalf: 1.5, // 洞口半寬（TileBuilder 的 holeHalf）
     }
 
     // 1. merge options
@@ -28,37 +37,106 @@ export class Minimap {
 
     // 4. setup runtime state
     this.layout = null
+    this.isFull = false // 除錯用：整張地圖
+    this.explored = new Set() // 進去過的圖塊
   }
 
   // public
 
   setLayout(layout) {
     this.layout = layout
+    this.explored = new Set()
   }
 
-  /** 重畫：player = { x, z, yaw }（世界座標）；current = 玩家所在的圖塊 */
-  draw(player, current) {
+  /** 切換整張地圖（除錯） */
+  toggle() {
+    this.isFull = !this.isFull
+  }
+
+  /**
+   * 重畫
+   * @param {{ x: number, z: number, yaw: number }} player 世界座標
+   * @param {object} current 玩家所在的圖塊
+   * @param {{ potions: object[], quests: object[], items: object[], marks: object[] }} dots 世界座標的 { x, z }
+   */
+  draw(player, current, dots = {}) {
+    if (!this.layout) return
+    if (current) this.explored.add(current)
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+    if (this.isFull) this._drawFull(player, current, dots)
+    else this._drawLocal(player, current, dots)
+  }
+
+  // internal
+
+  /** 以玩家為中心：進去過的圖塊照實際大小畫（牆的厚度留空，洞口打開）；點只畫在進去過的圖塊裡 */
+  _drawLocal(player, current, dots) {
+    const { ctx, canvas, layout } = this
+    const { tileSize } = layout
+    const W = canvas.width
+    const H = canvas.height
+    const s = W / (tileSize * this.view) // 每公尺幾像素
+    const at = (x, z) => [W / 2 - (x - player.x) * s, H / 2 - (z - player.z) * s]
+    const half = tileSize / 2
+    const inner = half - this.wall
+    const reach = tileSize * (this.view / 2 + 1)
+    const { size } = layout
+    const next = new Set() // 跟進去過的圖塊相通、還沒進去過的
+    this.explored.forEach(c => DIRS.forEach(d => {
+      const other = c.mask & d.bit ? layout.cells[(c.j + d.dj) * size + c.i + d.di] : null
+      if (other && !this.explored.has(other)) next.add(other)
+    }))
+    layout.cells.forEach(c => {
+      const isKnown = this.explored.has(c)
+      if ((!isKnown && !next.has(c)) || Math.abs(c.x - player.x) > reach || Math.abs(c.z - player.z) > reach) return
+      ctx.fillStyle = c.isExit ? (isKnown ? this.exitColor : this.exitUnknownColor) : !isKnown ? this.unknownColor : c === current ? this.currentColor : this.roomColor
+      const [x0, y0] = at(c.x + inner, c.z + inner)
+      ctx.fillRect(x0, y0, inner * 2 * s, inner * 2 * s)
+      // 洞口：從房間一直畫到圖塊的邊（鄰居畫另一半）
+      DIRS.forEach(d => {
+        if (!(c.mask & d.bit)) return
+        const { door, extra } = c.openings[d.key]
+        const w = this.holeHalf + extra
+        const point = (dist, u) => at(c.x + d.x * dist + d.z * u, c.z + d.z * dist - d.x * u)
+        const corners = [point(inner - 0.05, door - w), point(half + 0.05, door + w)]
+        const xs = corners.map(p => p[0])
+        const ys = corners.map(p => p[1])
+        ctx.fillRect(Math.min(...xs), Math.min(...ys), Math.abs(xs[1] - xs[0]), Math.abs(ys[1] - ys[0]))
+      })
+    })
+    const isInExplored = p => {
+      const i = Math.round(-p.x / tileSize)
+      const j = Math.round(p.z / tileSize)
+      return [...this.explored].some(c => c.i === i && c.j === j)
+    }
+    const known = Object.fromEntries(Object.entries(dots).map(([k, list]) => [k, list.filter(isInExplored)]))
+    this._drawDots(known, at, 1)
+    ctx.strokeStyle = this.wallColor
+    ctx.strokeRect(0.5, 0.5, W - 1, H - 1)
+    this._drawPlayer(W / 2, H / 2, player.yaw)
+  }
+
+  /** 整張地圖（除錯）：每個圖塊一個房間、有開口的邊畫出通道；標上圖塊編號；全部的點 */
+  _drawFull(player, current, dots) {
     const { ctx, canvas, layout, padding } = this
-    if (!layout) return
     const { size, tileSize } = layout
     const cell = (canvas.width - padding * 2) / size
     // 格子 (i, j) 的左上角：i 往東 = 往右、j 往北 = 往上
     const origin = (i, j) => [padding + i * cell, padding + (size - 1 - j) * cell]
-    ctx.clearRect(0, 0, canvas.width, canvas.height)
-
     layout.cells.forEach(c => {
       const [x, y] = origin(c.i, c.j)
       const inset = cell * 0.14
       const lane = cell * 0.08
       const most = cell / 2 - inset - lane // 通道最多偏到房間的邊
-      ctx.fillStyle = c === current ? this.currentColor : this.roomColor
+      ctx.fillStyle = c.isExit ? this.exitColor : c === current ? this.currentColor : this.roomColor
       ctx.fillRect(x + inset, y + inset, cell - inset * 2, cell - inset * 2)
       // 通道：北 = 上、東 = 右、南 = 下、西 = 左
       DIRS.forEach(d => {
         if (!(c.mask & d.bit)) return
         // 洞口沿著牆偏多少：畫面的右 = 東 = -x、下 = 南 = -z
-        const u = (c.openings[d.key].door / tileSize) * cell
-        const wide = lane * (c.openings[d.key].extra ? 2 : 1) // 出口的門兩倍寬
+        const { door, extra, isGone } = c.openings[d.key]
+        const u = (door / tileSize) * cell
+        const wide = isGone ? cell / 2 - inset : lane * (extra ? 2 : 1) // 中央大廳的門兩倍寬；沒有牆的門整面
         const mid = cell / 2 - wide + Math.max(-most, Math.min(most, d.x ? d.x * u : -d.z * u))
         if (d.key === 'N') ctx.fillRect(x + mid, y, wide * 2, inset)
         if (d.key === 'S') ctx.fillRect(x + mid, y + cell - inset, wide * 2, inset)
@@ -69,26 +147,58 @@ export class Minimap {
       ctx.font = '9px sans-serif'
       ctx.fillText(String(c.n), x + 2, y + 9)
     })
-
-    // 外框
     ctx.strokeStyle = this.wallColor
     ctx.strokeRect(padding - 0.5, padding - 0.5, cell * size + 1, cell * size + 1)
+    // 世界座標 → 畫面（東 = -x）
+    const at = (wx, wz) => [padding + (-wx / tileSize + 0.5) * cell, padding + (size - 1 - wz / tileSize + 0.5) * cell]
+    this._drawDots(dots, at, 0.7)
+    this._drawPlayer(...at(player.x, player.z), player.yaw)
+  }
 
-    // 玩家：世界座標 → 格子座標（東 = -x）
-    const gi = -player.x / tileSize
-    const gj = player.z / tileSize
-    const px = padding + (gi + 0.5) * cell
-    const py = padding + (size - 1 - gj + 0.5) * cell
-    // 面向：世界前方 (-sin yaw, -cos yaw) → 畫面（右 = 東 = -x、下 = 南 = -z）：往右 sin yaw、往下 cos yaw
-    const angle = Math.atan2(Math.cos(player.yaw), Math.sin(player.yaw))
+  _drawDots({ potions = [], quests = [], items = [], marks = [] }, at, scale) {
+    const { ctx } = this
+    const dot = (p, color, r) => {
+      const [x, y] = at(p.x, p.z)
+      ctx.fillStyle = color
+      ctx.beginPath()
+      ctx.arc(x, y, r * scale, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.lineWidth = 1.5
+    quests.forEach(p => {
+      const [x, y] = at(p.x, p.z)
+      ctx.strokeStyle = 'rgba(255, 255, 255, .9)'
+      ctx.beginPath()
+      ctx.arc(x, y, 5 * scale, 0, Math.PI * 2)
+      ctx.stroke()
+    })
+    marks.forEach(p => {
+      const [x, y] = at(p.x, p.z)
+      const r = 3.5 * scale
+      ctx.strokeStyle = 'rgba(240, 236, 226, .95)'
+      ctx.beginPath()
+      ctx.moveTo(x - r, y - r)
+      ctx.lineTo(x + r, y + r)
+      ctx.moveTo(x + r, y - r)
+      ctx.lineTo(x - r, y + r)
+      ctx.stroke()
+    })
+    potions.forEach(p => dot(p, '#e0403a', 3))
+    items.forEach(p => dot(p, '#ffd84a', 3))
+    ctx.lineWidth = 1
+  }
+
+  /** 玩家：指向面向的三角形。面向：世界前方 (-sin yaw, -cos yaw) → 畫面（右 = 東 = -x、下 = 南 = -z） */
+  _drawPlayer(px, py, yaw) {
+    const { ctx } = this
     ctx.save()
     ctx.translate(px, py)
-    ctx.rotate(angle)
+    ctx.rotate(Math.atan2(Math.cos(yaw), Math.sin(yaw)))
     ctx.fillStyle = this.playerColor
     ctx.beginPath()
-    ctx.moveTo(6, 0)
-    ctx.lineTo(-4, 4)
-    ctx.lineTo(-4, -4)
+    ctx.moveTo(7, 0)
+    ctx.lineTo(-5, 5)
+    ctx.lineTo(-5, -5)
     ctx.closePath()
     ctx.fill()
     ctx.restore()

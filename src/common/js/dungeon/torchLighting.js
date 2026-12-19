@@ -112,7 +112,7 @@ export class TorchLighting {
         data[o] = x
         data[o + 1] = y
         data[o + 2] = z
-        data[o + 3] = intensity * torch.power * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) + (torch.isBlue ? 1000 : 0) // 負的 = 營火、火盆（閃動比較大）；加 1000 = 藍火
+        data[o + 3] = intensity * torch.power * (torch.level ?? 1) * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) + (torch.isBlue ? 1000 : 0) // 負的 = 營火、火盆（閃動比較大）；加 1000 = 藍火
       })
     })
     map.needsUpdate = true
@@ -125,7 +125,8 @@ function holeRects(cell) {
   DIRS.filter(d => cell.mask & d.bit).forEach(d => {
     const wall = d.x ? (d.x < 0 ? 0 : 1) : d.z < 0 ? 2 : 3
     const way = d.x ? -d.x : d.z // 牆的 u 方向是世界座標的正或負
-    data[wall] = way * cell.openings[d.key].door + (cell.openings[d.key].extra ? 1000 : 0) // 加了 1000 = 出口的門（兩倍寬）
+    const { door, extra, isGone } = cell.openings[d.key]
+    data[wall] = way * door + (isGone ? 3000 : extra ? 1000 : 0) // 加了 1000 = 中央大廳的門（兩倍寬）；3000 = 整面牆都沒有
     cell.openings[d.key].holes.forEach((h, k) => {
       data.set([(way * (h.u0 + h.u1)) / 2, (h.y0 + h.y1) / 2, (h.u1 - h.u0) / 2, (h.y1 - h.y0) / 2], 4 + (wall * HOLES_PER_SIDE + k) * 4)
     })
@@ -173,8 +174,10 @@ float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lS
   vec4 y = lY + ( pY - lY ) * t;
   vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
   vec4 door = wall == 0 ? doors.xxyy : doors.zzww;
-  vec4 isWide = step( vec4( 500.0 ), door );
+  vec4 isGone = step( vec4( 2500.0 ), door ); // 整面牆都沒有：光全部穿過去
+  vec4 isWide = step( vec4( 500.0 ), door ) - isGone;
   vec4 open = ( 1.0 - smoothstep( 1.7, 2.6, abs( side - door + isWide * 1000.0 ) - isWide * 1.5 ) ) * ( 1.0 - smoothstep( ${(DOOR_HEIGHT + 0.2).toFixed(2)}, ${(DOOR_HEIGHT + 0.7).toFixed(2)}, y ) ); // 洞口的邊緣參差不齊，所以柔和地過渡
+  open = max( open, isGone );
   if ( isCrossed.x + isCrossed.y > 0.0 ) open.xy = max( open.xy, torchThroughHoles( row, wall, side.xy, y.xy ) );
   if ( isCrossed.z + isCrossed.w > 0.0 ) open.zw = max( open.zw, torchThroughHoles( row, wall + 1, side.zw, y.zw ) );
   vec4 pass = mix( vec4( 1.0 ), open, isCrossed );
