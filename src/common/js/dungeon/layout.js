@@ -158,3 +158,19 @@ export function generateLayout({ size = 5, tileSize = 24, seed = 1, loopChance =
   cells.forEach((cell, k) => Object.assign(cell, { isStart: k === start, isCenter: k === center, isVoid: empty.has(k) }))
   return { size, tileSize, seed, start: cells[start], exit: cells[exit] ?? null, center: cells[center] ?? null, cells }
 }
+
+/**
+ * 教學的固定地圖：2 × 2 四塊，逆時針走到出口：起點（西南）→ 北 → 東北（對角）→ 出口（起點的東邊，門朝北接對角那一塊，樓梯往南出去）
+ *   (0, 0) 起點：北；(0, 1)：南、東；(1, 1)：西、南（接出口）；(1, 0) 出口：北（起點跟出口之間是牆）
+ * 任務的東西固定放（questPlan.js 的 planTutorial）；isTutorial = true
+ */
+export function generateTutorialLayout({ tileSize = 24, seed = 1 } = {}) {
+  const size = 2
+  const masks = [1, 1, 4 | 2, 4 | 8] // 依編號：(0, 0)、(1, 0)、(0, 1)、(1, 1)
+  const cells = masks.map((mask, k) => {
+    const i = k % size
+    const j = Math.floor(k / size)
+    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize, isStart: k === 0, isCenter: false, isVoid: false }
+  })
+  return { size, tileSize, seed, start: cells[0], exit: cells[1], center: null, cells, isTutorial: true }
+}

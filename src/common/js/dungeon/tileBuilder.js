@@ -14,6 +14,7 @@ import { soilGeometry, SOIL_HEIGHT } from './soil.js'
 import { torchParts, bracketParts, sconceParts, brazierParts, campfireParts, TORCH_IN_BRACKET } from './fires.js'
 import { boulderParts, rockParts, blockParts, gravelParts } from './rocks.js'
 import { chestParts, CHEST_SIZE } from './chest.js'
+import { bookshelfParts, bookPileParts, readingDeskParts } from './library.js'
 import { treeParts, TREE, HILL, hillAt } from './tree.js'
 import { puddleParts, dropParts, PUDDLE_Y, GRAVITY } from './water.js'
 import { stone } from './rocks.js'
@@ -185,19 +186,24 @@ export class TileBuilder {
       },
     }
     if (cell.isExit) ctx.exit = this._exitFrame(cell)
-    if (cell.shrine) ctx.shrine = this._planShrine(cell, rng)
+    ctx.shrines = [] // 特殊雕像（一般一塊最多一座；教學的地圖有一塊放兩座：shrine2）
+    ;[cell.shrine, cell.shrine2].filter(Boolean).forEach(kind => ctx.shrines.push({ ...this._planShrine(cell, rng, ctx.shrines.map(s => s.dir)), kind }))
+    ctx.shrine = ctx.shrines[0] ?? null
     const torchPlan = this._planTorches(cell, rng, ctx)
     const extra = rng.fork() // 陷阱石塊（另外一支亂數）
     ctx.trap = this._planTrap(cell, extra, ctx)
     if (ctx.exit) this._buildExit(torchPlan, ctx)
     else DIRS.forEach(dir => this._buildSide(dir, !!(cell.mask & dir.bit) || !!cell.openings?.[dir.key]?.isBlocked, torchPlan.get(dir) ?? [], ctx))
     this._buildGoneCorners(ctx)
+    let count = 0 // 教學（torchPattern = 'half'）：其他的火把輪流點亮、熄滅
     torchPlan.forEach((list, dir) => list.forEach((u, k) => {
-      const isShrine = ctx.shrine?.dir === dir
+      const shrine = ctx.shrines.find(s => s.dir === dir)
+      const isShrine = !!shrine
       const isBlocked = !!cell.openings?.[dir.key]?.isBlocked
-      const isToExit = this._exitDir(cell) === dir
-      const torch = this._buildTorch(this._frame(dir), u, ctx, isShrine ? ctx.shrine.states[k] : isBlocked ? 'dead' : isToExit ? 'lit' : undefined)
-      if (isShrine) ctx.shrine.torches.push(torch)
+      const isToExit = this._exitDir(cell) === dir || cell.litDoor === dir.key
+      const half = cell.torchPattern === 'half' ? (count++ % 2 ? 'dead' : 'lit') : undefined
+      const torch = this._buildTorch(this._frame(dir), u, ctx, isShrine ? shrine.states[k] ?? half : isBlocked ? 'dead' : isToExit ? 'lit' : half)
+      if (isShrine) shrine.torches.push(torch)
     }))
     this._buildProps(ctx)
     this._buildFloor(ctx)
@@ -531,9 +537,10 @@ export class TileBuilder {
   }
 
   /** 特殊雕像放在哪裡：沒有洞口的牆前面，不擋住走道；兩旁各一個火把台 */
-  _planShrine(cell, rng) {
+  _planShrine(cell, rng, used = []) {
     const inner = this.half - this.wall - this.protrude
-    const walls = DIRS.filter(d => !(cell.mask & d.bit))
+    const isBlockedRoom = !!cell.openings?.S?.isBlocked // 起點：背後崩塌的石堆、倒下的鐵柵欄在南半邊
+    const walls = DIRS.filter(d => !(cell.mask & d.bit) && !cell.openings?.[d.key]?.isBlocked && !used.includes(d)) // 起點背後崩塌的牆、已經放了雕像的牆不行
     const paths = this._paths(cell, inner)
     const spot = { dir: walls[0], u: 0 }
     for (let k = 0; k < 400; k++) {
@@ -543,6 +550,7 @@ export class TileBuilder {
       const isClear = [[0, 1], [SHRINE_FRONT, 0.95]].every(([ahead, r]) => {
         const dist = inner - STATUE_RADIUS - ahead
         const [x, z] = [dir.x * dist + dir.z * u, dir.z * dist - dir.x * u]
+        if (isBlockedRoom && z < 1) return false // 起點：放在北半邊（不要壓到石堆、柵欄）
         return paths.every(([a, b]) => distanceToSegment(x, z, a, b) > gap + r)
       })
       if (!isClear) continue
@@ -566,7 +574,7 @@ export class TileBuilder {
    * 每面牆的支數依牆長：16 m 圖塊 1 支、20 ~ 24 m 2 支、28 ~ 32 m 3 支，平均分布、稍微錯開
    * 有洞口的牆避開洞口周圍的碎石（洞口的位置每面牆不同）；16 m 圖塊再隨機多 0 ~ 2 支
    */
-  _planTorches(cell, rng, { shrine }) {
+  _planTorches(cell, rng, { shrines }) {
     const plan = new Map()
     const inner = this.half - this.wall
     const perWall = this.half <= 8 ? 1 : this.half <= 12 ? 2 : 3
@@ -581,7 +589,8 @@ export class TileBuilder {
       if (isClear(dir, u, 0)) plan.set(dir, [...(plan.get(dir) ?? []), u]) // 小圖塊的牆可能被洞口、破洞佔滿：這支就不放
     }
     DIRS.forEach(dir => {
-      if (shrine?.dir === dir) {
+      const shrine = shrines.find(s => s.dir === dir)
+      if (shrine) {
         plan.set(dir, [shrine.u - SHRINE_TORCH, shrine.u + SHRINE_TORCH])
         return
       }
@@ -596,11 +605,16 @@ export class TileBuilder {
     })
     if (perWall === 1) {
       const extra = rng.int(0, 2)
-      rng.shuffle([...DIRS]).filter(dir => dir !== shrine?.dir).slice(0, extra).forEach(dir => put(dir, -Math.sign(plan.get(dir)?.[0] ?? 1) * rng.range(2.5, inner - 1.5)))
+      rng.shuffle([...DIRS]).filter(dir => !shrines.some(s => s.dir === dir)).slice(0, extra).forEach(dir => put(dir, -Math.sign(plan.get(dir)?.[0] ?? 1) * rng.range(2.5, inner - 1.5)))
     }
     if (cell.openings?.S?.isBlocked) plan.set(DIRS[2], [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4]) // 起點背後崩塌的那面牆：門的兩側固定各一支熄滅的火把
     const toExit = this._exitDir(cell)
     if (toExit) plan.set(toExit, [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4]) // 通往出口的門：兩側固定各一支點亮的火把
+    const lead = DIRS.find(d => d.key === cell.litDoor) // 教學：起點前方的門，兩側各一支點亮的火把（洞口偏一邊：跟著洞口中心）
+    if (lead) {
+      const door = cell.openings[lead.key].door
+      plan.set(lead, [door - (this.holeHalf + this.broken + 1.3), door + (this.holeHalf + this.broken + 1.3)].filter(u => Math.abs(u) < inner - 0.75))
+    }
     return plan
   }
 
@@ -1162,12 +1176,18 @@ export class TileBuilder {
     const amount = (kind, base = 1) => !theme ? base : theme === kind ? null : base * 0.2 // null = 主題自己決定
     const many = n => Math.round(n * area * 1.4)
 
+    const CHEST_LID_ROOM = 0.42 // 靠牆的寶箱離牆多遠：蓋子往後翻開才不會插進牆裡（還是不夠的話 questManager.js 會讓蓋子少翻一點）
     /** 寶箱：靠牆、正面朝向室內；contents = 裡面放什麼 */
     const placeChest = (x, z, yaw, contents = ['redPotion']) => {
       const chest = this.props.pick('chest', 4, rng, chestParts)
       if (!place({ ...chest, circles: [-1, 0, 1].map(k => ({ x: k * CHEST_SIZE.w * 0.3, z: 0, r: CHEST_SIZE.d * 0.55, top: CHEST_SIZE.h })) }, x, z, yaw)) return false // 寶箱很大：三個圓沿著長邊
       const matrix = makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })
-      ctx.features.push({ kind: 'chest', position: new THREE.Vector3(0, CHEST_SIZE.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, contents })
+      // 蓋子後面還有多少空間（轉軸到牆面，沿著寶箱的背後方向）：靠牆的寶箱蓋子不能翻太開，不然會插進牆裡
+      const wallFace = this.half - this.wall - this.protrude
+      const [hx, hz] = [x - Math.sin(yaw) * CHEST_SIZE.d / 2, z - Math.cos(yaw) * CHEST_SIZE.d / 2]
+      const [bx, bz] = [-Math.sin(yaw), -Math.cos(yaw)]
+      const lidRoom = Math.min(bx > 1e-3 ? (wallFace - hx) / bx : 9, bx < -1e-3 ? (wallFace + hx) / -bx : 9, bz > 1e-3 ? (wallFace - hz) / bz : 9, bz < -1e-3 ? (wallFace + hz) / -bz : 9)
+      ctx.features.push({ kind: 'chest', position: new THREE.Vector3(0, CHEST_SIZE.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, contents, lidRoom })
       ctx.map.push({ shape: 'chest', x, z, w: CHEST_SIZE.w, d: CHEST_SIZE.d, yaw })
       return true
     }
@@ -1191,9 +1211,8 @@ export class TileBuilder {
     }
 
     // 1. 特殊雕像（任務）：位置在 _planShrine 決定好了
-    if (ctx.shrine) {
-      const { dir, u, torches: beside } = ctx.shrine
-      const statue = this.props.get(`statue_${cell.shrine}`, 0, own => statueParts(cell.shrine, own))
+    ctx.shrines.forEach(({ dir, u, torches: beside, kind }) => {
+      const statue = this.props.get(`statue_${kind}`, 0, own => statueParts(kind, own))
       const dist = inner - STATUE_RADIUS - 0.1
       const matrix = makeMatrix(new THREE.Vector3(dir.x * dist + dir.z * u, 0, dir.z * dist - dir.x * u), { y: yawOf(dir) })
       addProp(statue, matrix)
@@ -1208,10 +1227,10 @@ export class TileBuilder {
       }
       ;[-1, 1].forEach(s => [0, 1, 2].forEach(ahead => clear(s * SHRINE_TORCH, ahead, 0.75)))
       ;[2.9, 4].forEach(ahead => [-1.2, 0, 1.2].forEach(side => clear(side, ahead, 0.7)))
-      ctx.features.push({ kind: cell.shrine, position: statue.focus.clone().applyMatrix4(matrix), matrix, torches: beside })
+      ctx.features.push({ kind, position: statue.focus.clone().applyMatrix4(matrix), matrix, torches: beside })
       const center = new THREE.Vector3().applyMatrix4(matrix)
       ctx.map.push({ shape: 'square', x: center.x, z: center.z, r: STATUE_RADIUS })
-    }
+    })
 
     // 起點（固定房）：背後被堵死的門，大石頭從門口斜斜地堆到快到房間中間；旁邊躺著一片倒下來的鐵柵欄
     if (cell.openings?.S?.isBlocked) this._buildStartRubble(ctx, placed, colliders)
@@ -1372,13 +1391,13 @@ export class TileBuilder {
     // 寶藏（主題）：一面牆前面排一堆寶箱，旁邊倒著一小群骷髏（想偷寶藏的人）；其他房間偶爾有一個寶箱
     if (theme === 'treasure') {
       const wall = rng.pick(DIRS.filter(d => !(cell.mask & d.bit))) ?? rng.pick(DIRS)
-      const dist = inner - CHEST_SIZE.d * 0.6 // 碰撞圓要整個在房間裡
+      const dist = inner - CHEST_SIZE.d * 0.6 - CHEST_LID_ROOM // 碰撞圓要整個在房間裡；離牆遠一點，蓋子才翻得開
       let chests = 0
       for (let u = -inner + CHEST_SIZE.w * 0.6; u < inner - CHEST_SIZE.w * 0.6 && chests < many(2.2); u += CHEST_SIZE.w + rng.range(0.25, 0.6)) {
         if (placeChest(wall.x * dist + wall.z * u, wall.z * dist - wall.x * u, yawOf(wall) + rng.range(-0.12, 0.12))) chests++
       }
       for (let k = many(1); k > 0; k--) tryPlace(30, () => {
-        const p = rng.chance(0.7) ? nearWall(CHEST_SIZE.d * 0.6, 0.2) : anywhere(CHEST_SIZE.w * 0.6)
+        const p = rng.chance(0.7) ? nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15) : anywhere(CHEST_SIZE.w * 0.6)
         return placeChest(p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2))
       })
       // 骷髏：寶箱附近，背靠著牆
@@ -1390,7 +1409,7 @@ export class TileBuilder {
       })
     } else if (!cell.isCenter && !ctx.exit && !theme && rng.chance(0.3)) { // 只有普通房：特殊房的東西很擠，寶箱會被圍住、埋住
       tryPlace(40, () => {
-        const p = nearWall(CHEST_SIZE.d * 0.6, 0.2)
+        const p = nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15)
         if (isByHole(p, CHEST_SIZE.w * 0.5)) return false
         return placeChest(p.x, p.z, yawOf(p.dir) + rng.range(-0.25, 0.25))
       })
@@ -1480,6 +1499,47 @@ export class TileBuilder {
           return place(rng.pick(kinds)(), p.x, p.z, rng.range(0, Math.PI * 2))
         })
       }
+    }
+
+    // 圖書館（主題）：書架沿著牆排（高的：不擋牆上的火把、破洞），書斜桌、破碎的書堆擺滿房間；其他房間偶爾有一堆破書
+    if (theme === 'library') {
+      for (let k = many(4.5); k > 0; k--) {
+        tryPlace(40, () => {
+          const p = nearWall(0.41, 0) // 書架放大了（library.js 的 LIBRARY_SCALE）：深約 0.57 m
+          if (isByHole(p, 1.25)) return false
+          return place(this.props.pick('bookshelf', 8, rng, bookshelfParts), p.x, p.z, yawOf(p.dir))
+        })
+      }
+      for (let k = many(1.8); k > 0; k--) {
+        tryPlace(30, () => {
+          const p = anywhere(0.8)
+          return place(this.props.pick('readingDesk', 6, rng, readingDeskParts), p.x, p.z, rng.chance(0.7) ? Math.round(rng.range(0, 4)) * (Math.PI / 2) + rng.range(-0.15, 0.15) : rng.range(0, Math.PI * 2))
+        })
+      }
+      for (let k = many(3); k > 0; k--) {
+        tryPlace(20, () => {
+          const p = rng.chance(0.5) ? nearWall(0.55, 1.5) : anywhere(0.6)
+          return place(this.props.pick('bookPile', 8, rng, bookPileParts), p.x, p.z, rng.range(0, Math.PI * 2))
+        })
+      }
+      // 再放幾張木桌、碎木板（跟一般房間的一樣）
+      for (let k = many(0.7); k > 0; k--) {
+        tryPlace(25, () => {
+          const p = rng.chance(0.4) ? nearWall(0.6, 0.5) : anywhere(1.3)
+          return place(this.props.pick('table', 12, rng, (own, n) => tableParts(['collapsed', 'toppled', 'whole', 'broken'][n % 4], own)), p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2))
+        })
+      }
+      for (let k = many(0.9); k > 0; k--) {
+        tryPlace(20, () => {
+          const p = rng.chance(0.6) ? nearWall(0.7, 0.8) : anywhere(0.7)
+          return place(this.props.pick('plankPile', 6, rng, plankPileParts), p.x, p.z, rng.range(0, Math.PI * 2))
+        })
+      }
+    } else if (!theme && !cell.isCenter && !ctx.exit && rng.chance(0.25)) {
+      tryPlace(20, () => {
+        const p = nearWall(0.45, 1)
+        return place(this.props.pick('bookPile', 8, rng, bookPileParts), p.x, p.z, rng.range(0, Math.PI * 2))
+      })
     }
 
     // 5. 崩塌的碎石堆：靠牆或在角落，大小石頭堆成一堆，夾著幾片掉下來的天花板石板

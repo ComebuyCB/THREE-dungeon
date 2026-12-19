@@ -12,7 +12,7 @@ const CLICK_TIME = 0.3 // 比這個短算點一下（秒）：左鍵點一下 = 
 const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力
 const THROW = { max: 2, speed: [7.5, 21] } // 投擲：按住左鍵超過 CLICK_TIME 開始蓄力，max 秒蓄滿；丟出去的速度（公尺 / 秒）
 const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
-const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'], skeleton: ['skeleton'] } // near → 圖塊的 spots 是哪幾種
+const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'], skeleton: ['skeleton'], shelf: ['shelf'], libraryBook: ['shelf', 'desk'] } // near → 圖塊的 spots 是哪幾種
 
 /**
  * ItemManager：可以互動的遊戲物件（跟地下城的擺設分開，地下城只負責場景）
@@ -118,6 +118,7 @@ export class ItemManager {
     const list = placements.flatMap(p => (p.tile in cells[0] ? cells.filter(cell => cell[p.tile]).map(cell => ({ ...p, tile: cell.n })) : p))
     list.forEach(placement => {
       for (let k = placement.count ?? 1; k > 0; k--) {
+        if (placement.chance !== undefined && !rng.chance(placement.chance)) continue // 偶爾才有
         const position = this._findPlace(placement, rng)
         if (position) this.add(placement.type, position, rng.range(0, Math.PI * 2))
         else console.warn('[ItemManager] 找不到空位', placement)
@@ -206,6 +207,34 @@ export class ItemManager {
     const { type } = this.held
     this.changeHeld('emptyBottle', 'pour')
     this.onPour?.(type)
+  }
+
+  /** 彈指的技能：點亮 cell 這一塊所有的火把（牆上的、插著的、地上的、手上的）與篝火、火盆；回傳點亮幾個 */
+  igniteCell(cell) {
+    let count = 0
+    const at = item => (item === this.held ? this.camera : item.object).position
+    this.dungeon.torches.filter(t => t.cell === cell && t.prop && !t.isLit && !t.isTaken && !t.isFixed).forEach(t => {
+      this._change(this._takeTorch(t), 'torch') // 牆上熄滅的：換成插在火把台上的物件再點燃（跟一般點燃一樣）
+      count++
+    })
+    this.items.filter(item => item.type === 'deadTorch' && (item.body || item.bracket || item === this.held) && this.dungeon.getCell(at(item).x, at(item).z) === cell).forEach(item => {
+      if (item === this.held) this.changeHeld('torch', 'relight')
+      else this._change(item, 'torch')
+      count++
+    })
+    this.dungeon.torches.filter(t => t.cell === cell && !t.prop && t.isLit === false).forEach(fire => {
+      this.onFireLit?.(fire)
+      count++
+    })
+    if (count) this._setTarget(null)
+    return count
+  }
+
+  /** 物件換成另一種（書台桌讀完書：瓶子變空瓶） */
+  changeItem(item, type) {
+    if (item === this.held) this.changeHeld(type, 'change')
+    else this._change(item, type)
+    this.onChange?.()
   }
 
   /** 史萊姆用：地上（有物理、沒插著）離 (x, z) r 公尺以內、高度 top 以下的瓶子 */

@@ -54,10 +54,10 @@
     <!-- 是否教學：剛開啟頁面、按「遊戲教學」時顯示 -->
     <div class="index_start-box index_ask" role="dialog" aria-labelledby="askTitle">
       <h2 id="askTitle" class="index_settings-title">遊戲教學</h2>
-      <p class="index_ask-text">要先玩一次教學嗎？<br>會開一張小地圖，照著左邊的指引學操作，<br>全部做完就換成正式的地下城。</p>
+      <p class="index_ask-text">是否進入教學？</p>
       <div class="index_settings-actions">
-        <button class="index_start-sub js-ask-yes" type="button">是，開始教學</button>
-        <button class="index_start-sub js-ask-no" type="button">否，直接開始</button>
+        <button class="index_start-sub js-ask-yes" type="button">是</button>
+        <button class="index_start-sub js-ask-no" type="button">否</button>
       </div>
     </div>
 
@@ -97,6 +97,7 @@
     <li><kbd>右鍵</kbd>撿起、交換、放置</li>
     <li><kbd>點右鍵</kbd>對準目標開始讀條：點火、裝水、開啟（再點一下中斷）</li>
     <li><kbd>F</kbd>在牆上、地上刻記號</li>
+    <li><kbd>X</kbd>彈指：點亮這一區所有的火把（讀過書台桌上的書之後）</li>
     <li class="index_keys-group">其他</li>
     <li><kbd>E</kbd>開啟／關閉背包</li>
     <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
@@ -125,6 +126,8 @@
 
   <!-- 快捷列與背包（bagWindow.js）：格子由程式產生 -->
   <div class="index_hotbar js-hotbar"></div>
+  <!-- 學會的技能（快捷列左邊）：按鍵、名稱；用過之後冷卻（變暗、由上往下退去、倒數秒數） -->
+  <div class="index_skills js-skills"></div>
   <div class="index_bag js-bag">
     <div class="index_bag-box" role="dialog" aria-label="背包">
       <h2 class="index_bag-title">背包</h2>
@@ -138,6 +141,7 @@
   <!-- 準心（附近有可以互動的東西時半透明，看得到時變白色，平常不顯示）、按住滑鼠的讀條、對準的東西的名字（itemManager.js） -->
   <div class="index_aim js-aim"></div>
   <div class="index_hold js-hold"><span></span><i></i></div>
+  <div class="index_toast js-toast" aria-live="polite"></div>
   <p class="index_prompt is_hide js-prompt"></p>
 
   <!-- 正上方：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->

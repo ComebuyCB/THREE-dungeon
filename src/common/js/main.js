@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { generateLayout, DIRS } from './dungeon/layout.js'
+import { generateLayout, generateTutorialLayout, DIRS } from './dungeon/layout.js'
 import { DOOR_MAX } from './dungeon/openings.js'
 import { createDungeonMaterials, setMoss } from './dungeon/textures.js'
 import { createWaterMaterials, WATER_UNIFORMS } from './dungeon/water.js'
@@ -18,6 +18,7 @@ import { SettingsPanel } from './ui/settingsPanel.js'
 import { MenuSettings } from './ui/menuSettings.js'
 import { LoadingScreen, nextFrame } from './ui/loadingScreen.js'
 import { Tutorial } from './ui/tutorial.js'
+import { SnapHand } from './skills/snapHand.js'
 import { BagWindow } from './ui/bagWindow.js'
 import { QuestPanel } from './ui/questPanel.js'
 import { ItemManager } from './items/itemManager.js'
@@ -32,6 +33,7 @@ import { QUALITY } from './quality.js'
 const ESCAPE_TIME = 5
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
 // 快抬到平視時（turn 之後）轉向房間正中央；拿出 1 號火把花 drawTime 秒，剛好在可以動的那一刻（定點前 early 秒）拿好；開場時快捷列沒有選任何一格
+const SKILL_COOLDOWN = 10 // 技能用過之後幾秒才能再用
 const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 0.5, early: 0.1 }
 
 /**
@@ -79,17 +81,18 @@ class DungeonGame {
         { type: 'redPotion', tile: 'needsBarrel', near: 'brokenBarrel' }, // 標記的圖塊（questPlan.js）各一瓶
         { type: 'redPotion', tile: 'needsSkeleton', near: 'skeleton' },
         { type: 'redPotion', tile: 'nearest', near: 'tomb' },
+        { type: 'magicBook', tile: 'isLibrary', near: 'libraryBook' }, // 圖書館：書架上或書斜桌上一本華麗書本
+        { type: 'redPotion', tile: 'isLibrary', near: 'shelf', count: 2, chance: 0.5 }, // 圖書館：書架上偶爾有紅藥水
       ],
       bag: [{ type: 'torch' }, { type: 'redPotion', count: 2 }], // 一開始背包裡有什麼：1 支火把、2 瓶紅藥水
       // 教學的小地圖：一邊幾塊、物件、背包
+      // 教學的固定地圖（layout.js 的 generateTutorialLayout）：起點前面地上 2 瓶藥水；背包：1 號熄滅的火把（一開始拿在手上）、2 號藥水 × 2
       tutorialMap: {
-        size: 2,
         items: [
-          { type: 'redPotion', tile: 1, near: { east: 0.7, north: 2.2 } },
-          { type: 'redPotion', tile: 1, near: { east: -0.7, north: 2.4 } },
-          { type: 'redPotion', tile: 1, near: { east: 0, north: 2.8 } },
+          { type: 'redPotion', tile: 1, near: { east: 0.8, north: 3.2 } },
+          { type: 'redPotion', tile: 1, near: { east: -0.8, north: 3.4 } },
         ],
-        bag: [{ type: 'redPotion', count: 3 }, { type: 'deadTorch' }],
+        bag: [{ type: 'deadTorch' }, { type: 'redPotion', count: 2 }],
       },
       // 可以在右側設定面板調整的值（預設值；面板改過的值存在瀏覽器，優先使用）
       settings: {
@@ -280,7 +283,9 @@ class DungeonGame {
         this.torchLights.lightFire(fire)
         if (fire.name === '篝火' || fire.name === '火盆') this.campfireSounds.sources.push({ position: fire.position, cell: fire.cell })
       },
-      onPour: type => this.slimes.pour(type), // 聖水、土壤灑出去（聖水噴到史萊姆就有效）
+      onPour: type => {
+        this.slimes.pour(type) // 聖水、土壤灑出去（聖水噴到史萊姆就有效）
+      },
       onFireOut: fire => {
         this.dungeon.putOutFire(fire)
         this.torchLights.takeTorch(fire)
@@ -308,12 +313,23 @@ class DungeonGame {
         this.holdEl.classList.toggle('is_ready', mark > 0 && ratio >= mark)
       },
       onAction: name => {
-        this.tutorial.complete(name)
+        this.tutorial.complete(name === 'swap' ? 'pick' : name) // 手上有東西時撿起來（交換）也算撿起來
         if (name === 'drink' && this.stats) this.stats.drinks++ // 結算：喝了幾瓶
       },
     })
     this.questPanel = new QuestPanel()
     // 史萊姆（monsters/slimes.js）：倒數剩 7:00 以下，在夠暗、離玩家 20 m 以外的地方從地板竄出來
+    // 彈指（讀過書台桌上的書才會）：左手彈一下，點亮這一塊所有的火把
+    this.snapHand = new SnapHand({
+      scene: this.scene,
+      camera: this.camera,
+      applyLight: materials => this.torchLights.applyTo(materials),
+      onSnap: () => {
+        this.itemSounds.snap()
+        const cell = this.dungeon.getCell(this.player.position.x, this.player.position.z)
+        if (cell) this.itemManager.igniteCell(cell)
+      },
+    })
     this.slimes = new Slimes({
       scene: this.scene,
       dungeon: this.dungeon,
@@ -325,6 +341,7 @@ class DungeonGame {
       sounds: this.itemSounds,
       items: this.itemManager,
       canSee: (from, to) => !this._isWallBetween(from, to),
+      onCleanse: () => this.tutorial.complete('cleanse'),
     })
     this.quests = new QuestManager({
       scene: this.scene,
@@ -334,11 +351,24 @@ class DungeonGame {
       sounds: this.itemSounds,
       onProgress: list => this.questPanel.render(list),
       onEscape: () => this.escape(),
+      onLearn: () => this.learn(),
     })
     this.quests.getExtraTargets = held => this.slimes.getTargets(held) // 拿著聖水瓶：對準史萊姆可以灑聖水
     this.itemManager.quests = this.quests
     this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons: createItemIcons(), onAction: name => this.tutorial.complete(name) })
-    this.tutorial = new Tutorial({ player: this.player, onComplete: () => this.regenerate(randomSeed()) })
+    this.tutorial = new Tutorial({
+      player: this.player,
+      onComplete: () => this.regenerate(randomSeed()),
+      onPage: title => {
+        // 對抗：史萊姆固定出現在接著出口的那一塊（對角）正中央
+        if (title !== '對抗' || this.slimes.list.length) return
+        if (!this.inventory.slots.some(item => item?.type === 'holyWater')) this.itemManager.giveItem('holyWater') // 不用再去裝一次聖水
+        const { exit, cells } = this.dungeon.layout
+        const d = DIRS.find(d => exit.mask & d.bit)
+        const room = cells.find(c => c.i === exit.i + d.di && c.j === exit.j + d.dj)
+        this.slimes.spawnAt(room.x, room.z)
+      },
+    })
     this.minimapCanvas = document.querySelector(this.minimapEl)
     this.minimap = new Minimap({ canvas: this.minimapCanvas })
 
@@ -442,6 +472,7 @@ class DungeonGame {
       this.player.lock()
       if (e.code === 'KeyQ') this.itemManager.release(true)
       if (e.code === 'KeyF' && this.wallMarks.carve(this.camera)) this.itemSounds.scratch()
+      if (e.code === 'KeyX') this._useSkill('snap')
       if (hotkey >= 0) this.itemManager.select(hotkey)
     })
     document.addEventListener('keyup', e => {
@@ -498,7 +529,6 @@ class DungeonGame {
     this.isAsking = true
     this.isFirstAsk = isFirst
     this.isPaused = true
-    this.askNoEl.textContent = isFirst ? '否，直接開始' : '否，回到選單'
     this.startScreenEl.classList.add('is_asking')
   }
 
@@ -525,6 +555,52 @@ class DungeonGame {
     this.lightLevel = total
     const live = this.slimes.list.filter(s => s.state === 'live').length
     el.textContent = isFlying ? '' : `亮度 ${total.toFixed(2)}（火 ${count} 支${count ? `，最近 ${nearest.toFixed(1)} m` : ''}）　環境光 ${this.ambientLight.intensity.toFixed(2)}\n史萊姆 ${live} 隻：${this.slimes.status}`
+  }
+
+  /** 讀了書台桌上的書：學會技能（暫時的內容）：體力無限、X 彈指點亮這一塊所有的火把 */
+  learn() {
+    this.skills.snap = { key: 'X', name: '彈指', cooldown: SKILL_COOLDOWN, time: 0 }
+    this.player.isTireless = true
+    this._renderSkills()
+    this.itemSounds.chime()
+    this.showToast('學會了新的技能！\n體力無限：可以一直跑步\nX：彈指，點亮這一區所有的火把')
+  }
+
+  /** 用技能（學會了、沒在冷卻）：彈指 = 左手彈一下，點亮這一塊所有的火把 */
+  _useSkill(id) {
+    const skill = this.skills[id]
+    if (!skill || skill.time > 0 || !this.snapHand.play()) return
+    skill.time = skill.cooldown
+  }
+
+  /** 快捷列左邊的技能欄：[按鍵 名稱]；冷卻中變暗、倒數秒數 */
+  _renderSkills() {
+    const el = (this.skillsEl ??= document.querySelector('.js-skills'))
+    const list = Object.values(this.skills ?? {})
+    if (el.children.length !== list.length) el.innerHTML = list.map(s => `<div class="index_skill"><kbd>${s.key}</kbd><span>${s.name}</span><i></i><b></b></div>`).join('')
+    list.forEach((skill, k) => {
+      const row = el.children[k]
+      row.classList.toggle('is_cooling', skill.time > 0)
+      row.style.setProperty('--cool', skill.time / skill.cooldown)
+      row.lastElementChild.textContent = skill.time > 0 ? Math.ceil(skill.time) : ''
+    })
+  }
+
+  /** 技能冷卻倒數（遊戲暫停時不倒數） */
+  _updateSkills(delta) {
+    const list = Object.values(this.skills ?? {}).filter(s => s.time > 0)
+    if (!list.length) return
+    list.forEach(s => (s.time = Math.max(0, s.time - delta)))
+    this._renderSkills()
+  }
+
+  /** 畫面中間偏上的提示，seconds 秒後淡出 */
+  showToast(text, seconds = 4) {
+    const el = (this.toastEl ??= document.querySelector('.js-toast'))
+    el.textContent = text
+    el.classList.add('is_on')
+    clearTimeout(this.toastTimer)
+    this.toastTimer = setTimeout(() => el.classList.remove('is_on'), seconds * 1000)
   }
 
   /**
@@ -765,8 +841,8 @@ class DungeonGame {
   async _generate(seed, from = 0, isTutorial = false) {
     const progress = ratio => this.loading.set(from + (1 - from) * ratio, '堆砌石牆')
     this.currentSeed = seed
-    const { size, items, bag } = isTutorial ? this.tutorialMap : { size: this.layout.size, items: this.items, bag: this.bag }
-    const layout = generateLayout({ ...this.layout, size, seed })
+    const { items, bag } = isTutorial ? this.tutorialMap : { items: this.items, bag: this.bag }
+    const layout = isTutorial ? generateTutorialLayout({ ...this.layout, seed }) : generateLayout({ ...this.layout, seed })
     await this.dungeon.build(layout, ratio => progress(ratio * 0.8))
     this.torchLights.setTorches(this.dungeon.torches, layout)
     this.torchSounds.setSources(this.dungeon.torches.filter(t => t.isLit !== false && !t.isTaken && !t.name).map(t => ({ position: t.position, cell: t.cell }))) // 牆上點著的火把（有 name 的是篝火、火盆）
@@ -806,8 +882,17 @@ class DungeonGame {
     this.timerEl.classList.toggle('is_hide', isTutorial)
     this.isTutorialMap = isTutorial
     this.slimes?.reset()
+    this.skills = {} // 學會的技能（讀書台桌上的書）：名稱 → { key, name, cooldown, time = 剩下的冷卻秒數 }；每座新的地下城重新學
+    this.player.isTireless = false
+    this._renderSkills()
     this._updateTimer(0)
     this.itemManager.spawn(items, bag)
+    if (isTutorial) {
+      // 教學：一開始拿著 1 號的火把（熄滅的）
+      this.itemManager.selected = 0
+      this.itemManager.syncHand()
+      this.bagWindow?.render()
+    }
     if (this.intro) {
       // 開場：快捷列一格都不選（空手），拿出火把時才選 1 號
       this.itemManager.selected = -1
@@ -916,6 +1001,8 @@ class DungeonGame {
     WATER_UNIFORMS.time.value += delta // 水滴、雨
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
+    this.snapHand.update(this.isPlaying ? delta : 0)
+    if (this.isPlaying) this._updateSkills(delta)
     this.slimes.update(delta, { isActive: this.isPlaying && !this.escapeTime && !isFlying, timeLeft: this.timeLeft, canSpawn: !this.isTutorialMap, isVisible })
     this._updateStamina()
     if (!this.isTimerStarted && this.isPlaying && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isTimerStarted = true

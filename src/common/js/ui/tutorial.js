@@ -6,49 +6,48 @@ const GROUPS = [
   {
     title: '移動',
     steps: [
-      { id: 'move', keys: 'W A S D', text: '走動，滑鼠環顧四周' },
-      { id: 'run', keys: 'Shift', text: '切換奔跑，再按一次或停下就變回走路（消耗體力）' },
+      { id: 'move', keys: 'W A S D', text: '走動，用滑鼠環顧四周' },
+      { id: 'run', keys: 'Shift', text: '切換奔跑；再按一次或停下就變回走路（會消耗體力）' },
       { id: 'jump', keys: '空白鍵', text: '跳躍' },
-      { id: 'crouch', keys: 'C', text: '蹲下慢行，再按一次站起' },
-    ],
-  },
-  {
-    title: '手持物品',
-    steps: [
-      { id: 'hotkey', keys: '1 ～ 5', text: '切換手上的物品（也可用滾輪）' },
-      { id: 'swing', keys: '點左鍵', text: '揮擊' },
-      { id: 'throw', keys: '按住左鍵', text: '蓄力投擲，按越久丟越遠' },
-      { id: 'toss', keys: 'Q', text: '放下手上的物品' },
-      { id: 'drink', keys: '按住右鍵', text: '喝下手上的藥水（放開即中斷）' },
+      { id: 'crouch', keys: 'C', text: '蹲下慢慢走，再按一次站起來' },
     ],
   },
   {
     title: '互動',
     steps: [
-      { id: 'pick', keys: '右鍵', text: '空手對準地上的藥水，撿起來' },
-      { id: 'swap', keys: '右鍵', text: '手上有物品時對準另一個，直接交換' },
-      { id: 'takeTorch', keys: '右鍵', text: '對準牆上的火把，取下來' },
-      { id: 'putTorch', keys: '右鍵', text: '拿著火把對準空的火把台，插回去' },
-      { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準火源，讀條完成即點燃（再點一下中斷）' },
+      { id: 'pick', keys: '右鍵', text: '對準地上的藥水，撿起來' },
+      { id: 'drink', keys: '按住右鍵', text: '喝下手上的藥水，喝完會留下空瓶' },
+      { id: 'toss', keys: 'Q', text: '把手上的東西放到地上' },
+      { id: 'takeTorch', keys: '右鍵', text: '對準牆上的火把，拿下來' },
+      { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準燒著的火，讀條跑完就點燃' },
+      { id: 'swing', keys: '點左鍵', text: '揮擊' },
+      { id: 'throw', keys: '按住左鍵', text: '蓄力投擲，按越久丟越遠' },
+      { id: 'hotkey', keys: '1 ～ 5', text: '切換手上的東西（也可以用滾輪）' },
     ],
   },
   {
     title: '背包',
     steps: [
-      { id: 'bag', keys: 'E', text: '開啟／關閉背包' },
-      { id: 'bagTake', keys: '右鍵', text: '指著物品，拿到手上' },
-      { id: 'bagMove', keys: '左鍵', text: '拿起物品，移到別格' },
-      { id: 'bagDrop', keys: 'Q', text: '指著物品，丟棄' },
+      { id: 'bag', keys: 'E', text: '打開、關上背包' },
+      { id: 'bagTake', keys: '右鍵', text: '指著一個東西，拿到手上' },
+      { id: 'bagMove', keys: '左鍵', text: '拿起東西，移到別格' },
+      { id: 'bagDrop', keys: 'Q', text: '指著一個東西，丟掉' },
+    ],
+  },
+  {
+    title: '對抗',
+    steps: [
+      { id: 'cleanse', keys: '按住右鍵', text: '史萊姆出現在通往出口的房間！拿著聖水瓶（背包裡有一瓶），把聖水灑向牠消滅牠' },
     ],
   },
 ]
-const STEPS = GROUPS.flatMap(g => g.steps)
 const MOVE_DISTANCE = 2 // 走（跑）多遠才算學會（公尺）
 const END_DELAY = 2.5 // 全部做完後停多久才結束（秒）
+const NEXT_DELAY = 1.2 // 一頁做完後停多久才換下一頁（秒）
 
 /**
- * Tutorial：教學的指引清單（左邊），做完的打勾、整行變綠色；不用照順序做
- * 全部做完後等一下呼叫 onComplete
+ * Tutorial：教學的指引（左邊），漸進式：一次一頁（移動 → 互動 → 背包 → 對抗），標題寫「遊戲教學 1 / 4」
+ * 這一頁的做完的打勾、整行變綠色（同一頁裡不用照順序做；別頁的動作不算）；一頁做完停一下換下一頁，全部做完後等一下呼叫 onComplete
  */
 export class Tutorial {
   constructor(options) {
@@ -58,6 +57,7 @@ export class Tutorial {
       titleEl: '.js-tutorial-title',
       player: null, // FirstPersonController
       onComplete: null, // () → 全部做完了
+      onPage: null, // (title) → 換到這一頁（main.js：對抗那一頁…）
     }
 
     // 1. merge options
@@ -71,19 +71,7 @@ export class Tutorial {
     // 3. setup DOM cache
     this.el = document.querySelector(def.el)
     this.titleEl = document.querySelector(def.titleEl)
-    const list = document.querySelector(def.listEl)
-    this.rows = new Map(GROUPS.flatMap(({ title, steps }) => {
-      const head = document.createElement('li')
-      head.className = 'index_tutorial-group'
-      head.textContent = title
-      list.appendChild(head)
-      return steps.map(({ id, keys, text }) => {
-        const row = document.createElement('li')
-        row.innerHTML = `<i aria-hidden="true"></i><kbd>${keys}</kbd><span>${text}</span>`
-        list.appendChild(row)
-        return [id, row]
-      })
-    }))
+    this.listEl = document.querySelector(def.listEl)
 
     // 4. setup runtime state
     this.isActive = false
@@ -93,10 +81,7 @@ export class Tutorial {
 
   start() {
     this.isActive = true
-    this.done = new Set()
-    this.moved = { move: 0, run: 0 }
-    this.endTime = END_DELAY
-    this._render()
+    this._setPage(0)
   }
 
   stop() {
@@ -104,14 +89,19 @@ export class Tutorial {
     this._render()
   }
 
-  /** 做了一個動作（不在清單上的、做過的不理） */
+  /** 現在這一頁的名稱（移動、互動、背包、對抗） */
+  get pageTitle() {
+    return GROUPS[this.page]?.title ?? ''
+  }
+
+  /** 做了一個動作（不在這一頁上的、做過的不理） */
   complete(id) {
     if (!this.isActive || !this.rows.has(id) || this.done.has(id)) return
     this.done.add(id)
     this._render()
   }
 
-  /** 每個畫面：走路、跑步、跳躍、蹲下；全部做完後倒數（暫停時 delta = 0，不會倒數） */
+  /** 每個畫面：走路、跑步、跳躍、蹲下；一頁做完後倒數換頁，全部做完後倒數結束（暫停時 delta = 0，不會倒數） */
   update(delta) {
     if (!this.isActive) return
     const { velocity, walkSpeed, isCrouch, isAirborne, riseSpeed } = this.player
@@ -121,21 +111,49 @@ export class Tutorial {
     Object.entries(this.moved).forEach(([id, distance]) => distance > MOVE_DISTANCE && this.complete(id))
     if (isCrouch) this.complete('crouch')
     if (isAirborne && riseSpeed > 0) this.complete('jump')
-    if (this.done.size < STEPS.length) return
-    this.endTime -= delta
-    if (this.endTime > 0) return
+    if (this.done.size < this.rows.size) return
+    this.waitTime -= delta
+    if (this.waitTime > 0) return
+    if (this.page < GROUPS.length - 1) {
+      this._setPage(this.page + 1)
+      return
+    }
     this.stop()
     this.onComplete?.()
   }
 
   // internal
 
+  /** 換到第 page 頁：重畫清單 */
+  _setPage(page) {
+    this.page = page
+    this.done = new Set()
+    this.moved = { move: 0, run: 0 }
+    const isLast = page === GROUPS.length - 1
+    this.waitTime = isLast ? END_DELAY : NEXT_DELAY
+    const { title, steps } = GROUPS[page]
+    this.listEl.innerHTML = ''
+    const head = document.createElement('li')
+    head.className = 'index_tutorial-group'
+    head.textContent = title
+    this.listEl.appendChild(head)
+    this.rows = new Map(steps.map(({ id, keys, text }) => {
+      const row = document.createElement('li')
+      row.innerHTML = `<i aria-hidden="true"></i><kbd>${keys}</kbd><span>${text}</span>`
+      this.listEl.appendChild(row)
+      return [id, row]
+    }))
+    this._render()
+    this.onPage?.(title)
+  }
+
   _render() {
     document.body.classList.toggle('is_tutorial', this.isActive)
     if (!this.isActive) return
-    const isAll = this.done.size === STEPS.length
-    this.titleEl.textContent = isAll ? '教學完成！前往新的地下城…' : `遊戲教學 ${this.done.size} / ${STEPS.length}`
-    this.el.classList.toggle('is_complete', isAll)
+    const isPageDone = this.done.size === this.rows.size
+    const isAll = isPageDone && this.page === GROUPS.length - 1
+    this.titleEl.textContent = isAll ? '教學完成！前往新的地下城…' : `遊戲教學 ${this.page + 1} / ${GROUPS.length}`
+    this.el.classList.toggle('is_complete', isPageDone)
     this.rows.forEach((row, id) => row.classList.toggle('is_done', this.done.has(id)))
   }
 }

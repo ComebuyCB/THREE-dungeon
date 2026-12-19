@@ -34,6 +34,7 @@ export const ITEM_TYPES = {
   ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，對著熄滅的火把按住右鍵可以點燃它。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按住右鍵可以點燃。', ...torch(false) },
+  magicBook: { name: '華麗書本', note: '圖書館裡找到的書，封面上的法陣微微發光，好像藏著什麼魔法。', ...magicBook() },
 }
 
 /**
@@ -185,6 +186,50 @@ function sword() {
       RAPIER.ColliderDesc.cylinder(0.16, 0.018).setTranslation(0, -0.03, 0).setDensity(3500),
     ],
     hold: { position: [0.3, -0.3, -0.52], rotation: [-0.62, -0.25, 0.12], scale: 0.62 },
+  }
+}
+
+/** 華麗書本：深紫色的皮革封面、金色的包角與扣環，中間一顆發光的寶石，外圈一道發光的法陣；原點在中心，平放（封面朝 +y） */
+function magicBook() {
+  const [W, T, D] = [0.24, 0.065, 0.32] // 寬（x）、厚（y）、高（z）
+  const box = (w, h, d, material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material)
+  return {
+    radius: 0.25,
+    bottom: T / 2,
+    aim: 0.25,
+    materials: () => ({
+      leather: new THREE.MeshStandardMaterial({ color: 0x3a1f4a, emissive: 0x0c0414, roughness: 0.7 }),
+      pages: new THREE.MeshStandardMaterial({ color: 0xcdbf9a, roughness: 0.9 }),
+      gold: new THREE.MeshStandardMaterial({ color: 0xc9a24a, emissive: 0x1a1204, roughness: 0.35, metalness: 0.75 }),
+      gem: new THREE.MeshStandardMaterial({ color: 0xb07cff, emissive: 0x7a3cff, emissiveIntensity: 1.4, roughness: 0.15 }),
+      rune: new THREE.MeshBasicMaterial({ color: 0xb98cff, fog: false }),
+    }),
+    build({ leather, pages, gold, gem, rune }) {
+      const group = new THREE.Group()
+      const add = (mesh, x = 0, y = 0, z = 0) => {
+        mesh.position.set(x, y, z)
+        group.add(mesh)
+        return mesh
+      }
+      add(box(W, 0.008, D, leather), 0, T / 2 - 0.004, 0) // 封面
+      add(box(W, 0.008, D, leather), 0, -T / 2 + 0.004, 0) // 封底
+      add(box(0.014, T, D, leather), -W / 2 + 0.007, 0, 0) // 書背
+      add(box(W - 0.02, T - 0.014, D - 0.014, pages), 0.004, 0, 0) // 書頁
+      ;[-1, 1].forEach(sz => [-1, 1].forEach(sx => add(box(0.04, T + 0.004, 0.04, gold), sx * (W / 2 - 0.016), 0, sz * (D / 2 - 0.016)))) // 包角
+      add(box(0.03, T * 0.6, 0.05, gold), W / 2 + 0.006, 0, 0) // 扣環
+      ;[-1, 1].forEach(s => add(box(0.012, 0.004, D - 0.06, gold), s * (W / 2 - 0.04), T / 2 + 0.001, 0)) // 封面兩條金邊
+      add(new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.0035, 6, 40).rotateX(Math.PI / 2), rune), 0, T / 2 + 0.002, 0) // 法陣
+      add(new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.002, 6, 32).rotateX(Math.PI / 2), rune), 0, T / 2 + 0.002, 0)
+      for (let k = 0; k < 6; k++) add(new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.002, 0.05).rotateY((k / 6) * Math.PI * 2).translate(Math.sin((k / 6) * Math.PI * 2) * 0.062, 0, Math.cos((k / 6) * Math.PI * 2) * 0.062), rune), 0, T / 2 + 0.002, 0)
+      add(new THREE.Mesh(new THREE.OctahedronGeometry(0.022).scale(1, 0.55, 1), gem), 0, T / 2 + 0.01, 0) // 寶石
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(W + 0.03, T + 0.02, D + 0.02), new THREE.MeshBasicMaterial({ color: 0xffc46b, side: THREE.BackSide }))
+      frame.name = 'outline'
+      frame.visible = false
+      group.add(frame)
+      return group
+    },
+    shapes: RAPIER => [RAPIER.ColliderDesc.cuboid(W / 2, T / 2, D / 2).setDensity(700)],
+    hold: { position: [0.24, -0.26, -0.5], rotation: [0.9, -0.3, 0.1], scale: 0.8 },
   }
 }
 

@@ -80,8 +80,18 @@ export function lecternParts(rng) {
   const [cover, ...pages] = openBook(0.46, 0.31)
   parts.push(['dirt', solid(cover, { matrix: pose, color: new THREE.Color(0.75, 0.2, 0.85) }), false])
   pages.forEach(g => parts.push(['bone', solid(g, { matrix: pose, tone: 1.1 }), false]))
-  // 發光的文字與法陣（材質 ember 不受光，顏色就是亮度）
-  const glow = g => parts.push(['ember', solid(g, { matrix: pose, color: new THREE.Color(0.12, 0.42, 1.5) }), false])
+  // 發光的文字與法陣：另外做（lecternGlow），學會技能之後要熄掉
+  return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP })), focus: V(0, TABLE_TOP + 0.12, 0) }
+}
+
+/**
+ * 書台桌上魔法書發光的文字與法陣（書台桌的座標，跟 lecternParts 的書同一個位置）；回傳一個幾何（頂點顏色 = 亮度，配不受光的材質）
+ * 跟書台桌分開：questManager.js 自己畫，學會技能之後藏起來
+ */
+export function lecternGlow(rng) {
+  const pose = makeMatrix(V(0, TABLE_TOP + 0.137, -0.005), { x: 0.55 })
+  const list = []
+  const glow = g => list.push(solid(g, { matrix: pose, color: new THREE.Color(0.12, 0.42, 1.5) }))
   for (let r = 0; r < 7; r++) {
     for (let x = -0.185; x < -0.045; ) {
       const size = rng.range(0.008, 0.022)
@@ -91,7 +101,7 @@ export function lecternParts(rng) {
   }
   ;[0.055, 0.04].forEach(r => glow(new THREE.TorusGeometry(r, 0.0022, 4, 28).rotateX(Math.PI / 2).translate(0.112, 0.052, 0)))
   for (let k = 0; k < 3; k++) glow(new THREE.BoxGeometry(0.076, 0.002, 0.003).rotateY((k / 3) * Math.PI).translate(0.112, 0.052, 0))
-  return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP })), focus: V(0, TABLE_TOP + 0.12, 0) }
+  return list
 }
 
 /** 往上的樓梯（原點在最下面一階的前緣、+z = 往上走的方向）與最上面的平台；length 長、rise 高、landing = 平台多長 */

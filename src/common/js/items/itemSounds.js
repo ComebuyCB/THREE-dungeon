@@ -67,6 +67,13 @@ export class ItemSounds {
     this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: v * 0.3 })
   }
 
+  /** 彈指：很短很亮的「啪」（皮膚擦過去 + 拍到掌心） */
+  snap() {
+    this._noise({ type: 'bandpass', from: 2600, to: 1800, q: 1.4, length: 0.035, gain: 0.9, attack: 0.05 })
+    this._noise({ type: 'highpass', from: 4500, q: 0.7, length: 0.02, gain: 0.35, attack: 0.1 })
+    this._tone({ from: 1500, to: 900, length: 0.03, gain: 0.08, attack: 0.05 })
+  }
+
   /** 史萊姆跳一下落地：像水滴的「啵」（往上滑的高音）；volume 0 ~ 1（離越遠越小） */
   squish(volume) {
     if (volume < 0.02) return

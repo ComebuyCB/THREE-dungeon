@@ -254,6 +254,12 @@ export class FirstPersonController {
   /** 體力：跑步減少、休息回復 */
   _updateEnergy(delta, isRun, isResting) {
     const { run, delay, recover, rest } = this.stamina
+    if (this.isTireless) {
+      // 學會技能（書台桌的書）：體力無限
+      this.energy = 1
+      this.isExhausted = false
+      return
+    }
     this.restTime = isRun ? 0 : this.restTime + delta
     if (isRun) this.energy = Math.max(0, this.energy - delta / run)
     else if (this.restTime >= delay) this.energy = Math.min(1, this.energy + (delta / run) * (isResting ? rest : recover)) // 蹲走、靜止回復得比走路快

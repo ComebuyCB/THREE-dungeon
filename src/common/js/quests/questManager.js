@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { gateParts, LECTERN_SLOTS } from '../dungeon/shrines.js'
+import { gateParts, lecternGlow, LECTERN_SLOTS } from '../dungeon/shrines.js'
+import { createRandom } from '../dungeon/random.js'
 import { CHEST_INSIDE, CHEST_LID, CHEST_SCALE } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
@@ -22,13 +23,18 @@ const SOURCES = {
   lifeSoil: { type: 'lifeSoil', name: '有生命氣息的土壤', motes: { color: '#8ce04a', radius: 0.45, height: 1.2, count: 30 } },
 }
 const BOOK_MOTES = { color: '#8a7bff', radius: 0.2, height: 0.9, count: 22 }
+const FILLED = ['redPotion', 'holyWater', 'lifeSoil'] // 有裝東西的瓶子：書台桌左右兩邊都可以放
+const LEARN_TIME = 5 // 書本：按住右鍵幾秒學會技能
+/** 一張書台桌放了土壤瓶、聖水瓶（左右哪一邊都可以）；讀過書（瓶子變空了）也算 */
+const isOffered = lectern => lectern.isRead || ['lifeSoil', 'holyWater'].every(type => lectern.slots.some(s => s.item?.type === type))
+const MAGIC_MOTES = { color: '#c08cff', radius: 0.16, height: 0.85, count: 20 } // 華麗書本：微粒往上飄
 
 /** 左邊的任務清單；count(quests) = 目前完成幾個（即時算，東西拿走就會變少） */
 export const QUESTS = [
   { id: 'sword', text: '將鐵劍放到對的雕像手上', total: 1, count: q => q.slots.filter(s => s.kind === 'ironKnight' && s.item).length },
   { id: 'lifeSoil', text: '取得「生命土壤」', total: 2, count: q => q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length },
   { id: 'holyWater', text: '取得「聖水」', total: 2, count: q => Math.min(2, q.sources.filter(s => s.type === 'holyWater').reduce((sum, s) => sum + s.fills, 0)) }, // 聖水池可以重複裝：算裝了幾瓶
-  { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 2, count: q => q.lecterns.filter(slots => slots.every(s => s.item)).length },
+  { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 2, count: q => q.lecterns.filter(isOffered).length },
 ]
 
 /**
@@ -47,6 +53,7 @@ export class QuestManager {
       sounds: null, // ItemSounds
       onProgress: null, // ([{ id, text, total, count }]) → 進度變了；空陣列 = 這張地圖沒有任務
       onEscape: null, // () → 走上出口的樓梯
+      onLearn: null, // () → 讀了書台桌上的書，學會技能
     }
 
     // 1. merge options
@@ -82,7 +89,7 @@ export class QuestManager {
       if (obj.isPoints || obj.name === 'outline') obj.material.dispose()
     })
     this.group.clear()
-    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], isEscaped: false, counts: '' })
+    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], isEscaped: false, isLearned: false, counts: '' })
     const { features } = this.dungeon
     features.forEach(feature => {
       const { kind } = feature
@@ -93,6 +100,8 @@ export class QuestManager {
       if (kind === 'scholar') this._addLectern(feature)
       if (kind === 'swordKnight' || kind === 'ironKnight') this._addHand(feature)
     })
+    // 華麗書本（itemManager 放好了）：微粒往上飄，跟著書走；拿在手上、收進背包就沒有
+    this.magicBooks = this.itemManager.items.filter(item => item.type === 'magicBook').map(item => ({ item, motes: this._addMotes(MAGIC_MOTES, item.object.position, null) }))
     this._render(true)
   }
 
@@ -106,21 +115,29 @@ export class QuestManager {
 
   /** 可以互動的地方（itemManager.js 用，跟物件一起找對準的是哪一個）；held = 手上物件的種類 */
   getTargets(held) {
-    const slots = this.slots.filter(s => !s.item && s.type === held)
+    const slots = this.slots.filter(s => !s.item && (s.accepts ?? [s.type]).includes(held))
+    slots.forEach(s => s.accepts && (s.name = `放上${ITEM_TYPES[held].name}`))
     const sources = this.sources.filter(s => !s.isUsed)
     sources.forEach(s => {
       s.use = held === 'emptyBottle' ? s.fill : null
       s.name = s.title // 不寫要拿什麼（教學、自己探索）：能用的時候名字會亮起來
     })
     const chests = this.chests.filter(c => !c.isOpen).map(c => c.target)
+    const books = this.lecterns.filter(l => !l.isRead && isOffered(l)).map(l => l.book) // 土壤瓶、聖水瓶都放上去了：書本可以學技能
     const extra = this.getExtraTargets?.(held) ?? [] // 史萊姆（main.js 接上）：拿著聖水瓶可以灑
-    return [...slots, ...sources, ...chests, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : []), ...extra]
+    return [...slots, ...sources, ...chests, ...books, ...(this.gate && !this.gate.isOpen ? [this.gate.target] : []), ...extra]
   }
 
   /** 每個畫面：光點、柵欄、有沒有逃出去、進度；isVisible(cell) = 圖塊看不看得到 */
   update(delta, isVisible) {
     this.uniforms.time.value += delta
-    this.motes.forEach(({ points, cell }) => (points.visible = isVisible(cell)))
+    this.magicBooks?.forEach(({ item, motes }) => {
+      const isOut = !!(item.body || item.slot || item.isSwallowed) && this.itemManager.items.includes(item)
+      motes.cell = isOut ? this.dungeon.getCell(item.object.position.x, item.object.position.z) : null
+      motes.isHidden = !isOut
+      if (isOut) motes.points.position.copy(item.object.position).y -= 0.03
+    })
+    this.motes.forEach(motes => (motes.points.visible = !motes.isHidden && (!motes.cell || isVisible(motes.cell))))
     this.chests.forEach(chest => {
       chest.lid.visible = isVisible(chest.feature.cell)
       if (chest.isOpen && chest.time < CHEST_SWING.length) this._swingLid(chest, delta)
@@ -171,6 +188,7 @@ export class QuestManager {
           this.motes = this.motes.filter(m => m !== source.motes)
         }
         this.itemManager.changeHeld(type)
+        if (isWater) this.itemManager.onAction?.('fill') // 教學：裝聖水
       },
     }
     this.sources.push(source)
@@ -184,11 +202,36 @@ export class QuestManager {
   }
 
   _addLectern({ matrix, position, cell }) {
-    this._addMotes(BOOK_MOTES, position, cell)
-    this.lecterns.push(Object.entries(LECTERN_SLOTS).map(([type, at]) => {
+    const motes = this._addMotes(BOOK_MOTES, position, cell)
+    // 書上發光的文字與法陣（讀過之後熄掉）
+    const glowParts = lecternGlow(createRandom(Math.round(position.x * 100 + position.z * 7)))
+    const glow = new THREE.Mesh(mergeGeometries(glowParts), (this.glowMaterial ??= new THREE.MeshBasicMaterial({ vertexColors: true, fog: false })))
+    glowParts.forEach(g => g.dispose())
+    glow.matrixAutoUpdate = false
+    glow.matrix.copy(matrix).multiply(new THREE.Matrix4().makeTranslation(0, 0, SHRINE_FRONT))
+    this.group.add(glow)
+    const slots = Object.entries(LECTERN_SLOTS).map(([type, at]) => {
       const pose = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(at.x, at.y + 0.008 + ITEM_TYPES[type].bottom, at.z + SHRINE_FRONT))
-      return this._addSlot({ kind: 'scholar', type, matrix: pose, cell, name: `放上${ITEM_TYPES[type].name}`, aim: 0.3, cover: 0.35 })
-    }))
+      return this._addSlot({ kind: 'scholar', type, accepts: FILLED, matrix: pose, cell, name: `放上${ITEM_TYPES[type].name}`, aim: 0.3, cover: 0.35 })
+    })
+    // 書本：土壤瓶、聖水瓶都放上去之後，按住右鍵 LEARN_TIME 秒學會技能（暫時：體力無限、X 彈指點亮火把）
+    const book = { name: '書本', position: position.clone(), cell, aim: 0.35, cover: 0.4 }
+    const lectern = { slots, book, glow, motes, isRead: false }
+    book.use = {
+      name: '學習技能',
+      time: LEARN_TIME,
+      run: () => {
+        // 讀完：兩邊的瓶子變成空瓶、書不再發光、微粒消失
+        lectern.isRead = true
+        this.isLearned = true
+        slots.forEach(s => s.item && this.itemManager.changeItem(s.item, 'emptyBottle'))
+        glow.visible = false
+        motes.points.visible = false
+        this.motes = this.motes.filter(m => m !== motes)
+        this.onLearn?.()
+      },
+    }
+    this.lecterns.push(lectern)
   }
 
   /** ghost = 對準時半透明的形狀，表示可以放這裡 */
@@ -255,7 +298,7 @@ export class QuestManager {
     const hinge = feature.matrix.clone().multiply(CHEST_LID)
     lid.matrix.copy(hinge)
     this.group.add(lid)
-    const chest = { lid, hinge, feature, isOpen: false, time: 0, contents: feature.contents ?? [] }
+    const chest = { lid, hinge, feature, isOpen: false, time: 0, contents: feature.contents ?? [], angle: this._lidAngle(lid, feature.lidRoom ?? 9) }
     chest.target = {
       name: '寶箱',
       position: feature.position,
@@ -311,12 +354,24 @@ export class QuestManager {
     })
   }
 
+  /** 蓋子最多翻幾度：翻開後最往後的那一點不能超過 room（轉軸到牆面的距離，留 4 cm）；最少翻到約 70 度 */
+  _lidAngle(lid, room) {
+    const points = []
+    lid.children.forEach(mesh => {
+      const pos = mesh.geometry.getAttribute('position')
+      for (let i = 0; i < pos.count; i += 3) points.push([pos.getY(i), pos.getZ(i)])
+    })
+    const back = a => Math.max(...points.map(([y, z]) => y * Math.sin(a) - z * Math.cos(a))) // 繞 x 轉 -a 之後往後（-z）多遠
+    for (let a = CHEST_SWING.angle; a > 1.22; a -= 0.03) if (back(a) * 1.04 < room - 0.04) return a
+    return 1.22
+  }
+
   /** 蓋子往後翻（先快後慢，最後輕輕彈一下） */
   _swingLid(chest, delta) {
     chest.time = Math.min(CHEST_SWING.length, chest.time + delta)
     const t = chest.time / CHEST_SWING.length
     const ease = 1 - (1 - t) ** 3 + Math.sin(t * Math.PI) * 0.04
-    chest.lid.matrix.copy(chest.hinge).multiply(new THREE.Matrix4().makeRotationX(-ease * CHEST_SWING.angle))
+    chest.lid.matrix.copy(chest.hinge).multiply(new THREE.Matrix4().makeRotationX(-ease * chest.angle))
   }
 
   /** 柵欄往上拉：順順的，起步、停下時慢一點；高過頭頂就可以通過 */

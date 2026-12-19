@@ -45,6 +45,7 @@ export class Slimes {
       sounds: null, // ItemSounds：squish（跳一下落地的聲音）
       items: null, // ItemManager：bottlesNear、swallow、spitOut、destroy（吞地上的瓶子）
       canSee: null, // (from, to) → 中間沒有牆擋住
+      onCleanse: null, // () → 有一隻被聖水消滅（教學用）
     }
 
     // 1. merge options
@@ -143,6 +144,13 @@ export class Slimes {
     this.cooldown = SPAWN.cooldown
   }
 
+  /** 在 (x, z) 生一隻（教學用：不管亮度、距離、冷卻，竄出來途中變亮也不縮回去） */
+  spawnAt(x, z) {
+    const slime = this._spawn(x, z)
+    slime.isForced = true
+    return slime
+  }
+
   /** 測試用：在玩家前方 distance 公尺（找不到空的地板就近一點、偏一點）生一隻，不管亮度、距離、冷卻；回傳有沒有生出來 */
   spawnInFront(distance = 5) {
     const p = this.player.position
@@ -209,6 +217,7 @@ export class Slimes {
     if (slime.state !== 'live' && slime.state !== 'rise') return
     slime.state = 'splashed'
     slime.time = 0
+    this.onCleanse?.()
   }
 
   // internal
