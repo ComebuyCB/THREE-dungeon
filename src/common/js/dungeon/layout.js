@@ -1,8 +1,10 @@
-import { createRandom } from './random.js'
+import { createRandom, mixSeed } from './random.js'
 
 /** 房間的高度（公尺）：天花板、洞口（洞口上緣高低不平，這是最低的地方）；圖塊、髒污、火把透光共用 */
 export const ROOM_HEIGHT = 5.7
 export const DOOR_HEIGHT = 3.8
+/** 隔牆一面的厚度 = 一般的牆 × 這個比例（1 = 跟一般的牆一樣厚；0.5 = 一半） */
+export const PARTITION_WALL = 1
 
 /**
  * 四個方向（見 SPEC.md「單位與座標」）：北 = +z、東 = -x
@@ -14,6 +16,35 @@ export const DIRS = [
   { key: 'S', bit: 4, x: 0, z: -1, di: 0, dj: -1 },
   { key: 'W', bit: 8, x: 1, z: 0, di: -1, dj: 0 },
 ]
+
+/**
+ * 房間：一塊塊圖塊（10 m）拼成的長方形，同一間的圖塊之間整面牆都沒有（cell.gone，隔牆除外），地板、天花板、牆的石塊連在一起（tileBuilder.js）
+ * 大小（寬 × 長，可以轉向；沒有規定的都是 2 × 2）：中央大廳 4 × 4、起點 3 × 2、出口房 3 × 2 + 樓梯 1 × 2、
+ *   圖書館 3 × 3、墓碑房 2 × 3 / 2 × 4、寶藏房 2 × 3、雕像房 / 石堆房 / 木頭房 2 × 2、普通房 2 × 2（1 ~ 3 間）
+ * 房間可以貼在一起（有一定的機率隔一格），沒有用到的格子當走廊（1 × 1）；一段走廊最多 CORRIDOR_MAX 格連在一起
+ */
+export const GRAVE_SIZES = [[2, 3], [2, 4]] // 墓碑房的大小
+const PLAIN_ROOMS = [1, 3] // 普通房（沒有主題，2 × 2）幾間
+const DEAD_END_KEEP = 0.1 // 死路的走廊留下來的機率（留下來的也少最後一格；其他的拿掉變空地）
+const IRON_FAR = 10 // 雕像房 ↔ 石堆房：至少有兩塊相隔這麼遠（拿劍的雕像、鐵甲騎士；questPlan.js）
+const HALL = 4 // 中央大廳一邊幾塊
+const CORRIDOR_MAX = 4 // 一段走廊（連在一起的走廊格子）最多幾格：房間之間不會繞很遠的路，死路也不會太長
+
+/** 這一塊所在房間的全部圖塊（彈指點亮整間房間；走廊 = 自己一塊） */
+export function roomOf(cell) {
+  return cell.room?.cells ?? [cell]
+}
+
+export const THEME_NAMES = { library: '圖書館', statues: '雕像房', graveyard: '墓碑房', rubble: '石堆房', wood: '木頭房', treasure: '寶藏房' }
+const KIND_NAMES = { hall: '中央大廳', start: '起點房', exit: '出口房', stairs: '出口樓梯', corridor: '走廊', room: '普通房' }
+
+/** 這一塊所在房間的名稱與大小（左上角顯示）：例如「圖書館 3 × 3」、「走廊」 */
+export function roomName(cell) {
+  const room = cell.room
+  if (!room) return '—'
+  const name = (room.kind === 'room' && THEME_NAMES[cell.theme]) || KIND_NAMES[room.kind] || '房間'
+  return room.kind === 'corridor' ? name : `${name} ${room.w} × ${room.h}`
+}
 
 /** 4 種圖塊不轉向時的開口遮罩 */
 export const TILE_TYPES = {
@@ -51,126 +82,369 @@ export function countOpenings(mask) {
 }
 
 /**
- * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、每塊 1 ~ 4 個開口、全部連通
- * 死路（只有 1 個開口，不算出口）最多 deadEnds 處
- * 出發點（start）在最下面一排（4 × 4 以上隨機一塊，更小的在中間）：背後（南邊）一定是地圖的外圈
- * 4 × 4 以上另外有一塊出口（exit，只有 1 個開口），離出發點遠一點；正中央一塊大廳（center，四面都打開），出口不會在它旁邊
- * 5 × 5 以上有 voids 塊空地（isVoid：不生成、進不去，四周的鄰居在那一邊是牆），剩下的圖塊一定全部連通
- * @returns {{ size, tileSize, seed, start: object, exit: object | null, center: object | null, cells: { i, j, n, mask, type, rotation, x, z, isStart, isCenter, isVoid }[] }}
- *   cells 依編號排列（n = j × size + i + 1）；x / z = 圖塊中心的世界座標
+ * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、全部連通
+ * 1. 中央大廳（正中間 4 × 4）、起點（最下面一排 3 × 2）、出口（離起點遠）先放，再放 6 間特殊房、1 ~ 3 間普通房（有時隔一格、有時貼著）
+ * 2. 房間裡面的邊全部打開；其他的格子當走廊。中央大廳四面各一個門，隨機生成樹把全部連起來，再隨機多開幾條（環路）
+ *    - 一段走廊最多 CORRIDOR_MAX 格；連不上的走廊拿掉（空地 isVoid：不生成、進不去）
+ *    - 不能有「2 × 2 四條邊都開著、又不是同一間房間」的地方（看起來像一間大房間中間多一根柱子）：
+ *      兩間貼著的房間，同一邊的門要隔一格；房間同一邊的兩個門通到兩格相鄰的走廊，這兩格走廊之間是牆
+ * 出發點（start）= 起點房最下面一排正中間那一塊（背後的南牆是地圖外圈，有一個被堵死的門）
+ * 出口（exit）= 樓梯（1 × 2）接著出口房的那一格（往外的長樓梯從這一格蓋到下一格，isStairsPart）
+ * 走廊只留連得到的；死路的走廊大部分拿掉（留下來的也少一格），變成空地；中央大廳每一面的門、起點房旁邊都不會是死路；房間不會是死路（至少 2 個門）
+ * @returns {{ size, tileSize, seed, start, exit, center, cells, rooms }}
+ *   cells 依編號排列（n = j × size + i + 1）：{ i, j, n, mask, type, rotation, x, z, isStart, isCenter, isVoid, isStairsPart, gone, room }；x / z = 圖塊中心的世界座標
+ *   room = { id, kind: 'hall' | 'start' | 'exit' | 'stairs' | 'room' | 'corridor', w, h, cells }
  */
-export function generateLayout({ size = 5, tileSize = 24, seed = 1, loopChance = 0.25, voids = 2, deadEnds = 1 } = {}) {
-  const rng = createRandom(seed)
-  const index = (i, j) => j * size + i
+export function generateLayout(options = {}) {
+  const seed = options.seed ?? 1
+  // 放不下、連不起來：換一組亂數再來（最後一次不限制走廊的長度，一定連得起來）
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const plan = planLayout(options, createRandom(attempt ? mixSeed(seed, 5000 + attempt) : seed), attempt < 39)
+    if (plan) return assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300))))
+  }
+  return null
+}
 
-  // 1. 內部的邊：往東（a 的東邊 = b 的西邊）、往北（a 的北邊 = b 的南邊）
+function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isStrict) {
+  const index = (i, j) => j * size + i
+  const ids = new Array(size * size).fill(-1) // 每格屬於哪一個 unit
+  const units = [] // { kind, i0, j0, w, h }
+  const fits = (i0, j0, w, h, gap = 0) => {
+    if (i0 < 0 || j0 < 0 || i0 + w > size || j0 + h > size) return false
+    for (let j = j0 - gap; j < j0 + h + gap; j++) for (let i = i0 - gap; i < i0 + w + gap; i++) if (i >= 0 && j >= 0 && i < size && j < size && ids[index(i, j)] >= 0) return false
+    return true
+  }
+  const put = (kind, i0, j0, w, h) => {
+    for (let j = j0; j < j0 + h; j++) for (let i = i0; i < i0 + w; i++) ids[index(i, j)] = units.length
+    units.push({ kind, i0, j0, w, h })
+    return units.at(-1)
+  }
+  const shapes = list => list.flatMap(([w, h]) => (w === h ? [[w, h]] : [[w, h], [h, w]]))
+  const gap = () => (rng.chance(gapChance) ? 1 : 0) // 房間之間有時隔一格
+
+  // 1. 中央大廳：正中間
+  const hs = Math.min(HALL, size - 4)
+  const h0 = Math.floor((size - hs) / 2)
+  put('hall', h0, h0, hs, hs)
+
+  // 2. 起點：3 × 2（3 那一邊貼著最下面一排）；出發點 = 南牆正中間那一塊（背後是崩塌的入口）
+  const starts = rng.shuffle(Array.from({ length: size - 2 }, (_, i) => [i, 0, 3, 2])).filter(r => fits(...r, 1))
+  if (!starts.length) return null
+  const startRoom = put('start', ...starts[0])
+  const startCell = index(startRoom.i0 + 1, 0)
+  const [sx, sz] = [startRoom.i0 + 1.5, 1]
+
+  // 3. 出口：出口房 3 × 2 + 樓梯 1 × 2，樓梯從出口房 3 那一邊的正中間那一塊往外（跟起點的入口一樣在牆的正中間）；離起點越遠越好
+  const exits = []
+  DIRS.forEach(d => {
+    const [w, h] = d.dj ? [3, 2] : [2, 3]
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
+      if (!fits(i, j, w, h, 1)) continue
+      const [mi, mj] = d.dj ? [i + 1, d.dj > 0 ? j + 1 : j] : [d.di > 0 ? i + 1 : i, j + 1] // 出口房裡接著樓梯的那一塊
+      const [oi, oj, fi, fj] = [mi + d.di, mj + d.dj, mi + d.di * 2, mj + d.dj * 2]
+      if (!fits(oi, oj, 1, 1) || !fits(fi, fj, 1, 1)) continue
+      exits.push({ room: [i, j, w, h], o: [oi, oj], f: [fi, fj], d, far: Math.abs(i + w / 2 - sx) + Math.abs(j + h / 2 - sz) })
+    }
+  })
+  if (!exits.length) return null
+  exits.sort((a, b) => b.far - a.far)
+  const pick = rng.pick(exits.slice(0, Math.max(1, Math.ceil(exits.length * 0.25))))
+  put('exit', ...pick.room)
+  const { d } = pick
+  const [[oi, oj], [fi, fj]] = [pick.o, pick.f]
+  put('stairs', Math.min(oi, fi), Math.min(oj, fj), d.di ? 2 : 1, d.dj ? 2 : 1)
+  const exit = index(oi, oj) // 樓梯的入口（門口兩側的火把、鐵柵欄）
+  const far = index(fi, fj) // 樓梯往上延伸到的那一格
+  const stairsCells = new Set([exit, far])
+
+  // 4. 特殊房（大小固定：圖書館 3 × 3、墓碑房 2 × 3 / 2 × 4、寶藏房 2 × 3、其他 2 × 2），再放 1 ~ 3 間普通房（2 × 2）；剩下的格子當走廊、空地
+  //    雕像房、石堆房要離得夠遠（拿劍的雕像 ↔ 鐵甲騎士至少 IRON_FAR 格）
+  const placeRoom = (sizes, theme = null, test = null) => {
+    const space = gap()
+    for (const g of space ? [1, 0] : [0]) {
+      const spots = []
+      shapes(sizes).forEach(([w, h]) => {
+        for (let j = 0; j + h <= size; j++) for (let i = 0; i + w <= size; i++) if (fits(i, j, w, h, g) && (!test || test(i, j, w, h))) spots.push([i, j, w, h])
+      })
+      if (spots.length) return Object.assign(put('room', ...rng.pick(spots)), { theme })
+    }
+    return null
+  }
+  const cellsOf = u => Array.from({ length: u.w * u.h }, (_, k) => [u.i0 + (k % u.w), u.j0 + Math.floor(k / u.w)])
+  if (!placeRoom([[3, 3]], 'library') || !placeRoom(GRAVE_SIZES, 'graveyard') || !placeRoom([[2, 3]], 'treasure')) return null
+  const statues = placeRoom([[2, 2]], 'statues')
+  if (!statues) return null
+  const isFar = (i, j, w, h) => cellsOf({ i0: i, j0: j, w, h }).some(([a, b]) => cellsOf(statues).some(([c, e]) => Math.abs(a - c) + Math.abs(b - e) >= IRON_FAR))
+  if (!placeRoom([[2, 2]], 'rubble', isFar) || !placeRoom([[2, 2]], 'wood')) return null
+  const plain = rng.int(PLAIN_ROOMS[0], PLAIN_ROOMS[1])
+  for (let k = 0; k < plain; k++) if (!placeRoom([[2, 2]]) && k < PLAIN_ROOMS[0]) return null
+  for (let k = 0; k < size * size; k++) if (ids[k] < 0) put('corridor', k % size, Math.floor(k / size), 1, 1)
+
+  // 5. 邊
   const edges = []
+  const edgeAt = new Map() // 'a,b'（a < b）→ edge
   for (let j = 0; j < size; j++) {
     for (let i = 0; i < size; i++) {
-      if (i + 1 < size) edges.push({ a: index(i, j), b: index(i + 1, j), bitA: 2, bitB: 8, isOpen: false })
-      if (j + 1 < size) edges.push({ a: index(i, j), b: index(i, j + 1), bitA: 1, bitB: 4, isOpen: false })
+      const add = (b, bitA, bitB) => {
+        const edge = { a: index(i, j), b, bitA, bitB, isOpen: false }
+        edges.push(edge)
+        edgeAt.set(`${edge.a},${b}`, edge)
+      }
+      if (i + 1 < size) add(index(i + 1, j), 2, 8)
+      if (j + 1 < size) add(index(i, j + 1), 1, 4)
     }
   }
+  const between = (a, b) => edgeAt.get(a < b ? `${a},${b}` : `${b},${a}`)
   rng.shuffle(edges)
-
-  // 中央大廳：正中間那塊（偶數邊長取偏西南的那塊）
-  const mid = Math.floor((size - 1) / 2)
-  const center = size >= 4 ? index(mid, mid) : -1
-  const start = index(size >= 4 ? rng.int(0, size - 1) : mid, 0)
-  const startI = start % size
-  // 出口：只開一條邊。不能在角落旁邊（角落會只剩 1 個開口），也不能是中央大廳或它的鄰居；在離出發點遠的那幾塊裡挑
-  // 出口的樓梯一路往上、比別的圖塊高，不會被擋住，所以不一定在最外圈
-  const isCorner = (i, j) => (i === 0 || i === size - 1) && (j === 0 || j === size - 1)
-  const far = ([i, j]) => Math.abs(i - startI) + j
-  const allowed = Array.from({ length: size * size }, (_, k) => [k % size, Math.floor(k / size)])
-    .filter(([i, j]) => !DIRS.some(d => isCorner(i + d.di, j + d.dj)) && Math.abs(i - mid) + Math.abs(j - mid) > 1 && index(i, j) !== start)
-  const places = allowed.filter(p => far(p) >= 2) // 離出發點至少 2 格（不用挑最遠的那幾塊）
-  const exit = size >= 4 && places.length ? index(...rng.pick(places)) : -1
-
-  // 空地：不能是出發點、中央大廳（和它四周，大廳四面都要打開）、出口；剩下的要全部連得起來，出口也要有鄰居可以接
-  const empty = new Set()
-  const keep = new Set([start, center, exit, ...DIRS.map(d => index(mid + d.di, mid + d.dj))].filter(k => k >= 0))
-  const neighbors = k => DIRS.map(d => [(k % size) + d.di, Math.floor(k / size) + d.dj]).filter(([i, j]) => i >= 0 && j >= 0 && i < size && j < size).map(([i, j]) => index(i, j))
-  // 出口只有 1 個開口（死路），不能當通道：不經過出口也要全部連得起來，出口旁邊至少要有一塊不是空地
-  const isConnected = () => {
-    const seen = new Set([start])
-    const queue = [start]
-    while (queue.length) neighbors(queue.pop()).forEach(k => !empty.has(k) && k !== exit && !seen.has(k) && (seen.add(k), queue.push(k)))
-    const hasExitDoor = exit < 0 || neighbors(exit).some(k => !empty.has(k))
-    // 只能接到 1 塊（其他都是外圈、空地、出口）的圖塊一定是死路：不能超過 deadEnds 處
-    const forced = seen.size ? [...seen].filter(k => neighbors(k).filter(o => !empty.has(o) && o !== exit).length < 2).length : 0
-    return hasExitDoor && forced <= deadEnds && seen.size === size * size - empty.size - (exit >= 0 ? 1 : 0)
-  }
-  const candidates = rng.shuffle(Array.from({ length: size * size }, (_, k) => k).filter(k => !keep.has(k)))
-  for (const k of candidates) {
-    if (size < 5 || empty.size >= voids) break
-    empty.add(k)
-    if (!isConnected()) empty.delete(k)
-  }
-  const isVoidEdge = edge => empty.has(edge.a) || empty.has(edge.b)
-  edges.splice(0, edges.length, ...edges.filter(edge => !isVoidEdge(edge)))
-  const isExitEdge = edge => edge.a === exit || edge.b === exit
-
-  // 2. 隨機生成樹：保證全部連通（中央大廳的四條邊先接上）
+  const kindOf = k => units[ids[k]].kind
+  const isCorridor = k => kindOf(k) === 'corridor'
   const parent = Array.from({ length: size * size }, (_, k) => k)
   const find = k => (parent[k] === k ? k : (parent[k] = find(parent[k])))
-  const isCenterEdge = edge => edge.a === center || edge.b === center
-  ;[...edges.filter(isCenterEdge), ...edges.filter(edge => !isCenterEdge(edge))].filter(edge => !isExitEdge(edge)).forEach(edge => {
-    const ra = find(edge.a)
-    const rb = find(edge.b)
-    if (ra === rb) return
+  const join = edge => {
+    const [ra, rb] = [find(edge.a), find(edge.b)]
+    if (ra === rb) return false
     parent[ra] = rb
-    edge.isOpen = true
-  })
-
-  // 3. 其他的邊有機率打開：形成環路
-  edges.forEach(edge => {
-    if (!edge.isOpen && !isExitEdge(edge) && rng.chance(loopChance)) edge.isOpen = true
-  })
-  if (exit >= 0) edges.find(isExitEdge).isOpen = true // 已經打亂過，第一條就是隨機的
-
-  // 4. 死路（只有 1 個開口，不算出口）最多 deadEnds 處：多的再打開一條通往鄰居的邊（優先接到另一個死路）
-  const masks = new Array(size * size).fill(0)
-  const openEdge = edge => {
-    edge.isOpen = true
-    masks[edge.a] |= edge.bitA
-    masks[edge.b] |= edge.bitB
+    return true
   }
-  edges.filter(edge => edge.isOpen).forEach(openEdge)
-  const isDead = k => k !== exit && !empty.has(k) && countOpenings(masks[k]) < 2
-  const stuck = new Set() // 打不開別的邊（旁邊都是外圈、空地、出口）
-  for (let dead = rng.shuffle(masks.map((_, k) => k).filter(isDead)); dead.length > deadEnds; dead = dead.filter(isDead)) {
-    const k = dead.find(k => !stuck.has(k)) // 打不開的死路也算在數量裡
-    if (k === undefined) break
-    const closed = edges.filter(edge => !edge.isOpen && !isExitEdge(edge) && (edge.a === k || edge.b === k))
-    const other = edge => (edge.a === k ? edge.b : edge.a)
-    const needy = closed.filter(edge => isDead(other(edge)))
-    if (!closed.length) stuck.add(k)
-    else openEdge(rng.pick(needy.length ? needy : closed))
+  // 走廊：連在一起的走廊（只算走廊之間開著的邊）有幾格
+  const lane = Array.from({ length: size * size }, (_, k) => k)
+  const laneSize = new Array(size * size).fill(1)
+  const findLane = k => (lane[k] === k ? k : (lane[k] = findLane(lane[k])))
+  // 2 × 2 的四條邊都開著、又不是同一間房間：不行（像多了一根柱子）
+  const isPillar = edge => {
+    const [ai, aj, bi, bj] = [edge.a % size, Math.floor(edge.a / size), edge.b % size, Math.floor(edge.b / size)]
+    const sides = ai === bi ? [-1, 1].map(s => [index(ai + s, aj), index(bi + s, bj), ai + s]) : [-1, 1].map(s => [index(ai, aj + s), index(bi, bj + s), aj + s])
+    return sides.some(([c, e, t]) => {
+      if (t < 0 || t >= size) return false
+      const others = [between(edge.a, c), between(edge.b, e), between(c, e)]
+      return others.every(o => o?.isOpen) && new Set([edge.a, edge.b, c, e].map(k => ids[k])).size > 1
+    })
+  }
+  const canOpen = edge => {
+    if (isPillar(edge)) return false
+    if (!isStrict || !isCorridor(edge.a) || !isCorridor(edge.b)) return true
+    const [la, lb] = [findLane(edge.a), findLane(edge.b)]
+    return la === lb || laneSize[la] + laneSize[lb] <= CORRIDOR_MAX
+  }
+  const open = edge => {
+    edge.isOpen = true
+    if (!isCorridor(edge.a) || !isCorridor(edge.b)) return
+    const [la, lb] = [findLane(edge.a), findLane(edge.b)]
+    if (la === lb) return
+    lane[la] = lb
+    laneSize[lb] += laneSize[la]
+  }
+  const isInside = edge => ids[edge.a] === ids[edge.b]
+  edges.filter(edge => isInside(edge) && !stairsCells.has(edge.a)).forEach(edge => {
+    // 同一間房間的圖塊之間：一律打開（不能只開成樹，不然會留下中間的牆）
+    join(edge)
+    open(edge)
+  })
+  const stairsLink = between(exit, far) // 樓梯的兩格：中間沒有牆
+  const stairsEdge = between(exit, index(oi - d.di, oj - d.dj)) // 樓梯 ↔ 出口房
+  ;[stairsLink, stairsEdge].forEach(edge => join(edge) && open(edge))
+  const usable = edges.filter(edge => !isInside(edge) && !stairsCells.has(edge.a) && !stairsCells.has(edge.b))
+  // 中央大廳：四面一定都有門
+  const isHall = k => kindOf(k) === 'hall'
+  DIRS.forEach(dir => {
+    const doors = usable.filter(edge => isHall(edge.a) !== isHall(edge.b) && (isHall(edge.a) ? edge.bitA : edge.bitB) === dir.bit)
+    const door = doors.find(canOpen)
+    if (door && join(door)) open(door)
+  })
+  usable.forEach(edge => !edge.isOpen && canOpen(edge) && join(edge) && open(edge))
+  // 每一間房間（含起點、出口）都要連到中央大廳
+  const hub = find(ids.indexOf(0))
+  if (find(exit) !== hub || units.some(u => !['corridor', 'stairs'].includes(u.kind) && find(index(u.i0, u.j0)) !== hub)) return null
+  // 環路：房間多開幾個門、走廊多接幾條（一樣不能有柱子、走廊不能太長）
+  usable.forEach(edge => {
+    if (edge.isOpen || find(edge.a) !== hub || find(edge.b) !== hub) return
+    const isRoom = !isCorridor(edge.a) || !isCorridor(edge.b)
+    if (rng.chance(loopChance * (isRoom ? 0.35 : 0.5)) && canOpen(edge)) open(edge)
+  })
+
+  // 死路的走廊：先全部拿掉（一格一格往回拿，連不到別的地方的走廊），再挑少數幾條（DEAD_END_KEEP）放回去、但最後一格不放（死路少一格）
+  //   接在中央大廳、起點房的死路一律不放回去（大廳每一面的門、起點的左右兩側都一定通到別的房間）
+  const other = (edge, k) => (edge.a === k ? edge.b : edge.a)
+  const openOf = k => edges.filter(edge => edge.isOpen && (edge.a === k || edge.b === k))
+  const removed = new Set()
+  for (let isChanged = true; isChanged; ) {
+    isChanged = false
+    for (let k = 0; k < size * size; k++) {
+      if (!isCorridor(k) || removed.has(k) || find(k) !== hub) continue
+      if (openOf(k).filter(edge => !removed.has(other(edge, k))).length > 1) continue
+      removed.add(k)
+      isChanged = true
+    }
+  }
+  const seen = new Set()
+  const deadEnds = new Set() // 放回去的死路走廊
+  ;[...removed].forEach(k => {
+    if (seen.has(k)) return
+    const branch = [k]
+    seen.add(k)
+    for (let n = 0; n < branch.length; n++) openOf(branch[n]).map(edge => other(edge, branch[n])).filter(o => removed.has(o) && !seen.has(o)).forEach(o => (seen.add(o), branch.push(o)))
+    const roots = branch.flatMap(c => openOf(c).map(edge => other(edge, c)).filter(o => !removed.has(o)))
+    if (roots.length !== 1 || ['hall', 'start'].includes(kindOf(roots[0])) || !rng.chance(DEAD_END_KEEP)) return
+    branch.filter(c => openOf(c).filter(edge => removed.has(other(edge, c)) || other(edge, c) === roots[0]).length > 1).forEach(c => (removed.delete(c), deadEnds.add(c))) // 末端（只接一邊的）不放
+  })
+  edges.forEach(edge => (removed.has(edge.a) || removed.has(edge.b)) && (edge.isOpen = false))
+  // 中央大廳每一面都要有門通到留下來的地方（那一面的門通到拿掉的死路：改開那一面別的門）
+  for (const dir of DIRS) {
+    const doors = usable.filter(edge => isHall(edge.a) !== isHall(edge.b) && (isHall(edge.a) ? edge.bitA : edge.bitB) === dir.bit)
+    if (doors.some(edge => edge.isOpen)) continue
+    const door = doors.find(edge => {
+      const out = isHall(edge.a) ? edge.b : edge.a
+      return !removed.has(out) && find(out) === hub && canOpen(edge)
+    })
+    if (door) open(door)
+    else if (isStrict) return null
+  }
+  // 房間不會是死路：每一間（樓梯以外）至少 2 個門，通到不是死路的地方；不夠就再開
+  const isMain = k => !removed.has(k) && !deadEnds.has(k) && find(k) === hub
+  for (let id = 0; id < units.length; id++) {
+    if (['corridor', 'stairs'].includes(units[id].kind)) continue
+    const outs = edges.filter(edge => edge.isOpen && (ids[edge.a] === id) !== (ids[edge.b] === id))
+    for (let count = outs.filter(edge => isMain(ids[edge.a] === id ? edge.b : edge.a) || stairsCells.has(edge.a) || stairsCells.has(edge.b)).length; count < 2; count++) {
+      const isDoor = edge => !edge.isOpen && (ids[edge.a] === id) !== (ids[edge.b] === id)
+      const outOf = edge => (ids[edge.a] === id ? edge.b : edge.a)
+      const door = usable.find(edge => isDoor(edge) && isMain(outOf(edge)) && canOpen(edge))
+      if (door) {
+        open(door)
+        continue
+      }
+      // 隔一格拿掉的走廊：門 → 那一格 → 不是死路的地方，兩條一起開、那一格放回來
+      const path = usable.filter(edge => isDoor(edge) && removed.has(outOf(edge)) && canOpen(edge)).map(edge => {
+        const c = outOf(edge)
+        open(edge)
+        const next = usable.find(e => !e.isOpen && (e.a === c || e.b === c) && ids[other(e, c)] !== id && isMain(other(e, c)) && canOpen(e))
+        edge.isOpen = false
+        return next && [edge, next, c]
+      }).find(Boolean)
+      if (path) {
+        removed.delete(path[2])
+        path.slice(0, 2).forEach(open)
+      } else if (isStrict) return null
+      else break
+    }
   }
 
-  // 5. 每塊的種類、轉向、世界座標
-  const cells = masks.map((mask, k) => {
-    const i = k % size
-    const j = Math.floor(k / size)
-    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize }
-  })
-  cells.forEach((cell, k) => Object.assign(cell, { isStart: k === start, isCenter: k === center, isVoid: empty.has(k) }))
-  return { size, tileSize, seed, start: cells[start], exit: cells[exit] ?? null, center: cells[center] ?? null, cells }
+  // 6. 連不上、拿掉的走廊：空地（不生成、進不去）
+  const empty = new Set()
+  for (let k = 0; k < size * size; k++) {
+    if (isCorridor(k) && (find(k) !== hub || removed.has(k))) empty.add(k)
+  }
+  return { size, ids, units, edges, empty, startCell, exit, far }
 }
 
 /**
- * 教學的固定地圖：2 × 2 四塊，逆時針走到出口：起點（西南）→ 北 → 東北（對角）→ 出口（起點的東邊，門朝北接對角那一塊，樓梯往南出去）
- *   (0, 0) 起點：北；(0, 1)：南、東；(1, 1)：西、南（接出口）；(1, 0) 出口：北（起點跟出口之間是牆）
- * 任務的東西固定放（questPlan.js 的 planTutorial）；isTutorial = true
+ * 隔牆：普通房、特殊房（kind = 'room'；固定房不加）裡面留幾道牆（一道 = 兩塊圖塊之間的一整面），至多 (寬 - 1)(長 - 1) - 1 道
+ * （2 × 2 = 0、2 × 3 = 1、2 × 4 = 2、3 × 3 = 3、3 × 4 = 5），0 ~ 至多 隨機；整間還是要走得通（每一塊都連得到）
  */
-export function generateTutorialLayout({ tileSize = 24, seed = 1 } = {}) {
-  const size = 2
-  const masks = [1, 1, 4 | 2, 4 | 8] // 依編號：(0, 0)、(1, 0)、(0, 1)、(1, 1)
+function addPartitions(plan, rng) {
+  const { size, ids, units, edges } = plan
+  units.forEach((unit, id) => {
+    const most = (unit.w - 1) * (unit.h - 1) - 1
+    if (unit.kind !== 'room' || most <= 0) return
+    const cells = []
+    for (let k = 0; k < size * size; k++) if (ids[k] === id) cells.push(k)
+    const inside = edges.filter(edge => ids[edge.a] === id && ids[edge.b] === id)
+    const isConnected = () => {
+      const seen = new Set([cells[0]])
+      const queue = [cells[0]]
+      while (queue.length) {
+        const k = queue.pop()
+        inside.forEach(({ a, b, isOpen }) => {
+          const next = a === k ? b : b === k ? a : -1
+          if (isOpen && next >= 0 && !seen.has(next)) {
+            seen.add(next)
+            queue.push(next)
+          }
+        })
+      }
+      return seen.size === cells.length
+    }
+    let count = rng.int(0, most)
+    rng.shuffle([...inside]).forEach(edge => {
+      if (!count) return
+      edge.isOpen = false
+      if (isConnected()) count--
+      else edge.isOpen = true
+    })
+  })
+  return plan
+}
+
+/** 拼接的結果 → cells、rooms（教學的固定地圖也用這個） */
+function assemble({ size, tileSize, seed }, { ids, units, edges, empty, startCell, exit, far }) {
+  const masks = new Array(size * size).fill(0)
+  edges.filter(edge => edge.isOpen).forEach(edge => {
+    masks[edge.a] |= edge.bitA
+    masks[edge.b] |= edge.bitB
+  })
   const cells = masks.map((mask, k) => {
     const i = k % size
     const j = Math.floor(k / size)
-    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize, isStart: k === 0, isCenter: false, isVoid: false }
+    const kind = units[ids[k]]?.kind
+    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize, isStart: k === startCell, isCenter: kind === 'hall', isVoid: empty.has(k) || ids[k] < 0, isStairsPart: k === far, gone: new Set() }
   })
-  return { size, tileSize, seed, start: cells[0], exit: cells[1], center: null, cells, isTutorial: true }
+  const rooms = units.map(({ kind, w, h, theme = null }, id) => ({ id, kind, w, h, theme, cells: [] }))
+  cells.forEach((cell, k) => {
+    if (cell.isVoid) return
+    const room = rooms[ids[k]]
+    room.cells.push(cell)
+    cell.room = room
+  })
+  cells.forEach(cell => cell.room && DIRS.forEach(d => cell.mask & d.bit && cell.room.cells.some(o => o.i === cell.i + d.di && o.j === cell.j + d.dj) && cell.gone.add(d.key)))
+  // 隔牆（addPartitions）：同一間房間相鄰、中間有牆的兩塊 { a, b }
+  rooms.forEach(room => (room.partitions = []))
+  edges.filter(edge => !edge.isOpen && ids[edge.a] === ids[edge.b] && ids[edge.a] >= 0 && !empty.has(edge.a) && !empty.has(edge.b)).forEach(edge => rooms[ids[edge.a]].partitions.push({ a: cells[edge.a], b: cells[edge.b] }))
+  const center = cells.find(cell => cell.isCenter) ?? null
+  return { size, tileSize, seed, start: cells[startCell], exit: cells[exit] ?? null, center, cells, rooms: rooms.filter(r => r.cells.length) }
+}
+
+/**
+ * 教學的固定地圖（6 × 6 的格子，只用到一部分）：起點房 → 走廊 → 出口房 → 樓梯
+ *   j
+ *   5  .  .  樓 .  .      樓 = 樓梯（1 × 2：(2, 4) 入口、(2, 5) 往上延伸）
+ *   4  .  .  樓 .  .
+ *   3  .  出 出 出 .      出 = 出口房（3 × 2，樓梯在北牆正中間）
+ *   2  .  出 出 出 走     走 = 走廊：(3, 1) → (4, 1) → (4, 2) 接到出口房
+ *   1  起 起 起 走 走     起 = 起點房（3 × 2，出發點在 (1, 0)：南牆正中間）
+ *   0  起 起 起 .  .
+ *      0  1  2  3  4  i
+ * 任務的東西固定放（questPlan.js 的 planTutorial）；isTutorial = true
+ */
+export function generateTutorialLayout({ tileSize = 10, seed = 1 } = {}) {
+  const size = 6
+  const index = (i, j) => j * size + i
+  const ids = new Array(size * size).fill(-1)
+  const units = []
+  const put = (kind, i0, j0, w, h) => {
+    for (let j = j0; j < j0 + h; j++) for (let i = i0; i < i0 + w; i++) ids[index(i, j)] = units.length
+    units.push({ kind, i0, j0, w, h })
+  }
+  put('start', 0, 0, 3, 2)
+  put('exit', 1, 2, 3, 2)
+  put('stairs', 2, 4, 1, 2)
+  ;[[3, 1], [4, 1], [4, 2]].forEach(([i, j]) => put('corridor', i, j, 1, 1))
+  const edges = []
+  const link = ([ai, aj], [bi, bj]) => {
+    const d = DIRS.find(d => ai + d.di === bi && aj + d.dj === bj)
+    const back = DIRS.find(o => o.di === -d.di && o.dj === -d.dj)
+    edges.push({ a: index(ai, aj), b: index(bi, bj), bitA: d.bit, bitB: back.bit, isOpen: true })
+  }
+  // 房間裡面：全部打開
+  units.filter(u => u.kind !== 'corridor').forEach(({ i0, j0, w, h }) => {
+    for (let j = j0; j < j0 + h; j++) for (let i = i0; i < i0 + w; i++) {
+      if (i + 1 < i0 + w) link([i, j], [i + 1, j])
+      if (j + 1 < j0 + h) link([i, j], [i, j + 1])
+    }
+  })
+  link([2, 1], [3, 1])
+  link([3, 1], [4, 1])
+  link([4, 1], [4, 2])
+  link([4, 2], [3, 2])
+  link([2, 3], [2, 4]) // 出口房 → 樓梯
+  const layout = assemble({ size, tileSize, seed }, { ids, units, edges, empty: new Set(), startCell: index(1, 0), exit: index(2, 4), far: index(2, 5) })
+  return { ...layout, isTutorial: true }
 }

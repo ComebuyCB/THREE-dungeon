@@ -98,6 +98,7 @@
     <li><kbd>點右鍵</kbd>對準目標開始讀條：點火、裝水、開啟（再點一下中斷）</li>
     <li><kbd>F</kbd>在牆上、地上刻記號</li>
     <li><kbd>X</kbd>彈指：點亮這一區所有的火把（讀過書台桌上的書之後）</li>
+    <li><kbd>V</kbd>切換第一人稱 / 第三人稱（看得到主角）</li>
     <li class="index_keys-group">其他</li>
     <li><kbd>E</kbd>開啟／關閉背包</li>
     <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
@@ -116,7 +117,11 @@
   </div>
 
   <!-- 體力條（跑步時減少，滿的時候不顯示） -->
-  <div class="index_stamina js-stamina" aria-hidden="true"></div>
+  <!-- 左下角：生命值（還沒有作用）、體力值 -->
+  <div class="index_vitals" aria-hidden="true">
+    <div class="index_vital is_health"><span>生命</span><i class="js-health"></i></div>
+    <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"></i></div>
+  </div>
 
   <!-- 逃生成功 -->
   <div class="index_escape" aria-live="polite">
@@ -126,6 +131,8 @@
 
   <!-- 快捷列與背包（bagWindow.js）：格子由程式產生 -->
   <div class="index_hotbar js-hotbar"></div>
+  <!-- 換物品時：手上物件的名稱（快捷列上面，2 秒後淡出） -->
+  <div class="index_held-name js-held-name"></div>
   <!-- 學會的技能（快捷列左邊）：按鍵、名稱；用過之後冷卻（變暗、由上往下退去、倒數秒數） -->
   <div class="index_skills js-skills"></div>
   <div class="index_bag js-bag">

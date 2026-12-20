@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { generateLayout, generateTutorialLayout, DIRS } from './dungeon/layout.js'
+import { generateLayout, generateTutorialLayout, DIRS, roomName } from './dungeon/layout.js'
 import { DOOR_MAX } from './dungeon/openings.js'
 import { createDungeonMaterials, setMoss } from './dungeon/textures.js'
 import { createWaterMaterials, WATER_UNIFORMS } from './dungeon/water.js'
@@ -19,6 +19,8 @@ import { MenuSettings } from './ui/menuSettings.js'
 import { LoadingScreen, nextFrame } from './ui/loadingScreen.js'
 import { Tutorial } from './ui/tutorial.js'
 import { SnapHand } from './skills/snapHand.js'
+import { ColliderDebug } from './debug/colliderDebug.js'
+import { Avatar } from './character/avatar.js'
 import { BagWindow } from './ui/bagWindow.js'
 import { QuestPanel } from './ui/questPanel.js'
 import { ItemManager } from './items/itemManager.js'
@@ -39,7 +41,7 @@ const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 
 /**
  * DungeonGame：第一人稱走在隨機拼接的地下城裡（規格見 SPEC.md）
  * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「重新開始」換一個新的
- * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出（武器 = 揮砍），Q 丟出，E 背包，1 ~ 5 快捷鍵
+ * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出（武器 = 揮砍），Q 丟出，E 背包，1 ~ 6 快捷鍵
  * - 任務（quests/）：左邊的清單；打開出口的鐵柵欄、走上樓梯 = 逃生成功，看四周 5 秒後換一座新的地下城
  * - 每次開啟都先問要不要教學（ui/tutorial.js）：開一張小地圖，做完換成正式的地下城；選單也可以再玩一次
  * - 從 1 號圖塊（西南角）的中央出發
@@ -63,7 +65,7 @@ class DungeonGame {
       timerEl: '.js-timer',
       qualityEl: '.js-quality',
       seed: null, // null = 網址的 ?seed=，沒有就隨機
-      layout: { size: 5 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
+      layout: { size: 12 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
       fireSoundUrl: './src/sound/torch.wav', // 點燃的火把的燃燒聲（null = 沒有），要走近才聽得到
       moonElevation: 24, // 月亮多高（度）：從出口快爬出去的地方往上看，剛好在洞口裡
@@ -124,12 +126,12 @@ class DungeonGame {
         walkSpeed: 3.5,
         walkStepRate: 2,
         walkStepVolume: 1,
-        runSpeed: 7.2,
+        runSpeed: 7,
         runStepRate: 3.5,
         runStepVolume: 1.25,
         crouchSpeedScale: 0.55, // 走路速度的倍率
         crouchStepRate: 1.5,
-        crouchStepVolume: 0.2,
+        crouchStepVolume: 0.5,
         eyeHeight: 1.8,
         crouchEyeHeight: 1.4, // 蹲著慢走（C）時的眼睛高度（公尺）
         stepHeight: 1, // 可以走上去的石頭高度（公尺）；更高的會擋住
@@ -155,7 +157,7 @@ class DungeonGame {
         hallStyle: 'tree', // 中央大廳：'tree' = 大樹穿過天花板、'pool' = 大水池與斷掉的石柱
         weather: 'rain', // 天氣：'rain' = 下雨（中央大廳的樹縫落下幾滴雨）、'clear' = 晴天
         loopChance: 0.25, // 地下城的環路機率（見 layout.js）
-        tileSize: 24, // 每塊圖塊的大小（公尺）：20、24、28、32（4 的倍數，貼圖才接得上）
+        tileSize: 10, // 每塊圖塊的大小（公尺）：8 ~ 12（房間 = 好幾塊拼起來，1 塊 = 走廊）
       },
     }
 
@@ -180,6 +182,8 @@ class DungeonGame {
     this.askNoEl = document.querySelector(def.askNoEl)
     this.aimEl = document.querySelector(def.aimEl)
     this.staminaEl = document.querySelector(def.staminaEl)
+    this.healthEl = document.querySelector('.js-health')
+    this.health = 1 // 生命值 0 ~ 1（還沒有作用：之後受傷會扣）
     this.timerEl = document.querySelector(def.timerEl)
     this.timeLeft = 0
     this.infoEl = document.querySelector(def.infoEl)
@@ -251,7 +255,7 @@ class DungeonGame {
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => (sounds.paths = paths))
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl } })
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, ...Object.fromEntries([1, 2, 3].map(k => [`clang${k}`, `./src/sound/sword_clang_${k}.wav`])) } }) // 鐵劍打到東西：離線合成的音檔
     this.itemSounds.rustle = () => this.footsteps.rustle() // 裝土壤：跟走在土上一樣的沙沙聲
     this.player = new FirstPersonController({
       onStep: step => this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) }), // 踩在土上：沙沙聲
@@ -343,6 +347,11 @@ class DungeonGame {
       canSee: (from, to) => !this._isWallBetween(from, to),
       onCleanse: () => this.tutorial.complete('cleanse'),
     })
+    // 第三人稱的人物（V 切換）：程式做的探險修士
+    this.avatar = new Avatar({ scene: this.scene, camera: this.camera, player: this.player, itemManager: this.itemManager, snapHand: this.snapHand, applyLight: materials => this.torchLights.applyTo(materials), rayDistance: (from, direction, max) => this.itemManager.physics.distance(from, direction, max) })
+    this.itemManager.avatar = this.avatar
+    // 除錯：碰撞框（設定面板「碰撞框（除錯）」開關）
+    this.colliderDebug = new ColliderDebug({ scene: this.scene, dungeon: this.dungeon, player: this.player, slimes: this.slimes, physics: () => this.itemManager.physics })
     this.quests = new QuestManager({
       scene: this.scene,
       dungeon: this.dungeon,
@@ -381,8 +390,8 @@ class DungeonGame {
     this.settingsPanel.setSeed(this.currentSeed)
     this.menuSettings = new MenuSettings({ game: this })
     this.renderer.setAnimationLoop(() => this._tick())
-    this.ask(true)
     this._finishLoading()
+    this.play() // 一開始直接進遊戲（不問要不要教學）：點畫面鎖定滑鼠
   }
 
   bindEvents() {
@@ -461,7 +470,7 @@ class DungeonGame {
         this.toggleFly()
         return
       }
-      const hotkey = /^(?:Digit|Numpad)([1-5])$/.exec(e.code)?.[1] - 1
+      const hotkey = /^(?:Digit|Numpad)([1-6])$/.exec(e.code)?.[1] - 1
       if (this.isBagOpen) {
         if (e.code === 'KeyQ') this.bagWindow.discardHover()
         if (hotkey >= 0) this.bagWindow.select(hotkey)
@@ -473,6 +482,7 @@ class DungeonGame {
       if (e.code === 'KeyQ') this.itemManager.release(true)
       if (e.code === 'KeyF' && this.wallMarks.carve(this.camera)) this.itemSounds.scratch()
       if (e.code === 'KeyX') this._useSkill('snap')
+      if (e.code === 'KeyV' && !e.repeat) this.toggleView()
       if (hotkey >= 0) this.itemManager.select(hotkey)
     })
     document.addEventListener('keyup', e => {
@@ -566,6 +576,11 @@ class DungeonGame {
     this.showToast('學會了新的技能！\n體力無限：可以一直跑步\nX：彈指，點亮這一區所有的火把')
   }
 
+  /** V：第一人稱 ↔ 第三人稱（看得到主角：character/explorer.js） */
+  toggleView() {
+    this.avatar.isOn = !this.avatar.isOn
+  }
+
   /** 用技能（學會了、沒在冷卻）：彈指 = 左手彈一下，點亮這一塊所有的火把 */
   _useSkill(id) {
     const skill = this.skills[id]
@@ -618,6 +633,17 @@ class DungeonGame {
     const a = dungeon.getCell(from.x, from.z)
     const b = dungeon.getCell(to.x, to.z)
     if (!a || !b || a === b) return false
+    if (a.room && a.room === b.room) {
+      // 同一間房間：只有隔牆（layout.js 的 addPartitions）會擋住；一道隔牆 = 兩塊交界上一整面（長 = 圖塊大小）
+      return a.room.partitions.some(({ a: p, b: q }) => {
+        const isAlongZ = p.x !== q.x // 左右兩塊之間的牆：沿著 z
+        const [m, c] = isAlongZ ? [(p.x + q.x) / 2, (p.z + q.z) / 2] : [(p.z + q.z) / 2, (p.x + q.x) / 2]
+        const [f0, f1, g0, g1] = isAlongZ ? [from.x, to.x, from.z, to.z] : [from.z, to.z, from.x, to.x]
+        if ((f0 - m) * (f1 - m) > 0 || f0 === f1) return false // 沒有穿過牆的那條線
+        const g = g0 + ((g1 - g0) * (m - f0)) / (f1 - f0)
+        return Math.abs(g - c) < half + 0.7 // 在房間裡面斷掉的那頭多伸出一塊（參差不齊，算一半）
+      })
+    }
     const d = DIRS.find(d => a.i + d.di === b.i && a.j + d.dj === b.j)
     if (!d || !(a.mask & d.bit)) return true // 不相鄰、中間是整面牆
     const opening = a.openings?.[d.key]
@@ -768,7 +794,7 @@ class DungeonGame {
     WATER_UNIFORMS.rain.value = s.weather === 'rain' ? 1 : 0
     this.rain.isRaining = s.weather === 'rain'
     if (this.dungeon?.features) this._setWeatherSounds()
-    s.tileSize = Math.max(20, s.tileSize) // 以前存過的 16 m 不再提供
+    s.tileSize = [8, 9, 10, 11, 12].includes(s.tileSize) ? s.tileSize : 10 // 以前存過的 16 ~ 32 m 換成 10 m
     this.layout.tileSize = s.tileSize
   }
 
@@ -783,6 +809,8 @@ class DungeonGame {
   toggleFly(isOn = !this.player.isNoclip) {
     if (isOn === this.player.isNoclip) return
     if (isOn) this.itemManager.stopHold()
+    if (isOn) this.avatar.freeze({ position: this.player.position, yaw: this.player.yaw, pitch: 0 }) // 人物留在原地：飛出去就看得到自己
+    else this.avatar.freeze(null)
     this.player.setNoclip(isOn)
     if (isOn) {
       this._fogDensity = this.scene.fog.density
@@ -849,7 +877,7 @@ class DungeonGame {
     this.campfireSounds.setSources(this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && t.isLit !== false).map(t => ({ position: t.position, cell: t.cell })))
     this._setWeatherSounds()
     this.exitSounds.setSources(this.dungeon.features.filter(f => f.kind === 'moonlight').map(f => ({ position: f.position, cell: f.cell })))
-    const hall = this.dungeon.tiles.find(t => t.cell.isCenter)
+    const hall = this.dungeon.tiles.filter(t => t.cell.isCenter)
     this.rain.setArea(hall, this.dungeon.features.find(f => f.kind === 'rain'))
     this.minimap.setLayout(layout, this.dungeon.tiles)
     const { start } = layout
@@ -867,7 +895,9 @@ class DungeonGame {
       // 一開始：沿著柵欄看向尖刺那一頭（柵欄倒下時尖刺朝房間中央、斜向外側；tileBuilder.js 的 _buildStartRubble）
       const along = grate.yaw + Math.PI
       // 最後：看向房間正中央（柵欄在石堆左邊或右邊，轉的方向自然左右相反）
-      const toCenter = along + wrap(Math.atan2(-(start.x - gx), -(start.z - gz)) - along)
+      const room = start.room?.cells ?? [start] // 出發的房間（好幾塊）：看向整間的中央
+      const [cx, cz] = [room.reduce((a, c) => a + c.x, 0) / room.length, room.reduce((a, c) => a + c.z, 0) / room.length]
+      const toCenter = along + wrap(Math.atan2(-(cx - gx), -(cz - gz)) - along)
       this.player.setPose(gx, gz, along, INTRO.pitch)
       this.player.isFrozen = true
       this.intro = { time: 0, from: along, to: toCenter, isDrawn: false }
@@ -961,6 +991,7 @@ class DungeonGame {
       items: onGround.filter(item => QUEST_ITEMS.includes(item.type)).map(at),
       quests: [...slots.filter(s => !s.item).map(s => s.position), ...sources.filter(s => !s.isUsed).map(s => s.position), ...(gate && !gate.isOpen ? [gate.feature.position] : [])],
       marks: this.wallMarks.marks.map(m => m.position),
+      fires: this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
       slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z })) : [],
     }
   }
@@ -1002,6 +1033,8 @@ class DungeonGame {
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
     this.snapHand.update(this.isPlaying ? delta : 0)
+    this.colliderDebug?.update(delta)
+    this.avatar?.update(this.isPaused ? 0 : delta)
     if (this.isPlaying) this._updateSkills(delta)
     this.slimes.update(delta, { isActive: this.isPlaying && !this.escapeTime && !isFlying, timeLeft: this.timeLeft, canSpawn: !this.isTutorialMap, isVisible })
     this._updateStamina()
@@ -1019,9 +1052,24 @@ class DungeonGame {
     this.minimap.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell, this._mapDots())
     if (cell !== this.currentCell) {
       this.currentCell = cell
-      this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n圖塊 ${cell ? `${cell.n}（${cell.isCenter ? '中央大廳' : cell.isExit ? '出口' : cell.type ? `${cell.type} 型，轉 ${cell.rotation * 90}°` : '死路'}）` : '—'}`
+      this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n${cell ? `${roomName(cell)}（圖塊 ${cell.n}）` : '—'}`
+    }
+    // 第三人稱：只有算圖時把鏡頭拉到肩膀後面，畫完放回眼睛（遊戲邏輯都用眼睛的位置）
+    const isThird = this.avatar?.isOn && !isFlying
+    if (isThird) {
+      this._eye ??= { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() }
+      this._eye.position.copy(this.camera.position)
+      this._eye.quaternion.copy(this.camera.quaternion)
+      this.camera.position.copy(this.avatar.view.position)
+      this.camera.quaternion.copy(this.avatar.view.quaternion)
+      this.camera.updateMatrixWorld()
     }
     this.renderer.render(this.scene, this.camera)
+    if (isThird) {
+      this.camera.position.copy(this._eye.position)
+      this.camera.quaternion.copy(this._eye.quaternion)
+      this.camera.updateMatrixWorld()
+    }
     this._updateLightDebug(delta, isFlying)
     // 結算：走過的距離（遊戲進行中、不是自由視角）
     const at = this.player.position
@@ -1035,8 +1083,8 @@ class DungeonGame {
   /** 體力條：滿的時候不顯示 */
   _updateStamina() {
     const { energy, isExhausted } = this.player
-    this.staminaEl.classList.toggle('is_on', energy < 1)
     this.staminaEl.classList.toggle('is_empty', isExhausted)
+    this.healthEl.style.setProperty('--ratio', this.health.toFixed(3))
     this.staminaEl.style.setProperty('--ratio', energy.toFixed(3))
   }
 }

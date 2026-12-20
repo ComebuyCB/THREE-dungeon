@@ -4,7 +4,7 @@ import { ITEM_TYPES } from '../items/itemTypes.js'
  * BagWindow：背包視窗（E）與畫面下方的快捷列
  * - 左鍵拿起物件（跟著鼠標），再按：空格 = 放下、有物件 = 互換、視窗外 = 丟棄；也可以按住拖過去放開
  * - 指著物件按右鍵：拿在手上（選那一格）；按 Q：丟棄
- * - 五格 = 快捷鍵 1 ~ 5；選中的那格亮起來 = 拿在手上。快捷列也一樣
+ * - 六格 = 快捷鍵 1 ~ 6；選中的那格亮起來 = 拿在手上。快捷列也一樣
  */
 export class BagWindow {
   constructor(options) {
@@ -15,6 +15,7 @@ export class BagWindow {
       noteEl: '.js-bag-note',
       cursorEl: '.js-bag-cursor',
       hotbarEl: '.js-hotbar',
+      heldNameEl: '.js-held-name', // 換物品時，快捷列上面顯示的名稱
       inventory: null, // Inventory
       itemManager: null, // ItemManager
       icons: {}, // createItemIcons()
@@ -34,6 +35,7 @@ export class BagWindow {
     this.nameEl = document.querySelector(def.nameEl)
     this.noteEl = document.querySelector(def.noteEl)
     this.cursorEl = document.querySelector(def.cursorEl)
+    this.heldNameEl = document.querySelector(def.heldNameEl)
     const createRow = el => this.inventory.slots.map((_, k) => createCell(document.querySelector(el), k + 1))
     this.cells = createRow(def.cellsEl)
     this.hotCells = createRow(def.hotbarEl)
@@ -42,6 +44,7 @@ export class BagWindow {
     this.isOpen = false
     this.hover = -1 // 滑鼠指著第幾格（-1 = 沒有）
     this.from = -1 // 游標上的物件原本在第幾格
+    this.shown = undefined // 上次顯示名稱時手上是什麼（'type' 或 null；undefined = 還沒開始）
 
     // 5. init
     this.init()
@@ -106,6 +109,20 @@ export class BagWindow {
     const item = cursor ?? slots[this.hover]
     this.nameEl.textContent = item ? ITEM_TYPES[item.type].name : ''
     this.noteEl.textContent = item ? ITEM_TYPES[item.type].note : ''
+    this._showHeldName(slots[this.itemManager.selected])
+  }
+
+  /** 手上換了（換格子、撿起來、喝完變空瓶…）：快捷列上面顯示名稱 2 秒，再淡出；換成空手就直接淡出 */
+  _showHeldName(item) {
+    const key = item ? `${this.inventory.slots.indexOf(item)}:${item.type}` : null
+    if (key === this.shown) return
+    const isFirst = this.shown === undefined
+    this.shown = key
+    clearTimeout(this.nameTimer)
+    if (!item || isFirst) return this.heldNameEl.classList.remove('is_on')
+    this.heldNameEl.textContent = ITEM_TYPES[item.type].name
+    this.heldNameEl.classList.add('is_on')
+    this.nameTimer = setTimeout(() => this.heldNameEl.classList.remove('is_on'), 2000)
   }
 
   // internal

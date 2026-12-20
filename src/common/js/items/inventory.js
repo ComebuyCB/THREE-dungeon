@@ -1,11 +1,11 @@
 /**
  * Inventory：背包的資料（畫面見 ui/bagWindow.js，拿在手上見 itemManager.js）
- * - 每一格放一個物件，不會疊加；只有一排，每一格就是快捷鍵 1 ~ 5
+ * - 每一格放一個物件，不會疊加；只有一排，每一格就是快捷鍵 1 ~ 6
  */
 export class Inventory {
   constructor(options) {
     const def = {
-      size: 5, // 幾格，也是快捷鍵的數量
+      size: 6, // 幾格，也是快捷鍵的數量
       onChange: null, // () → 內容變了，重畫
     }
 

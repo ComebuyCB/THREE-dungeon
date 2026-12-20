@@ -71,33 +71,41 @@ export class DungeonBuilder {
     planQuests(layout) // 先決定房間的用途（沒有牆的門要避開特殊房），再算洞口
     this.tileBuilder.planOpenings(layout)
     let last = performance.now()
-    for (const cell of layout.cells) {
-      if (cell.isVoid) {
-        // 空地：不生成（四周鄰居那一邊都是牆，看不到也進不去）；留一筆空的，tiles 還是依編號排列
-        this.tiles.push({ cell, group: new THREE.Group(), soil: [], map: [], colliders: [], spots: [], solids: { boxes: [], hulls: [] } })
-        continue
-      }
-      const rng = createRandom(mixSeed(layout.seed, cell.n))
-      const { group, colliders, torches, spots, solids, features, soil, map, ceilingAt } = this.tileBuilder.build(cell, rng)
-      group.position.set(cell.x, 0, cell.z)
-      group.name = `tile_${cell.n}`
-      this.root.add(group)
-      const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
-      this.tiles.push({ cell, group, soil, map, ceilingAt, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids })
-      const made = torches.map(t => {
-        this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
-        if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
-        if (this.lit.has(this.torches.length - 1)) this.torches.at(-1).isLit = true
-        return this.torches.at(-1)
-      })
-      const toWorld = new THREE.Matrix4().makeTranslation(group.position)
-      features.forEach(f => this.features.push({ ...f, cell, position: f.position.clone().add(group.position), matrix: f.matrix?.clone().premultiply(toWorld), torches: f.torches?.map(t => made[torches.indexOf(t)]), collider: world[colliders.indexOf(f.collider)] }))
-      onProgress(cell.n / layout.cells.length)
+    let done = 0
+    const empty = cell => ({ cell, group: new THREE.Group(), soil: [], map: [], colliders: [], spots: [], solids: { boxes: [], hulls: [] } })
+    this.tiles = layout.cells.map(empty) // 依圖塊編號；空地、樓梯往上延伸的那一格（整條樓梯由入口那一格蓋）一直是空的，其他的產生好就換掉
+    // 一間一間產生：擺設整間一起規劃（tileBuilder.js 的 buildRoom），結果還是一塊一塊的
+    for (const room of layout.rooms) {
+      const cells = room.cells.filter(cell => !cell.isVoid && !cell.isStairsPart)
+      if (!cells.length) continue
+      const start = cells.find(cell => cell.isStart)
+      if (start) cells.unshift(...cells.splice(cells.indexOf(start), 1)) // 起點房：擺設的座標以起點那一塊為原點（崩塌的門在它南邊）
+      const results = this.tileBuilder.buildRoom(cells, cell => createRandom(mixSeed(layout.seed, cell.n)), createRandom(mixSeed(layout.seed, 70000 + room.id)))
+      results.forEach((result, k) => this._addTile(cells[k], result))
+      done += cells.length
+      onProgress(done / layout.cells.length)
       if (performance.now() - last > 120) {
         await nextFrame()
         last = performance.now()
       }
     }
+  }
+
+  /** 一塊產生好的圖塊：移到世界座標，碰撞、火把、任務的東西換成世界座標 */
+  _addTile(cell, { group, colliders, torches, spots, solids, features, soil, map, ceilingAt }) {
+    group.position.set(cell.x, 0, cell.z)
+    group.name = `tile_${cell.n}`
+    this.root.add(group)
+    const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
+    this.tiles[cell.n - 1] = { cell, group, soil, map, ceilingAt, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids }
+    const made = torches.map(t => {
+      this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
+      if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
+      if (this.lit.has(this.torches.length - 1)) this.torches.at(-1).isLit = true
+      return this.torches.at(-1)
+    })
+    const toWorld = new THREE.Matrix4().makeTranslation(group.position)
+    features.forEach(f => this.features.push({ ...f, cell, position: f.position.clone().add(group.position), matrix: f.matrix?.clone().premultiply(toWorld), torches: f.torches?.map(t => made[torches.indexOf(t)]), collider: world[colliders.indexOf(f.collider)] }))
   }
 
   /** 點燃沒有火的營火 */
@@ -238,25 +246,46 @@ export class DungeonBuilder {
     const { size, cells, tileSize } = this.layout
     const visible = new Set()
     const cross = (a, b) => a.x * b.z - a.z * b.x
+    const start = this.getCell(x, z)
+    const home = start?.room?.cells ?? (start ? [start] : []) // 所在的整間房間：房間是長方形，裡面沒有牆，整間都看得到
+    const seen = new Map() // 圖塊 → 已經用哪些視野看過了（新的視野被舊的包住 = 不用再看一次；大房間裡有很多條路會走到同一塊）
     const visit = (cell, view, depth) => {
       const gap = Math.hypot(Math.max(0, Math.abs(cell.x - x) - tileSize / 2), Math.max(0, Math.abs(cell.z - z) - tileSize / 2))
       if (gap * fogDensity > 2.3) return
+      const views = seen.get(cell) ?? []
+      if (views.some(w => !w || (view && cross(w.a, view.a) >= -1e-9 && cross(view.b, w.b) >= -1e-9))) return
+      views.push(view)
+      seen.set(cell, views)
       visible.add(cell)
       if (depth > size * 2) return
       DIRS.forEach(d => {
-        if (!(cell.mask & d.bit)) return
+        const wallHoles = !(cell.mask & d.bit) && cell.wallHoles?.[d.key] // 沒有洞口的牆上的小破洞：只能從破洞看過去
+        if (!(cell.mask & d.bit) && !wallHoles) return
         const half = tileSize / 2
         const px = cell.x + d.x * half - x // 這一邊的中點（相對於眼睛）
         const pz = cell.z + d.z * half - z
-        const { door, extra, holes } = cell.openings[d.key]
+        const { door, extra, holes, isGone } = wallHoles ? { door: 0, extra: 0, holes: wallHoles.holes, isGone: false } : cell.openings[d.key]
         const ahead = px * d.x + pz * d.z
         const next = cells[(cell.j + d.dj) * size + cell.i + d.di]
-        if (ahead < 1.5) {
-          // 就在洞口裡：整個隔壁都看得到；已經在身後的洞口不算
-          if (ahead > -1.5 && Math.abs(px * d.z - pz * d.x + door) < DOOR_HALF + extra && !visible.has(next)) visit(next, null, depth + 1)
+        if (isGone) {
+          // 同一間房間裡沒有牆的那一邊：整個邊都是開的（沒有牆的厚度）
+          if (home.includes(next) || ahead <= 0.01) return // 所在的房間一開始就全部畫了；在身後的不算
+          let [a, b] = [{ x: px - d.z * half, z: pz + d.x * half }, { x: px + d.z * half, z: pz - d.x * half }]
+          if (cross(a, b) < 0) [a, b] = [b, a]
+          if (view) {
+            if (cross(view.a, a) < 0) a = view.a
+            if (cross(view.b, b) > 0) b = view.b
+            if (cross(a, b) <= 0) return
+          }
+          visit(next, { a, b }, depth + 1)
           return
         }
-        ;[{ u0: door - DOOR_HALF - extra, u1: door + DOOR_HALF + extra }, ...holes].forEach(({ u0, u1 }) => {
+        if (ahead < 1.5) {
+          // 就在洞口裡：整個隔壁都看得到；已經在身後的洞口不算
+          if (!wallHoles && ahead > -1.5 && Math.abs(px * d.z - pz * d.x + door) < DOOR_HALF + extra && !visible.has(next)) visit(next, null, depth + 1)
+          return
+        }
+        ;[...(wallHoles ? [] : [{ u0: door - DOOR_HALF - extra, u1: door + DOOR_HALF + extra }]), ...holes].forEach(({ u0, u1 }) => {
           // 牆很厚（兩塊加起來 2.25 m）：視線要同時穿過牆的前後兩面，斜著看就看不穿破洞
           let out = view
           for (const v of [-WALL, WALL]) {
@@ -275,8 +304,10 @@ export class DungeonBuilder {
         })
       })
     }
-    const start = this.getCell(x, z)
-    if (start) visit(start, null, 0)
+    home.forEach(cell => visible.add(cell))
+    home.forEach(cell => visit(cell, null, 0))
+    // 看得到房間的一塊 = 整間都畫（擺設整間一起放，會跨過圖塊的交界）
+    ;[...visible].forEach(cell => cell.room?.cells.forEach(other => !other.isVoid && visible.add(other)))
     return visible
   }
 

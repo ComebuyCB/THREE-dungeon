@@ -35,7 +35,7 @@ export class TorchSounds {
     if (!this.listener) {
       this.listener = new THREE.AudioListener()
       this.camera.add(this.listener)
-      this.listener.gain.disconnect() // 改接到洞穴的回音（原本直接送到喇叭）
+      this.listener.gain.disconnect() // 接到洞穴的回音
       this.listener.gain.connect(getCaveReverb().input)
     }
     this.group = new THREE.Group()

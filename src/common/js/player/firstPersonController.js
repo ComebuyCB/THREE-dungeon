@@ -418,7 +418,7 @@ export class FirstPersonController {
  * 斜面碰撞 { x, z, dx, dz, half, side, y0, y1 }：中心、往高處的方向、長與寬的一半、低端與高端的高度
  * 回傳離 (px, pz) 最近的點 { x, z, y（斜面高度）, distance（0 = 就在斜面上） }
  */
-function onSlope({ x, z, dx, dz, half, side, y0, y1 }, px, pz) {
+export function onSlope({ x, z, dx, dz, half, side, y0, y1 }, px, pz) {
   const along = THREE.MathUtils.clamp((px - x) * dx + (pz - z) * dz, -half, half)
   const across = THREE.MathUtils.clamp((pz - z) * dx - (px - x) * dz, -side, side)
   const cx = x + dx * along - dz * across

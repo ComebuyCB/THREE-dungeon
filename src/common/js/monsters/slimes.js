@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { DIRS } from '../dungeon/layout.js'
+import { onSlope } from '../player/firstPersonController.js'
 
 /**
  * 生怪的規則（main.js 的倒數計時剩 startAt 秒以下才開始）
@@ -9,6 +10,7 @@ import { DIRS } from '../dungeon/layout.js'
  * - 每 cooldown 秒生一隻（從開始竄出算）
  */
 export const SPAWN = { startAt: 7 * 60, dark: 0.05, minDistance: 20, floor: 2, cooldown: 60, failCooldown: 30, rise: 6, sink: 1, melt: 4, tries: 14, every: 0.5 }
+const SLOPE_STEP = 0.4 // 斜坡邊緣比腳下高出這麼多就爬不上去（公尺，跟玩家一樣）
 const SIZE = { r: 0.48, h: 0.62 } // 史萊姆：跟寶箱差不多大（寬約 1 m、高約 0.6 m）
 // 灑出去（聖水、土壤）：從手上往前拋，掉到地上停住、淡掉；聖水的水滴碰到史萊姆附近（hit 公尺內）就有效
 const SPLASH = { speed: 7.5, pass: 4, spread: 1, gravity: 9.8, fade: 0.8, hit: 0.5 } // speed = 跟丟瓶子（最小力道）一樣；pass = 水經過準心線上多遠的那一點；spread = 散開的倍數
@@ -120,7 +122,8 @@ export class Slimes {
       this.status = `剩 ${clock(SPAWN.startAt)} 以下開始`
       return
     }
-    const most = Math.floor(this.dungeon.layout.tileSize / 2) // 整張地圖最多幾隻（圖塊 24 m = 12 隻）
+    const { size, tileSize } = this.dungeon.layout
+    const most = Math.round((size * tileSize) / 10) // 整張地圖最多幾隻：地圖一邊每 10 m 一隻（120 m = 12 隻）
     if (this.list.length >= most) {
       this.status = `已達上限 ${most} 隻`
       return
@@ -225,7 +228,7 @@ export class Slimes {
   /** 隨機找幾個點：夠暗、夠遠、沒有擋到東西 */
   _findSpot() {
     const { cells, tileSize } = this.dungeon.layout
-    const rooms = cells.filter(c => !c.isVoid && !c.isExit && !c.isCenter) // 出口、中央大廳（看得到天空）不生
+    const rooms = cells.filter(c => !c.isVoid && !c.isExit && !c.isStairsPart && !c.isCenter) // 出口、中央大廳（看得到天空）不生
     const inner = tileSize / 2 - 1.125 - 1.2
     const p = this.player.position
     for (let k = 0; k < SPAWN.tries; k++) {
@@ -509,7 +512,8 @@ export class Slimes {
     const squash = Math.max(0, -Math.sin(h * Math.PI * 2)) // 壓扁
     const amount = 1 // 停下來也照樣彈
     const { mesh } = slime
-    mesh.position.y = air * 0.22 * amount
+    slime.ground = this._groundAt(slime, delta)
+    mesh.position.y = slime.ground + air * 0.22 * amount
     mesh.scale.set(1 + squash * 0.18 * amount, 1 - squash * 0.22 * amount + air * 0.08 * amount, 1 + squash * 0.18 * amount)
     if (!isMoving) {
       if (slime.isChasing) this._turnTo(slime, Math.atan2(player.position.x - slime.x, player.position.z - slime.z), delta) // 停在玩家面前：面向玩家
@@ -523,6 +527,22 @@ export class Slimes {
     this._turnTo(slime, Math.atan2(dx, dz), delta)
     mesh.position.x = slime.x
     mesh.position.z = slime.z
+  }
+
+  /** 腳下的高度：斜坡（樓梯）、土丘頂上；平順地跟過去 */
+  _groundAt(slime, delta) {
+    const ground = this.dungeon.getColliders(slime.x, slime.z).reduce((top, c) => {
+      if (c.type === 'slope') {
+        const on = onSlope(c, slime.x, slime.z)
+        return on.distance === 0 ? Math.max(top, on.y) : top
+      }
+      const { dome } = c
+      if (!dome) return top
+      const t = 1 - ((slime.x - c.x) ** 2 + (slime.z - c.z) ** 2) / dome.r ** 2
+      return t > 0 ? Math.max(top, dome.y + dome.h * Math.sqrt(t)) : top
+    }, 0)
+    const now = slime.ground ?? ground
+    return now + (ground - now) * (1 - Math.exp(-10 * delta))
   }
 
   _turnTo(slime, yaw, delta) {
@@ -555,7 +575,14 @@ export class Slimes {
     const r = SIZE.r * slime.size
     for (let pass = 0; pass < 3; pass++) {
       this.dungeon.getColliders(slime.x, slime.z).forEach(c => {
-        if (c.type === 'slope') return // 斜坡、地板的石板：可以走上去（史萊姆不會爬高，高的土丘只在起點、出口）
+        if (c.type === 'slope') {
+          // 斜坡（出口的樓梯、倒下的長桌、地板的石板）：從低的那端爬上去；從旁邊、高的那端，比腳下高太多就擋住（跟玩家一樣）
+          const on = onSlope(c, slime.x, slime.z)
+          if (on.distance === 0 || on.distance >= r || on.y - (slime.ground ?? 0) <= SLOPE_STEP) return
+          slime.x = on.x + ((slime.x - on.x) / on.distance) * r
+          slime.z = on.z + ((slime.z - on.z) / on.distance) * r
+          return
+        }
         if (c.type === 'circle') {
           const R = Math.max(c.r, c.dome?.r ?? 0) + r
           const [dx, dz] = [slime.x - c.x, slime.z - c.z]

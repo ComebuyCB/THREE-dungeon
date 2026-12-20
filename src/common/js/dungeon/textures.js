@@ -68,6 +68,7 @@ export async function createDungeonMaterials(renderer, onProgress = () => {}) {
     dirt: make(finer(soil, 4), { color: 0x7d6650, roughness: 1, vertexColors: true }, { base: 0.05, low: 0, up: 0.06 }),
     iron: make(finer(rock, 6), { color: 0x6b5f55, normalScale: new THREE.Vector2(0.6, 0.6), roughness: 0.6, metalness: 0.45, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 有點生鏽的鐵
     steel: make(finer(rock, 6), { color: 0x66788c, emissive: 0x05080c, normalScale: new THREE.Vector2(0.3, 0.3), roughness: 0.27, metalness: 0.5, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 打磨過的鐵甲：跟石像、生鏽的鐵明顯不同
+    gold: make(finer(rock, 6), { color: 0xc89a48, emissive: 0x1a1004, normalScale: new THREE.Vector2(0.25, 0.25), roughness: 0.32, metalness: 0.85, vertexColors: true }, { base: 0, low: 0, up: 0 }), // 黃銅、鍍金（華麗的寶箱）
     water: new THREE.MeshStandardMaterial({ color: 0x1b4a5c, emissive: 0x04202c, normalMap: rock.normalMap, normalScale: new THREE.Vector2(0.25, 0.25), roughness: 0.06, transparent: true, opacity: 0.88, vertexColors: true }),
     ember: new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }), // 炭火：不受光，頂點顏色就是亮度
     timber: make(timber, { color: 0x83776a, normalScale: new THREE.Vector2(0.9, 0.9), roughness: 0.9, vertexColors: true, side: THREE.DoubleSide }, { base: 0.03, low: 0.15, up: 0.06 }),

@@ -1,12 +1,13 @@
 import * as THREE from 'three'
 import { createRandom, mixSeed } from '../dungeon/random.js'
+import { DIRS, roomOf } from '../dungeon/layout.js'
 import { ITEM_TYPES, outline, pourLiquid } from './itemTypes.js'
 import { Physics, RAPIER } from './physics.js'
 
 const DRINK_TIME = 2 // 喝一瓶藥水幾秒
 const HOLD_TIME = 0.5 // 喝藥水、熄滅火把要按住右鍵幾秒
 const POUR_TIME = 0.6 // 灑聖水、倒出土壤要按住右鍵幾秒
-const FIRE_TIME = 2 // 點火要幾秒（火把點火把、火把點營火）
+const FIRE_TIME = 1.5 // 點火要幾秒（火把點火把、火把點營火）
 const CAMPFIRE_TIME = 1.5 // 從營火、火盆點燃火把要幾秒
 const CLICK_TIME = 0.3 // 比這個短算點一下（秒）：左鍵點一下 = 揮擊、按住超過 = 蓄力投擲
 const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力
@@ -20,9 +21,9 @@ const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarre
  * - 右鍵對準東西：拿起（手上有東西就跟它交換）、拿下牆上的火把、把火把放回空的火把台
  * - 讀條：對著空氣（沒有對準東西）的喝藥水、熄滅手上的火把 = 要一直按住右鍵，放開就取消；
  *   對準東西的（點火、任務）= 點一下右鍵開始，再點一下、移開準心、走遠就停止；
- *   點火：手上與對準的一個燒著、一個熄滅，熄滅的就會被點燃（3 秒；從營火、火盆點燃火把 1.5 秒；燒著的火把可以點燃沒有火的營火）
+ *   點火：手上與對準的一個燒著、一個熄滅，熄滅的就會被點燃（1.5 秒；從營火、火盆點燃火把也是 1.5 秒；燒著的火把可以點燃沒有火的營火）
  * - 任務的東西（quests/questManager.js）：放到雕像手上、書台桌上，用空瓶裝，打開鐵柵欄
- * - 手上 = 背包裡選中的那一格（selected），用 1 ~ 5 或滾輪切換；空格 = 空手
+ * - 手上 = 背包裡選中的那一格（selected），用 1 ~ 6 或滾輪切換；空格 = 空手
  * - 按住左鍵蓄力、放開丟出：至少 0.5 秒，越久越遠（2 秒最遠）；武器 = 揮砍，點一下或按住蓄力
  * - Q：輕輕丟出；走路碰到地上的物件會輕輕踢動
  *
@@ -86,6 +87,8 @@ export class ItemManager {
     this._v = new THREE.Vector3()
     this._q = new THREE.Quaternion()
     this._box = new THREE.Vector3()
+    this._box2 = new THREE.Vector3()
+    this.avatar = null // 第三人稱的人物（main.js 接上）：isOn 時手上的物件拿在人物手上
 
     // 牆上的火把跟牆合併在一起，對準時另外顯示外框
     this.torchOutline = outline([[0, 0], [0.028, 0], [0.028, 0.35], [0.075, 0.41], [0.098, 0.615]])
@@ -167,9 +170,10 @@ export class ItemManager {
       if (dim.time < dim.delay) return true
       if (!dim.fires) {
         // 開始變暗：牆上的火把、篝火、火盆（torchLights 的那一筆），房間裡燒著的火把物件
-        const sources = this.dungeon.torches.filter(t => t.cell === dim.cell && !t.isTaken && !t.isFixed && t.isLit !== false)
+        const room = roomOf(dim.cell) // 整間房間（走廊 = 那一格）
+        const sources = this.dungeon.torches.filter(t => room.includes(t.cell) && !t.isTaken && !t.isFixed && t.isLit !== false)
         dim.fires = this.torchLights.torches.filter(t => sources.includes(t.source))
-        dim.items = this.items.filter(item => item.type === 'torch' && item.fire && item !== this.held && this.dungeon.getCell(item.object.position.x, item.object.position.z) === dim.cell) // 手上的火把不會熄
+        dim.items = this.items.filter(item => item.type === 'torch' && item.fire && item !== this.held && room.includes(this.dungeon.getCell(item.object.position.x, item.object.position.z))) // 手上的火把不會熄
         ;[...dim.fires, ...dim.items.map(item => item.fire)].forEach(fire => {
           fire.douse = dim.fade
           fire.goal = 0
@@ -188,15 +192,16 @@ export class ItemManager {
    * onFireOut(fire) = 篝火、火盆熄滅（main.js 拿掉燈光與聲音）
    */
   extinguishCell(cell, also = []) {
+    const room = roomOf(cell) // 整間房間
     this.dungeon.torches.forEach(torch => {
-      if (torch.cell !== cell || torch.isTaken || torch.isFixed || torch.isLit === false) return
+      if (!room.includes(torch.cell) || torch.isTaken || torch.isFixed || torch.isLit === false) return
       if (torch.prop) this._change(this._takeTorch(torch), 'deadTorch') // 牆上的火把：換成熄滅的火把物件插在原本的托架
       else this.onFireOut?.(torch)
     })
     this.items.forEach(item => {
       if (item.type !== 'torch' || !item.object.parent) return // 背包裡的不算
       const at = item === this.held ? this.camera.position : item.object.position
-      if (item !== this.held && (this.dungeon.getCell(at.x, at.z) === cell || also.includes(item))) this._change(item, 'deadTorch') // 手上的火把不會熄
+      if (item !== this.held && (room.includes(this.dungeon.getCell(at.x, at.z)) || also.includes(item))) this._change(item, 'deadTorch') // 手上的火把不會熄
     })
     this._setTarget(null)
     this.onChange?.()
@@ -211,6 +216,10 @@ export class ItemManager {
 
   /** 彈指的技能：點亮 cell 這一塊所有的火把（牆上的、插著的、地上的、手上的）與篝火、火盆；回傳點亮幾個 */
   igniteCell(cell) {
+    return roomOf(cell).reduce((sum, c) => sum + this._igniteOne(c), 0) // 整間房間（C1 ~ C4）
+  }
+
+  _igniteOne(cell) {
     let count = 0
     const at = item => (item === this.held ? this.camera : item.object).position
     this.dungeon.torches.filter(t => t.cell === cell && t.prop && !t.isLit && !t.isTaken && !t.isFixed).forEach(t => {
@@ -440,7 +449,7 @@ export class ItemManager {
   _create(type, prop) {
     const def = ITEM_TYPES[type]
     if (!this.materials[type]) {
-      this.materials[type] = def.materials?.() ?? this.dungeon.materials
+      this.materials[type] = def.materials?.(this.dungeon.materials) ?? this.dungeon.materials
       if (def.materials) this.torchLights.applyTo(this.materials[type])
     }
     const item = { type, object: def.build(this.materials[type], prop), body: null, bracket: null, slot: null, fire: null, kickTime: 0, pick: 0, from: null }
@@ -636,16 +645,22 @@ export class ItemManager {
       euler.x += up * (1.3 + 0.75 * THREE.MathUtils.smoothstep(time, 0.4, DRINK_TIME - 0.35))
       euler.z *= 1 - up
     }
-    const position = offset.applyQuaternion(camera.quaternion).add(camera.position)
-    const quaternion = this._q.setFromEuler(euler).premultiply(camera.quaternion)
+    const isBody = !!this.avatar?.isShown // 第三人稱、自由視角（P）：拿在人物的手上（實際大小），見 character/avatar.js
+    const scale = isBody ? 1 : hold.scale
+    let position, quaternion
+    if (isBody) this.avatar.holdPose(offset, euler, (position = this._box2.set(0, 0, 0)), (quaternion = this._q), hold.position)
+    else {
+      position = offset.applyQuaternion(camera.quaternion).add(camera.position)
+      quaternion = this._q.setFromEuler(euler).premultiply(camera.quaternion)
+    }
     if (item.from) {
       object.position.lerpVectors(item.from.position, position, t)
       object.quaternion.slerpQuaternions(item.from.quaternion, quaternion, t)
-      object.scale.setScalar(1 + (hold.scale - 1) * t)
+      object.scale.setScalar(1 + (scale - 1) * t)
     } else {
       object.position.copy(position)
       object.quaternion.copy(quaternion)
-      object.scale.setScalar(hold.scale)
+      object.scale.setScalar(scale)
     }
   }
 
@@ -757,7 +772,8 @@ export class ItemManager {
     fire.size = item === this.held ? object.scale.x * 0.75 : object.scale.x
     fire.power = 1 // 手上、地上、插在牆上的都跟牆上原本的火把一樣亮
     // 光的位置：拿著時靠近自己（貼著牆走、火把本身才不會一片死白），在地上時高一點（照得遠）
-    if (item === this.held) fire.light.set(0.1, 0.3, 0.2).applyQuaternion(this.camera.quaternion).add(this.camera.position)
+    if (item === this.held && this.avatar?.isShown) fire.light.copy(fire.position).y += 0.2 // 第三人稱：火把在人物手上
+    else if (item === this.held) fire.light.set(0.1, 0.3, 0.2).applyQuaternion(this.camera.quaternion).add(this.camera.position)
     else if (item.bracket) fire.light.copy(fire.position).addScaledVector(item.bracket.normal, 0.15).y += 0.08
     else fire.light.copy(fire.position).y += 0.25
   }
@@ -817,7 +833,8 @@ export class ItemManager {
   _updateNear() {
     const { camera } = this
     const cell = this.dungeon.getCell(camera.position.x, camera.position.z)
-    const places = this._nearby().map(({ object, position }) => object?.position ?? position).filter(p => this.dungeon.getCell(p.x, p.z) === cell)
+    const room = cell ? roomOf(cell) : [] // 同一間房間裡的才算
+    const places = this._nearby().map(({ object, position }) => object?.position ?? position).filter(p => room.includes(this.dungeon.getCell(p.x, p.z)))
     camera.updateMatrixWorld()
     const isSeen = p => {
       const { x, y, z } = this._v.copy(p).project(camera)
@@ -880,7 +897,7 @@ export class ItemManager {
     const { layout, tiles } = this.dungeon
     const kinds = SPOT_KINDS[near]
     const fits = s => kinds?.includes(s.kind)
-    const { cell, colliders, spots } = tile === 'random' ? rng.pick(tiles.filter(t => !t.cell.isVoid)) : tile === 'nearest' ? nearestTile(tiles, t => t.spots.some(fits)) : tiles[tile - 1]
+    const { cell, colliders, spots } = tile === 'random' ? rng.pick(tiles.filter(t => !t.cell.isVoid && !t.cell.isStairsPart)) : tile === 'nearest' ? nearestTile(tiles, t => t.spots.some(fits)) : tiles[tile - 1]
     const { radius } = ITEM_TYPES[type]
     const inner = layout.tileSize / 2 - 1.8 // 離牆一點距離
     const isFarFromItems = (x, z) => this.items.every(item => !item.body || Math.hypot(item.object.position.x - x, item.object.position.z - z) > 0.35) && this.keepOut.every(k => Math.hypot(k.x - x, k.z - z) > k.r)
@@ -892,11 +909,17 @@ export class ItemManager {
 
     // 目標位置（圖塊座標；東 = -x、北 = +z）
     const target = new THREE.Vector3()
+    // 只靠真的有牆的那幾面（整面打通的那一邊是房間的中間）
+    const isWall = d => !cell.openings?.[d.key]?.isGone
     if (near === 'wall' || kinds) {
       const u = rng.range(-inner, inner)
-      const side = inner * rng.sign()
-      rng.chance(0.5) ? target.set(side, 0, u) : target.set(u, 0, side)
-    } else if (near === 'corner') target.set(inner * rng.sign(), 0, inner * rng.sign())
+      const d = rng.pick(DIRS.filter(isWall).length ? DIRS.filter(isWall) : DIRS)
+      target.set(d.x * inner + d.z * u, 0, d.z * inner - d.x * u)
+    } else if (near === 'corner') {
+      const corners = [[1, 1], [1, -1], [-1, 1], [-1, -1]].filter(([sx, sz]) => DIRS.filter(d => d.x === sx || d.z === sz).every(isWall))
+      const [sx, sz] = rng.pick(corners.length ? corners : [[1, 1], [1, -1], [-1, 1], [-1, -1]])
+      target.set(inner * sx, 0, inner * sz)
+    }
     else if (near !== 'center') target.set(-(near.east ?? 0), 0, near.north ?? 0)
 
     // 從目標一圈一圈往外找，第一個空位就是最近的

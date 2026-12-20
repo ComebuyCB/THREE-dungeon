@@ -103,17 +103,13 @@ body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一
 .index_quest .is_done b { color: inherit; }
 
 /* 體力條：在快捷列上面；用完時變紅 */
-.index_stamina { position: fixed; bottom: 78px; left: 50%; z-index: 5; width: 284px; height: 5px; box-sizing: border-box; transform: translateX(-50%); background: linear-gradient(var(--fill, #d8c27a), var(--fill, #d8c27a)) no-repeat 50% / calc(var(--ratio, 1) * 100%) 100% rgba(0, 0, 0, .6); border-radius: 3px; opacity: 0; pointer-events: none; transition: opacity .4s ease; }
-.index_stamina.is_on { opacity: 1; }
-.index_stamina.is_empty { --fill: #d0503c; }
-.is_menu .index_stamina { opacity: 0; }
 
 /* 逃生成功：人物消失，其他介面都藏起來 */
 .index_escape { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: radial-gradient(circle, rgba(0, 0, 0, .45), transparent 60%); text-shadow: 0 2px 12px #000; visibility: hidden; opacity: 0; pointer-events: none; }
 .is_escaped .index_escape { visibility: visible; opacity: 1; transition: opacity 1s ease; }
 .index_escape-title { margin: 0; color: #ffe2ae; font-size: 64px; font-weight: 600; letter-spacing: .3em; text-indent: .3em; }
 .index_escape-text { margin: 0; font-size: 18px; letter-spacing: .1em; }
-.is_escaped :is(.index_hotbar, .index_hud, .index_quest, .index_aim, .index_hold, .index_prompt, .index_stamina) { visibility: hidden; }
+.is_escaped :is(.index_hotbar, .index_hud, .index_quest, .index_aim, .index_hold, .index_prompt, .index_vitals) { visibility: hidden; }
 
 /* 物品格：快捷列、背包共用；左上角是快捷鍵的數字 */
 .index_cell { position: relative; width: 64px; height: 64px; box-sizing: border-box; background: rgba(0, 0, 0, .45); border: 1px solid rgba(232, 184, 112, .3); border-radius: 4px; }
@@ -168,7 +164,7 @@ body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一
 .index_hud { position: fixed; top: 16px; left: 16px; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
 .index_hud.is_hide { display: none; }
 .index_hud-map { background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); }
-.index_light { position: fixed; bottom: 16px; left: 16px; z-index: 5; margin: 0; color: rgba(233, 226, 214, .8); font: 12px/1.6 var(--ff-NotoSerifTC); white-space: pre-line; text-shadow: 0 1px 3px #000; pointer-events: none; }
+.index_light { position: fixed; bottom: 70px; left: 16px; z-index: 5; margin: 0; color: rgba(233, 226, 214, .8); font: 12px/1.6 var(--ff-NotoSerifTC); white-space: pre-line; text-shadow: 0 1px 3px #000; pointer-events: none; }
 .is_menu .index_light, .is_escaped .index_light { visibility: hidden; }
 .index_hud-info { margin: 0; color: rgba(233, 226, 214, .75); font-size: 12px; white-space: pre-line; }
 
@@ -176,8 +172,8 @@ body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一
 .index_toast { position: fixed; top: 24%; left: 50%; z-index: 16; padding: 12px 24px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .5); border-radius: 4px; color: var(--accent); font-size: 18px; line-height: 1.6; text-align: center; white-space: pre-line; opacity: 0; transform: translateX(-50%); transition: opacity .5s ease; pointer-events: none; }
 .index_toast.is_on { opacity: 1; }
 
-/* 學會的技能：快捷列左邊（快捷列 5 格 × 52 px + 間距 = 284 px 寬） */
-.index_skills { position: fixed; bottom: 16px; right: calc(50% + 154px); z-index: 5; display: flex; gap: 6px; pointer-events: none; }
+/* 學會的技能：快捷列左邊（快捷列 6 格 × 52 px + 間距 = 342 px 寬） */
+.index_skills { position: fixed; bottom: 16px; right: calc(50% + 183px); z-index: 5; display: flex; gap: 6px; pointer-events: none; }
 .index_skill { position: relative; display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 14px 0 8px; overflow: hidden; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .45); border-radius: 4px; color: var(--accent); font-size: 15px; white-space: nowrap; }
 .index_skill > kbd { min-width: 30px; padding: 2px 6px; border: 1px solid rgba(232, 184, 112, .6); border-radius: 4px; font: 15px var(--ff-NotoSerifTC); text-align: center; }
 .index_skill > i { position: absolute; inset: 0; background: rgba(0, 0, 0, .6); transform-origin: bottom; transform: scaleY(var(--cool, 0)); } /* 冷卻：暗的部分由上往下退去 */
@@ -185,3 +181,17 @@ body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一
 .index_skill.is_cooling { color: rgba(233, 226, 214, .55); }
 .index_skill.is_cooling > b { display: flex; }
 .is_escaped .index_skills { visibility: hidden; }
+
+/* 換物品時：快捷列上面顯示手上物件的名稱，一會兒就淡出 */
+.index_held-name { position: fixed; bottom: 78px; left: 50%; z-index: 5; color: #f3e6cf; font-size: 17px; letter-spacing: .05em; text-shadow: 0 1px 3px #000, 0 0 8px rgba(0, 0, 0, .8); white-space: nowrap; opacity: 0; transform: translateX(-50%); transition: opacity .6s ease; pointer-events: none; }
+.index_held-name.is_on { opacity: 1; transition: none; }
+.is_escaped .index_held-name { visibility: hidden; }
+
+/* 左下角：生命值（紅，還沒有作用）、體力值（黃，用完變紅） */
+.index_vitals { position: fixed; bottom: 16px; left: 16px; z-index: 5; display: grid; gap: 6px; width: 230px; pointer-events: none; }
+.index_vital { display: grid; grid-template-columns: 34px 1fr; align-items: center; gap: 8px; color: rgba(233, 226, 214, .85); font-size: 13px; text-shadow: 0 1px 3px #000; }
+.index_vital > i { height: 8px; border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; background: linear-gradient(var(--fill), var(--fill)) no-repeat 0 50% / calc(var(--ratio, 1) * 100%) 100% rgba(0, 0, 0, .6); }
+.index_vital.is_health > i { --fill: #b8392c; }
+.index_vital.is_stamina > i { --fill: #d8c27a; }
+.index_vital.is_stamina > i.is_empty { --fill: #d0503c; }
+.is_menu .index_vitals { visibility: hidden; }

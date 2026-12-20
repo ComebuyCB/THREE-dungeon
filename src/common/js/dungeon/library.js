@@ -85,7 +85,7 @@ export function bookshelfParts(rng) {
         let top = y
         for (let k = rng.int(2, 4); k > 0; k--) {
           const thick = rng.range(0.03, 0.06)
-          book(parts, rng, thick, h * 0.9, d, makeMatrix(V(x + h / 2, top + h * 0.45, 0.02), { z: Math.PI / 2, y: rng.range(-0.15, 0.15) }).multiply(new THREE.Matrix4().makeTranslation(0, -h * 0.45, 0)))
+          book(parts, rng, thick, h * 0.9, d, makeMatrix(V(x + h / 2, top + thick / 2, 0.02), { z: Math.PI / 2, y: rng.range(-0.15, 0.15) }).multiply(new THREE.Matrix4().makeTranslation(0, -h * 0.45, 0)))
           top += thick
         }
         x += h + 0.02
@@ -110,7 +110,7 @@ export function bookPileParts(rng) {
   for (let k = rng.int(3, 7); k > 0; k--) {
     const thick = rng.range(0.035, 0.07)
     const [h, d] = [rng.range(0.2, 0.32), rng.range(0.15, 0.24)]
-    book(parts, rng, thick, h, d, makeMatrix(V(rng.range(-0.06, 0.06) * (1 + top * 6), top + h / 2, rng.range(-0.06, 0.06)), { z: Math.PI / 2, y: rng.range(0, 6.3), x: rng.range(-0.08, 0.08) }).multiply(new THREE.Matrix4().makeTranslation(0, -h / 2, 0)))
+    book(parts, rng, thick, h, d, makeMatrix(V(rng.range(-0.06, 0.06) * (1 + top * 6), top + thick / 2, rng.range(-0.06, 0.06)), { z: Math.PI / 2, y: rng.range(0, 6.3), x: rng.range(-0.08, 0.08) }).multiply(new THREE.Matrix4().makeTranslation(0, -h / 2, 0)))
     top += thick
   }
   // 散在旁邊：平躺的、攤開的、撕成一半的

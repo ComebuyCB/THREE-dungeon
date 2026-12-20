@@ -60,8 +60,10 @@ export class ItemSounds {
     this._noise({ type: 'bandpass', from: 500, to: 1900 - power * 500, q: 1.6, length: 0.2 + power * 0.08, gain: 0.4 + power * 0.5, attack: 0.45 })
   }
 
-  /** 劍敲到石頭 */
+  /** 劍敲到石頭：用離線合成的音檔（sword_clang_1 ~ 3 隨機一個，音高微微不同）；還沒載入就用即時合成的 */
   clang(power) {
+    const files = ['clang1', 'clang2', 'clang3'].filter(name => this.buffers[name])
+    if (files.length && this._file(files[Math.floor(Math.random() * files.length)], 0.32 + power * 0.3, { rate: 0.94 + Math.random() * 0.12 })) return
     const v = 0.5 // 整體音量
     ;[1, 2.76, 4.1, 5.4].forEach((k, n) => this._tone({ from: 620 * k, to: 612 * k, length: 0.4 / (n + 1) + 0.1, gain: (v * (0.13 + power * 0.12)) / (n + 1), attack: 0.004 }))
     this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: v * 0.3 })
@@ -162,11 +164,12 @@ export class ItemSounds {
 
   /** 播一個音檔（還沒載入好 = false，改用合成的） */
   /** 播放音檔；stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
-  _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null } = {}) {
+  _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null, rate = 1 } = {}) {
     const buffer = this.buffers[name]
     if (!buffer) return false
     const source = this.ctx.createBufferSource()
     source.buffer = buffer
+    source.playbackRate.value = rate // 音高微微不同：每次聽起來不一樣
     const volume = this.ctx.createGain()
     const t = this.ctx.currentTime
     volume.gain.setValueAtTime(gain, t)

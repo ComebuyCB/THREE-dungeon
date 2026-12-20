@@ -2,13 +2,13 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { gateParts, lecternGlow, LECTERN_SLOTS } from '../dungeon/shrines.js'
 import { createRandom } from '../dungeon/random.js'
-import { CHEST_INSIDE, CHEST_LID, CHEST_SCALE } from '../dungeon/chest.js'
+import { chestInside, chestLid, CHEST_SCALE, CHEST_KINDS } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { createMotes } from './motes.js'
 import { EXIT_LINTEL } from '../dungeon/openings.js'
 
-const FILL_TIME = 3 // 裝聖水、土要按住幾秒
+const FILL_TIME = 2.5 // 裝聖水、土要按住幾秒
 const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成完成任務才能開）
 const CHEST_TIME = 3 // 打開寶箱要按住幾秒
 const CHEST_SWING = { length: 1.1, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
@@ -32,9 +32,9 @@ const MAGIC_MOTES = { color: '#c08cff', radius: 0.16, height: 0.85, count: 20 } 
 /** 左邊的任務清單；count(quests) = 目前完成幾個（即時算，東西拿走就會變少） */
 export const QUESTS = [
   { id: 'sword', text: '將鐵劍放到對的雕像手上', total: 1, count: q => q.slots.filter(s => s.kind === 'ironKnight' && s.item).length },
-  { id: 'lifeSoil', text: '取得「生命土壤」', total: 2, count: q => q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length },
-  { id: 'holyWater', text: '取得「聖水」', total: 2, count: q => Math.min(2, q.sources.filter(s => s.type === 'holyWater').reduce((sum, s) => sum + s.fills, 0)) }, // 聖水池可以重複裝：算裝了幾瓶
-  { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 2, count: q => q.lecterns.filter(isOffered).length },
+  { id: 'lifeSoil', text: '取得「生命土壤」', total: 1, count: q => Math.min(1, q.sources.filter(s => s.type === 'lifeSoil' && s.isUsed).length) },
+  { id: 'holyWater', text: '取得「聖水」', total: 1, count: q => Math.min(1, q.sources.filter(s => s.type === 'holyWater').reduce((sum, s) => sum + s.fills, 0)) }, // 聖水池可以重複裝：算裝了幾瓶
+  { id: 'offer', text: '將土壤瓶、聖水瓶放到書台桌上', total: 1, count: q => Math.min(1, q.lecterns.filter(isOffered).length) }, // 兩張書台桌，放好其中一張就算完成
 ]
 
 /**
@@ -295,15 +295,16 @@ export class QuestManager {
       list.forEach(g => g.dispose())
     })
     lid.matrixAutoUpdate = false
-    const hinge = feature.matrix.clone().multiply(CHEST_LID)
+    const kind = feature.chestKind ?? 'iron'
+    const hinge = feature.matrix.clone().multiply(chestLid(kind))
     lid.matrix.copy(hinge)
     this.group.add(lid)
     const chest = { lid, hinge, feature, isOpen: false, time: 0, contents: feature.contents ?? [], angle: this._lidAngle(lid, feature.lidRoom ?? 9) }
     chest.target = {
-      name: '寶箱',
+      name: { iron: '寶箱', ornate: '華麗的寶箱', big: '大寶箱' }[kind],
       position: feature.position,
-      aim: 0.55 * CHEST_SCALE * 0.8,
-      cover: 0.6 * CHEST_SCALE,
+      aim: 0.55 * CHEST_SCALE * 0.8 * CHEST_KINDS[kind].stretch[0],
+      cover: 0.6 * CHEST_SCALE * CHEST_KINDS[kind].stretch[0],
       range: 3.5,
       use: {
         name: '打開寶箱',
@@ -349,7 +350,7 @@ export class QuestManager {
   /** 寶箱裡的東西：放在箱底，橫著排開 */
   _fillChest(chest) {
     chest.contents.forEach((type, k) => {
-      const p = CHEST_INSIDE.clone().add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22 * CHEST_SCALE, 0, 0)).applyMatrix4(chest.feature.matrix)
+      const p = chestInside(chest.feature.chestKind).add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22 * CHEST_SCALE, 0, 0)).applyMatrix4(chest.feature.matrix)
       this.itemManager.add(type, p, Math.random() * Math.PI * 2)
     })
   }

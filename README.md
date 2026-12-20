@@ -1,6 +1,6 @@
 # dungeonMake
 
-第一人稱的中世紀地下城（隨機拼接的 5 × 5 圖塊）：完成左邊的任務，找到出口逃出去。規格見 [SPEC.md](SPEC.md)。
+第一人稱的中世紀地下城（12 × 12 的 10 m 圖塊拼成房間與走廊）：完成左邊的任務，找到出口逃出去。規格見 [SPEC.md](SPEC.md)。
 
 ## 執行
 
@@ -14,7 +14,7 @@ npx serve .
 
 ## 操作
 
-每次開啟頁面會先問要不要玩教學（選單的「遊戲教學」也可以再玩）：開一張 2 × 2 的小地圖，照左邊的清單做，做完的打勾變綠色，全部完成就換成正式的地下城。
+開啟頁面直接進遊戲；任務面板下面有提示，按 Esc 打開選單的「遊戲教學」可以玩教學：開一張 2 × 2 的小地圖，照左邊的清單做，做完的打勾變綠色，全部完成就換成正式的地下城。
 
 | 按鍵 | 動作 |
 |---|---|
@@ -33,8 +33,8 @@ npx serve .
 | E | 開關背包（遊戲不暫停，可以邊走邊開） |
 | F | 在前面的牆或地板刻一個記號（迷路時用；小地圖上也看得到） |
 | O | 除錯用：小地圖切換成整張地圖 |
-| P | 除錯用的自由視角：WASD 往看的方向飛、空白鍵上、C 下、Shift 加速，穿過任何東西、全部圖塊都畫、沒有霧；再按一次回到原本站的地方 |
-| 1 ~ 5 | 選背包的一格，拿著那格的物件（空的就是空手）；滾輪也可以切換 |
+| P | 除錯用的自由視角：WASD 往看的方向飛、空白鍵上、C 下、Shift 加速，穿過任何東西、全部圖塊都畫、沒有霧；主角（探險修士）留在原地，飛出去就看得到自己的樣子；再按一次回到原本站的地方 |
+| 1 ~ 6 | 選背包的一格，拿著那格的物件（空的就是空手）；滾輪也可以切換 |
 | Esc | 背包開著 = 關背包；否則開選單（遊戲暫停）、再按一次回到遊戲；「重新開始」換一個新的地下城，「設定」可以調畫質（低 / 中 / 高）、滑鼠靈敏度、亮度、音量 |
 
 ## 檔案
@@ -44,7 +44,7 @@ npx serve .
 | `src/common/js/main.js` | 遊戲主程式：場景、霧、光線、設定（火焰動畫 `torch.flameUrl` 在這裡填） |
 | `src/common/js/dungeon/layout.js` | 拼接：哪些邊打開、每塊的種類與轉向 |
 | `src/common/js/dungeon/tileBuilder.js` | 一個圖塊：牆、洞口、天花板、擺設、火把位置、碰撞 |
-| `src/common/js/dungeon/dungeonBuilder.js` | 把 25 塊放到世界座標，碰撞查詢 |
+| `src/common/js/dungeon/dungeonBuilder.js` | 把每一塊放到世界座標，碰撞查詢 |
 | `src/common/js/quality.js` | 畫質（低 / 中 / 高）各自的解析度與細緻程度 |
 | `src/common/js/dungeon/openings.js` | 洞口的輪廓、牆上看得到隔壁的破洞（相鄰兩塊共用） |
 | `src/common/js/dungeon/rocks.js` | 地上的石頭：大石頭、碎石、掉下來的方石塊、碎屑 |
@@ -56,7 +56,7 @@ npx serve .
 | `src/common/js/dungeon/tree.js` | 中央大廳的大樹：樹幹、樹根、天花板上面的樹枝與樹冠 |
 | `src/common/js/dungeon/water.js` | 中央大廳的水：滴水的水窪、天花板的水滴與水花（shader 算落下與濺起） |
 | `src/common/js/dungeon/rain.js` | 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花（高度圖 + 每個畫面在 JS 裡算） |
-| `src/common/js/dungeon/chest.js` | 鐵寶箱的模型（箱身、可以打開的蓋子） |
+| `src/common/js/dungeon/chest.js` | 寶箱的模型（鐵寶箱、華麗的寶箱、大寶箱；箱身、可以打開的蓋子） |
 | `src/common/js/dungeon/wallMarks.js` | 玩家按 F 在牆上、地上刻的記號 |
 | `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
 | `src/common/js/dungeon/nightSky.js` | 外面的夜空（three.js 的 Sky，壓暗成夜晚）：中央大廳的破洞、出口樓梯頂看得到 |
@@ -104,4 +104,4 @@ items: [
 ]
 ```
 
-`near` 可以是 `'center'`、`'wall'`、`'corner'`、`'table'`、`'wholeTable'`（完整的桌子上）、`'brokenBarrel'`（破木桶裡）、`'tomb'`（墓碑前面）、`'skeleton'`（骷髏旁邊）或 `{ east, north }`。一開始背包裡的東西在 `bag`（目前 3 瓶藥水，測試用）；`tile` 也可以寫 `questPlan.js` 的標記（`'needsBarrel'`、`'needsSkeleton'`）= 有標記的圖塊都放。新的種類加在 `items/itemTypes.js`。
+`near` 可以是 `'center'`、`'wall'`、`'corner'`、`'table'`、`'wholeTable'`（完整的桌子上）、`'brokenBarrel'`（破木桶裡）、`'tomb'`（墓碑前面）、`'skeleton'`（骷髏旁邊）或 `{ east, north }`。一開始背包裡的東西在 `bag`；`tile` 也可以寫 `questPlan.js` 的標記（`'needsBarrel'`、`'needsSkeleton'`）= 有標記的圖塊都放。新的種類加在 `items/itemTypes.js`。

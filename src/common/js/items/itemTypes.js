@@ -24,7 +24,7 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
 const HOLY_WATER = { color: 0x4fb4e6, roughness: 0.15, emissive: 0x0c5c8c, emissiveIntensity: 0.06 }
-const LIFE_SOIL = { color: 0x4a3320, roughness: 1, emissive: 0x0c1a04, emissiveIntensity: 0.06 }
+const LIFE_SOIL = { color: 0x4a2216, roughness: 1, emissive: 0x060c02, emissiveIntensity: 0.05 } // 跟墓地的土一樣：紅黑色（有地下城材質時用墓地土的貼圖，見 bottle）
 
 export const ITEM_TYPES = {
   redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(LIQUID) },
@@ -62,9 +62,10 @@ function bottle(content, isSoil = false) {
     isBottle: true, // 史萊姆會把地上的瓶子吞進去
     radius: 0.12,
     bottom: 0.077,
-    materials: () => ({
+    materials: dungeon => ({
       glass: new THREE.MeshStandardMaterial({ color: 0xbfd2c8, roughness: 0.12, transparent: true, opacity: 0.28, depthWrite: false }),
-      liquid: new THREE.MeshStandardMaterial(content ?? LIQUID),
+      // 土壤瓶：用墓地土的貼圖（dungeon.materials.dirt），顏色跟墓地一樣；背包圖示沒有地下城材質，就用 LIFE_SOIL 的顏色
+      liquid: new THREE.MeshStandardMaterial(isSoil && dungeon?.dirt?.map ? { ...content, map: dungeon.dirt.map, color: 0x8c4228 } : content ?? LIQUID), // 隔著玻璃看起來會淡一點：顏色比墓地的土更紅更深
       sprout: new THREE.MeshStandardMaterial({ color: 0x5fae3a, emissive: 0x2f7a16, emissiveIntensity: 0.08, roughness: 0.7, side: THREE.DoubleSide }),
       pour: pourMaterial(),
       cork: new THREE.MeshStandardMaterial({ color: 0x7a5636, roughness: 0.95 }),

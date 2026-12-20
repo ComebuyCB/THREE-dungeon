@@ -56,20 +56,24 @@ export class Rain {
     this.drops = []
     this.splashes = []
     this.area = null
-    if (!tile || !feature) return
+    const tiles = [tile].flat().filter(Boolean) // 中央大廳（C4）的四塊：破洞跨過交界
+    if (!tiles.length || !feature) return
     const { radius, top } = feature
     const reach = radius + 0.6
     const n = Math.ceil((reach * 2) / CELL)
     const solid = new Float32Array(n * n).fill(-Infinity)
     const leaf = new Float32Array(n * n).fill(-Infinity)
-    tile.group.updateMatrixWorld(true)
-    const toLocal = new THREE.Matrix4().copy(tile.group.matrixWorld).invert()
-    tile.group.traverse(obj => {
-      if (!obj.isMesh || obj.name === 'drops' || obj.name === 'puddle' || obj.name === 'joint') return
-      const isLeaf = obj.name === 'canopy' || obj.name === 'vine'
-      rasterize(obj, new THREE.Matrix4().multiplyMatrices(toLocal, obj.matrixWorld), isLeaf ? leaf : solid, reach, n)
+    const center = feature.position.clone().setY(0) // 雨的中心（世界座標）
+    const toLocal = new THREE.Matrix4().makeTranslation(-center.x, 0, -center.z)
+    tiles.forEach(({ group }) => {
+      group.updateMatrixWorld(true)
+      group.traverse(obj => {
+        if (!obj.isMesh || obj.name === 'drops' || obj.name === 'puddle' || obj.name === 'joint') return
+        const isLeaf = obj.name === 'canopy' || obj.name === 'vine'
+        rasterize(obj, new THREE.Matrix4().multiplyMatrices(toLocal, obj.matrixWorld), isLeaf ? leaf : solid, reach, n)
+      })
     })
-    this.area = { center: tile.group.position.clone(), radius, top, reach, n, solid, leaf }
+    this.area = { center, radius, top, reach, n, solid, leaf }
   }
 
   /** 每個畫面；player = 玩家的腳底與頭頂（打在身上也會濺起水花） */

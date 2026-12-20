@@ -3,7 +3,7 @@ import { boxUV } from './geometry.js'
 import { paint, bone, boneGrime } from './parts.js'
 
 /**
- * 人形骷髏：背靠著牆角癱坐在地上，頭垂向一邊
+ * 人形骷髏：背靠著牆坐在地上，有幾種姿勢（POSES）：癱坐、抱膝低頭、雙腿伸直仰頭、往一邊倒
  * 原點在地板上、背靠的位置，+z = 面向的方向；站起來約 2.1 m
  * 放了很久：灰灰舊舊、到處是裂痕（材質 bone 的貼圖），有些骨頭斷成兩截、頭骨破一個洞，地上有碎片
  */
@@ -14,10 +14,47 @@ const BONE = new THREE.Color(0x807b72)
 const SCALE = 1.22 // 整副放大多少（下面的數字是 1.75 m 高的骨架）
 const CRACK_REPEAT = 3.2 // 裂痕貼圖每公尺重複幾次
 
+/**
+ * 姿勢（m = +1 的樣子，x 會左右鏡射）：spine = 脊椎（骨盆 → 脖子）；arms = [垂下那一側, 另一側] 的手肘、手腕（x / z 相對肩膀、y 是離地高度）與手掌方向；
+ * legs = [右, 左] 的膝蓋、腳踝、腳尖方向；head = 頭的轉向（x 低頭、y 轉頭、z 歪頭）與離脖子多遠
+ */
+const POSES = {
+  // 癱坐：一隻腳彎起來、一隻伸直，一隻手攤在地上、一隻搭在肚子前面，頭垂向一邊
+  slump: {
+    spine: [[0, 0.13, 0.24], [0, 0.28, 0.16], [0.01, 0.45, 0.12], [0.03, 0.6, 0.15], [0.05, 0.69, 0.21]],
+    arms: [[[0.07, 0.36, -0.06], [0.13, 0.035, 0.14], [0.35, 0, 1]], [[-0.06, 0.38, 0.04], [0.04, 0.17, 0.26], [0.3, -0.2, 0.8]]],
+    legs: [[[0.24, 0.4, 0.55], [0.2, 0.06, 0.77], [0.25, -0.3, 0.9]], [[-0.17, 0.085, 0.69], [-0.23, 0.045, 1.07], [-0.45, 0.8, 0.35]]],
+    head: [[0.22, 0.3, -0.35], [0.04, 0.145, 0.085]],
+  },
+  // 抱膝：兩腳縮起來，手臂環住小腿，頭靠在膝蓋上
+  hug: {
+    spine: [[0, 0.13, 0.22], [0, 0.28, 0.16], [0, 0.44, 0.19], [0.01, 0.56, 0.26], [0.02, 0.63, 0.34]],
+    arms: [[[0.05, 0.4, 0.15], [-0.15, 0.3, 0.32], [-1, -0.3, 0.25]], [[-0.04, 0.42, 0.14], [0.14, 0.34, 0.31], [1, -0.4, 0.2]]],
+    legs: [[[0.13, 0.5, 0.5], [0.11, 0.06, 0.66], [0.1, -0.3, 0.95]], [[-0.12, 0.47, 0.53], [-0.13, 0.06, 0.69], [-0.15, -0.3, 0.94]]],
+    head: [[0.85, 0.15, -0.2], [0.01, 0.11, 0.11]],
+  },
+  // 雙腿伸直、兩手攤在身體兩旁的地上，頭往後仰靠著牆
+  sprawl: {
+    spine: [[0, 0.13, 0.26], [0, 0.28, 0.17], [0, 0.45, 0.11], [0.01, 0.6, 0.09], [0.02, 0.7, 0.1]],
+    arms: [[[0.1, 0.3, 0.02], [0.2, 0.035, 0.14], [0.6, 0, 0.8]], [[-0.1, 0.31, 0.03], [-0.21, 0.035, 0.16], [-0.55, 0, 0.85]]],
+    legs: [[[0.19, 0.09, 0.66], [0.29, 0.05, 1.06], [0.5, 0.8, 0.3]], [[-0.17, 0.1, 0.66], [-0.27, 0.05, 1.05], [-0.4, 0.8, 0.35]]],
+    head: [[-0.4, 0.25, -0.2], [0.02, 0.15, 0.03]],
+  },
+  // 往一邊倒：上半身斜靠向一側，那一側的手撐在地上，頭也歪到那一邊；一隻腳盤著、一隻彎起來
+  lean: {
+    spine: [[0, 0.13, 0.24], [0.03, 0.27, 0.18], [0.09, 0.41, 0.16], [0.18, 0.52, 0.19], [0.26, 0.59, 0.24]],
+    arms: [[[0.1, 0.16, 0.06], [0.2, 0.035, 0.26], [0.4, 0, 1]], [[0.06, 0.3, 0.13], [0.23, 0.13, 0.28], [0.5, -0.3, 0.8]]],
+    legs: [[[0.3, 0.1, 0.5], [-0.03, 0.05, 0.72], [-0.8, 0.3, 0.45]], [[-0.21, 0.27, 0.6], [-0.25, 0.06, 0.9], [-0.3, -0.2, 0.95]]],
+    head: [[0.3, 0.45, -0.85], [0.09, 0.12, 0.07]],
+  },
+}
+
 /** @returns {{ parts: THREE.BufferGeometry[], radius: number, center: number }} parts = 幾何（材質 bone）；radius = 碰撞半徑；center = 碰撞圓心在原點前面多遠 */
-export function skeletonParts(rng) {
+export function skeletonParts(rng, poseName = null) {
   const parts = []
   const m = rng.sign() // 左右鏡射：頭往哪邊倒、哪隻腳彎起來
+  const pose = POSES[poseName ?? rng.pick(Object.keys(POSES))]
+  const P = ([x, y, z]) => V(x * m, y, z) // 姿勢的座標（鏡射）
   const tone = () => BONE.clone().multiplyScalar(rng.range(0.7, 1.08))
   const limb = (a, b, r, options) => parts.push(bone(a, b, r, tone(), options))
   /** 有機會斷成兩截的長骨：中間缺一小段，斷口參差不齊、稍微錯開 */
@@ -30,7 +67,12 @@ export function skeletonParts(rng) {
   }
 
   // 脊椎：骨盆 → 往後靠 → 上背往前垮
-  const spine = new THREE.CatmullRomCurve3([V(0, 0.13, 0.24), V(0, 0.28, 0.16), V(0.01 * m, 0.45, 0.12), V(0.03 * m, 0.6, 0.15), V(0.05 * m, 0.69, 0.21)])
+  const spine = new THREE.CatmullRomCurve3(pose.spine.map(P))
+  /** 一段脊椎的左右方向（往一邊倒的時候跟著斜） */
+  const acrossAt = t => {
+    const up = spine.getTangent(t)
+    return new THREE.Vector3().crossVectors(V(up.x, up.y, 0).normalize(), V(0, 0, 1)).normalize()
+  }
   for (let k = 0; k <= 16; k++) {
     const matrix = new THREE.Matrix4().compose(spine.getPoint(k / 16), new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), spine.getTangent(k / 16)), ONE)
     const size = 0.026 - k * 0.0006
@@ -46,6 +88,7 @@ export function skeletonParts(rng) {
     const p = spine.getPoint(at)
     const up = spine.getTangent(at)
     const front = V(0, 0, 1).addScaledVector(up, -up.z).normalize()
+    const across = acrossAt(at)
     const width = 0.085 + 0.055 * Math.sin(((9 - k) / 9) * Math.PI * 0.72)
     const depth = 0.085 + 0.02 * Math.sin((k / 8) * Math.PI)
     const reach = k < 2 ? 0.62 + k * 0.1 : 0.93
@@ -54,7 +97,7 @@ export function skeletonParts(rng) {
       const end = rng.chance(0.25) ? reach * rng.range(0.4, 0.7) : reach // 斷掉一半
       const points = Array.from({ length: 10 }, (_, n) => {
         const a = (n / 9) * Math.PI * end
-        return p.clone().add(V(side * width * Math.sin(a), 0, 0)).addScaledVector(front, depth * (1 - Math.cos(a)) - 0.015).addScaledVector(up, -0.05 * Math.sin(a * 0.5) + (n > 7 ? 0.012 : 0))
+        return p.clone().addScaledVector(across, side * width * Math.sin(a)).addScaledVector(front, depth * (1 - Math.cos(a)) - 0.015).addScaledVector(up, -0.05 * Math.sin(a * 0.5) + (n > 7 ? 0.012 : 0))
       })
       parts.push(paint(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 14, 0.0075, 6), tone(), { isSmooth: true }))
     })
@@ -64,11 +107,14 @@ export function skeletonParts(rng) {
 
   // 肩膀：鎖骨、肩胛骨
   const neck = spine.getPoint(0.93)
-  const shoulders = [-1, 1].map(side => V(neck.x + side * 0.18, neck.y - 0.06 - (side === m ? 0.02 : 0), neck.z - 0.015))
+  const across = acrossAt(0.93)
+  const upward = new THREE.Vector3().crossVectors(V(0, 0, 1), across) // 上背的上方
+  const F = (a, b, c) => neck.clone().addScaledVector(across, a).addScaledVector(upward, b).add(V(0, 0, c)) // 脖子的座標框
+  const shoulders = [-1, 1].map(side => F(side * 0.18, -0.06 - (side === m ? 0.02 : 0), -0.015))
   shoulders.forEach((s, k) => {
     const side = k ? 1 : -1
-    limb(sternum.at(-1).clone().add(V(side * 0.015, 0.02, 0)), s, 0.007, { segments: 6 })
-    const [a, b, c] = [s.clone().add(V(0, 0.01, -0.02)), V(neck.x + side * 0.065, neck.y - 0.05, neck.z - 0.08), V(neck.x + side * 0.085, neck.y - 0.21, neck.z - 0.1)]
+    limb(sternum.at(-1).clone().addScaledVector(across, side * 0.015).addScaledVector(upward, 0.02), s, 0.007, { segments: 6 })
+    const [a, b, c] = [s.clone().addScaledVector(upward, 0.01).add(V(0, 0, -0.02)), F(side * 0.065, -0.05, -0.08), F(side * 0.085, -0.21, -0.1)]
     const d = a.clone().add(b).add(c).divideScalar(3).add(V(0, 0, -0.018))
     const triangles = side > 0 ? [a, d, b, b, d, c, c, d, a, a, b, c] : [a, b, d, b, c, d, c, a, d, a, c, b]
     const blade = new THREE.BufferGeometry()
@@ -98,10 +144,13 @@ export function skeletonParts(rng) {
     longBone(elbow.clone().sub(gap), wrist.clone().sub(gap), 0.0065)
     hand(wrist, out)
   }
-  // 一隻手垂在身邊、手掌攤在地上；一隻搭在肚子前面
+  // 手臂：照姿勢（x / z 相對肩膀）
   const [low, high] = m > 0 ? [shoulders[1], shoulders[0]] : [shoulders[0], shoulders[1]]
-  arm(low, V(low.x + 0.07 * m, 0.36, low.z - 0.06), V(low.x + 0.13 * m, 0.035, low.z + 0.14), V(0.35 * m, 0, 1).normalize())
-  arm(high, V(high.x - 0.06 * m, 0.38, high.z + 0.04), V(high.x + 0.04 * m, 0.17, high.z + 0.26), V(0.3 * m, -0.2, 0.8).normalize())
+  ;[low, high].forEach((s, k) => {
+    const [elbow, wrist, out] = pose.arms[k]
+    const at = ([x, y, z]) => V(s.x + x * m, y, s.z + z)
+    arm(s, at(elbow), at(wrist), P(out).normalize())
+  })
 
   // 骨盆：兩片髂骨、下面的坐骨、中間的薦骨
   ;[-1, 1].forEach(side => {
@@ -111,7 +160,7 @@ export function skeletonParts(rng) {
   })
   parts.push(paint(new THREE.BoxGeometry(0.08, 0.1, 0.03), tone(), { matrix: new THREE.Matrix4().makeRotationX(-0.4).setPosition(0, 0.12, 0.2) }))
 
-  // 腿：一隻膝蓋彎起來、一隻伸直
+  // 腿：照姿勢
   const leg = (hip, knee, ankle, toe) => {
     longBone(hip, knee, 0.0165, 0.2)
     parts.push(paint(new THREE.SphereGeometry(0.024, 8, 6), tone(), { isSmooth: true, matrix: new THREE.Matrix4().makeTranslation(knee.x, knee.y + 0.022, knee.z + 0.018) }))
@@ -131,13 +180,14 @@ export function skeletonParts(rng) {
       limb(b, c, 0.005, { knob: 1.35, segments: 5 })
     }
   }
-  leg(V(0.085 * m, 0.1, 0.27), V(0.24 * m, 0.4, 0.55), V(0.2 * m, 0.06, 0.77), V(0.25 * m, -0.3, 0.9).normalize())
-  leg(V(-0.085 * m, 0.1, 0.27), V(-0.17 * m, 0.085, 0.69), V(-0.23 * m, 0.045, 1.07), V(-0.45 * m, 0.8, 0.35).normalize())
+  pose.legs.forEach(([knee, ankle, toe], k) => leg(V((k ? -0.085 : 0.085) * m, 0.1, 0.27), P(knee), P(ankle), P(toe).normalize()))
 
-  // 頭：往前垂、歪向一邊
-  const head = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.22, m * 0.3, -m * 0.35, 'YXZ')).setPosition(neck.x + 0.04 * m, neck.y + 0.145, neck.z + 0.085)
+  // 頭：照姿勢低頭、轉頭、歪頭
+  const [[rx, ry, rz], offset] = pose.head
+  const headAt = neck.clone().add(P(offset))
+  const head = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, m * ry, m * rz, 'YXZ')).setPosition(headAt)
   skullParts(rng, tone()).forEach(g => parts.push(g.applyMatrix4(head)))
-  limb(spine.getPoint(1), V(neck.x + 0.03 * m, neck.y + 0.1, neck.z + 0.05), 0.016, { knob: 1.2 })
+  limb(spine.getPoint(1), neck.clone().lerp(headAt, 0.68), 0.016, { knob: 1.2 })
 
   // 地上的碎骨：短截的斷骨、小碎片
   for (let k = rng.int(7, 11); k > 0; k--) {
