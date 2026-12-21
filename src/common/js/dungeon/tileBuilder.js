@@ -603,7 +603,19 @@ export class TileBuilder {
    * 從門口往房間裡堆到離房間中央 4.6 m（2 × 2 的起點房約 4.3 m），兩側往左右攤開，碰到側牆前停下
    */
   _buildStartRubble(R) {
-    const { add, addReady, addProp, hulls, placed, colliders } = R
+    const { add, addReady, hulls, placed, colliders } = R
+    // 每顆石頭的形狀（凸包點）記下來：碰撞照石頭實際的高度做（見 3.）
+    const shapes = []
+    const addProp = (prop, matrix, tone) => {
+      prop.hulls.forEach(points => shapes.push(rubbleShape(moveHull(points, matrix))))
+      return R.addProp(prop, matrix, tone)
+    }
+    const block = (matrix, w, h, d, ...rest) => {
+      const corners = []
+      for (let k = 0; k < 8; k++) corners.push(...new THREE.Vector3((k & 1 ? 0.5 : -0.5) * w, (k & 2 ? 0.5 : -0.5) * h, (k & 4 ? 0.5 : -0.5) * d).applyMatrix4(matrix).toArray())
+      shapes.push(rubbleShape(corners, true))
+      R.stones.block(matrix, w, h, d, ...rest)
+    }
     const own = R.rng.fork()
     const { half, wall, protrude } = this
     const inner = half - wall
@@ -632,7 +644,7 @@ export class TileBuilder {
         const x = own.range(-width(Math.max(0, s), -1), width(Math.max(0, s), 1))
         const base = under(x, s)
         if (base < layer * 0.5 - 0.05 || base > layer * 0.6 + 0.1 || base + h * 0.6 > cap(x, Math.max(0, s)) + 0.15) continue
-        R.stones.block(makeMatrix(at(x, s, base + h / 2 - 0.04), { y: own.range(-0.5, 0.5), x: own.range(-0.1, 0.1), z: own.range(-0.1, 0.1) }), w, h, d, own, look)
+        block(makeMatrix(at(x, s, base + h / 2 - 0.04), { y: own.range(-0.5, 0.5), x: own.range(-0.1, 0.1), z: own.range(-0.1, 0.1) }), w, h, d, own, look)
         tops.push({ x, s, r: Math.min(w, d) * 0.5, top: base + h - 0.06 })
       }
     }
@@ -671,14 +683,24 @@ export class TileBuilder {
       const isSlab = k % 2 === 0
       addProp(this.props.pick(isSlab ? 'slab' : 'block', 6, own, o => blockParts(o, isSlab)), makeMatrix(at(x, s, support(x, s) + 0.12), { y: own.range(0, Math.PI * 2), x: own.range(-0.3, 0.3), z: own.range(-0.3, 0.3) }))
     }
-    // 3. 碰撞：門口擋死；高的地方擋住，低的邊緣走得上去
+    // 3. 碰撞：門口擋死；其他照石頭實際的高度（RUBBLE_GRID 一格）：高的地方擋住（每一排連在一起的合成一個方框），低的邊緣是走得上去的小土丘
     colliders.push({ type: 'box', minX: dx - EXIT_HALF - 0.4, maxX: dx + EXIT_HALF + 0.4, minZ: -half, maxZ: -inner + 1 })
-    for (let s = 0.5; s < depth; s += 0.8) {
-      const h = cap(0, s)
-      const r = Math.min(width(s, -1), width(s, 1)) * 0.75
-      colliders.push(h > 1.1 ? { type: 'circle', x: dx, z: -inner + s, r: r * 0.85, isTall: true } : { type: 'circle', x: dx, z: -inner + s, r: r * 0.6, dome: { r, y: 0, h } })
-      placed.push({ x: dx, z: -inner + s, r: Math.max(width(s, -1), width(s, 1)) + 0.3 })
+    const g = RUBBLE_GRID
+    const [x0, x1] = [dx - width(depth, -1) - 1.2, dx + width(depth, 1) + 1.2]
+    for (let z = -inner + g / 2; z < -inner + depth + 1.2; z += g) {
+      let run = null // 連在一起的高的格子：[從, 到]
+      for (let x = x0 + g / 2; x < x1 + g; x += g) {
+        const h = x < x1 ? rubbleHeight(shapes, x, z) : 0
+        const isTall = h > RUBBLE_STEP
+        if (isTall) run = run ? [run[0], x] : [x, x]
+        else if (run) {
+          colliders.push({ type: 'box', minX: run[0] - g / 2, maxX: run[1] + g / 2, minZ: z - g / 2, maxZ: z + g / 2 })
+          run = null
+        }
+        if (!isTall && h > 0.12) colliders.push({ type: 'circle', x, z, r: 0.01, dome: { r: g * 1.1, y: 0, h } })
+      }
     }
+    for (let s = 0.5; s < depth; s += 0.8) placed.push({ x: dx, z: -inner + s, r: Math.max(width(s, -1), width(s, 1)) + 0.3 })
     // 4. 倒下來的鐵柵欄：在石堆旁邊，平躺在地上；尖刺那一頭（底）朝北（離開堵死的牆、往房間裡）= 0°，往外側（柵欄在哪一邊就往哪邊）斜 15° ~ 45°
     const side = 1 // 柵欄永遠在石堆的左邊（面向房間時；+x = 左）：開場一律往右轉頭看房間
     const tilt = THREE.MathUtils.degToRad(own.range(15, 45))
@@ -2221,4 +2243,60 @@ function solidSpans(a, b, gaps) {
   })
   if (b > from + 0.05) list.push([from, b])
   return list
+}
+
+/** 崩塌石堆的碰撞：一格多大（公尺）、比這個高就擋住（走不上去；玩家的 stepHeight 是 1） */
+const RUBBLE_GRID = 0.25
+const RUBBLE_STEP = 1
+
+/** 一顆石頭從上面看的形狀：xz 的凸包（輪廓）、中心、最高、最低；isFlat = 方石（頂面是平的） */
+function rubbleShape(points, isFlat = false) {
+  const xz = []
+  let [top, bottom] = [-Infinity, Infinity]
+  for (let i = 0; i < points.length; i += 3) {
+    xz.push([points[i], points[i + 2]])
+    top = Math.max(top, points[i + 1])
+    bottom = Math.min(bottom, points[i + 1])
+  }
+  // 凸包（monotone chain）
+  xz.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+  const half = list => list.reduce((h, p) => {
+    while (h.length >= 2 && cross(h[h.length - 2], h[h.length - 1], p) <= 0) h.pop()
+    h.push(p)
+    return h
+  }, [])
+  const ring = [...half(xz).slice(0, -1), ...half([...xz].reverse()).slice(0, -1)]
+  const cx = ring.reduce((a, p) => a + p[0], 0) / ring.length
+  const cz = ring.reduce((a, p) => a + p[1], 0) / ring.length
+  const xs = ring.map(p => p[0])
+  const zs = ring.map(p => p[1])
+  return { ring, cx, cz, top, bottom, isFlat, minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) }
+}
+
+/** (x, z) 那裡石堆有多高：在哪顆石頭的輪廓裡，就照中心往外的距離算那顆石頭的高度（圓的往邊緣降下來，方石是平的），取最高的 */
+function rubbleHeight(shapes, x, z) {
+  let best = 0
+  for (const s of shapes) {
+    if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ || s.top <= best) continue
+    // 從中心往 (x, z) 的方向，碰到輪廓的距離
+    const [dx, dz] = [x - s.cx, z - s.cz]
+    const d = Math.hypot(dx, dz)
+    let edge = Infinity
+    for (let k = 0; k < s.ring.length; k++) {
+      const [a, b] = [s.ring[k], s.ring[(k + 1) % s.ring.length]]
+      const [ex, ez] = [b[0] - a[0], b[1] - a[1]]
+      const den = dx * ez - dz * ex
+      if (Math.abs(den) < 1e-9) continue
+      const t = ((a[0] - s.cx) * ez - (a[1] - s.cz) * ex) / den // 射線上的位置（1 = (x, z)）
+      const u = ((a[0] - s.cx) * dz - (a[1] - s.cz) * dx) / den // 邊上的位置
+      if (t > 0 && u >= -1e-6 && u <= 1 + 1e-6) edge = Math.min(edge, t * d)
+    }
+    if (d > edge) continue
+    const ratio = d < 1e-6 ? 0 : d / edge
+    const middle = (s.top + s.bottom) / 2
+    const h = s.isFlat ? s.top : middle + (s.top - middle) * Math.sqrt(Math.max(0, 1 - ratio * ratio))
+    best = Math.max(best, h)
+  }
+  return best
 }

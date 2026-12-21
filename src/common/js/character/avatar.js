@@ -93,7 +93,11 @@ export class Avatar {
     this.model.updateMatrixWorld(true)
     this._rightArm(delta)
     this._leftArm()
-    if (!this.frozen) this._updateView()
+  }
+
+  /** 第三人稱的鏡頭位置（view）：main.js 在決定畫哪些圖塊之前先算（要從鏡頭的位置剔除，不是眼睛） */
+  updateView(delta) {
+    if (this.isOn && !this.frozen) this._updateView(delta)
   }
 
   // internal
@@ -204,7 +208,7 @@ export class Avatar {
   }
 
   /** 鏡頭：眼睛往後上方、往右一點（肩膀後面）；碰到牆就拉近；看向準心（眼睛正前方）碰到的地方，瞄準不會偏 */
-  _updateView() {
+  _updateView(delta) {
     const { camera, view } = this
     const eye = camera.position
     const q = camera.quaternion
@@ -216,9 +220,14 @@ export class Avatar {
     const length = dir.length()
     dir.normalize()
     const room = this.rayDistance ? this.rayDistance(eye, dir, length + VIEW.margin) : length + VIEW.margin
-    view.position.copy(eye).addScaledVector(dir, Math.max(0.2, Math.min(length, room - VIEW.margin)))
-    const aim = this.rayDistance ? this.rayDistance(eye, forward, 30) : 30
-    const look = eye.clone().addScaledVector(forward, Math.max(aim, 2))
+    // 鏡頭臂：碰到牆馬上縮（不穿牆），離開牆慢慢伸回去（不會一跳一跳）
+    const boom = Math.max(0.2, Math.min(length, room - VIEW.margin))
+    this.boom = this.boom === undefined || boom < this.boom ? boom : THREE.MathUtils.damp(this.boom, boom, 6, delta)
+    view.position.copy(eye).addScaledVector(dir, this.boom)
+    // 看的距離平順地變：準心從遠處掃到近牆時，距離會一下子從 30 掉到 2，鏡頭在肩膀旁邊，轉角就會猛跳
+    const aim = Math.max(this.rayDistance ? this.rayDistance(eye, forward, 30) : 30, 2)
+    this.aim = this.aim === undefined ? aim : THREE.MathUtils.damp(this.aim, aim, 8, delta)
+    const look = eye.clone().addScaledVector(forward, this.aim)
     view.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(view.position, look, THREE.Object3D.DEFAULT_UP))
   }
 }

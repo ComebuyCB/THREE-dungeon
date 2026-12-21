@@ -239,7 +239,7 @@ class DungeonGame {
     this.materials = await createDungeonMaterials(this.renderer, ratio => this.loading.set(ratio * 0.6))
     this.baseColors = Object.fromEntries(Object.entries(this.materials).map(([k, m]) => [k, m.color.clone()])) // 亮度倍率的基準
     this.dungeon = new DungeonBuilder({ scene: this.scene, materials: this.materials })
-    this.torchLights = new TorchLights({ scene: this.scene, flameUrl: this.flameUrl })
+    this.torchLights = new TorchLights({ scene: this.scene, flameUrl: this.flameUrl, visibleCells: (x, z, fog) => this.dungeon.visibleCells(x, z, fog) })
     this.torchLights.applyTo(this.materials)
     const water = createWaterMaterials() // 中央大廳的水滴、雨、水花（自己的 shader，不接火把光、亮度倍率）；水窪接火把光（反射火光）
     this.torchLights.applyTo({ puddle: water.puddle })
@@ -1024,10 +1024,13 @@ class DungeonGame {
     // 夜空只在看得到外面的地方畫（中央大廳、出口、自由視角）：其他地方遠處被霧遮住的圖塊不畫，後面要是霧的顏色，不能露出夜空
     // 看得到夜空的地方，遠處的圖塊也要畫（不然會從那裡露出夜空）
     // 不管在哪裡，只要看得到中央大廳、出口（不算霧）就畫夜空，遠處也不用霧剔除（不然會從沒畫的圖塊露出夜空）
-    const { x: cx, z: cz } = this.camera.position
+    // 剔除要從真正畫的位置算：第三人稱的鏡頭在肩膀後面，從眼睛看不到、從鏡頭看得到的圖塊會整塊沒畫（一片黑，轉個角度又突然出現）
+    const isThird = this.avatar?.isOn && !isFlying
+    if (isThird) this.avatar.updateView(this.isPaused ? 0 : delta)
+    const { x: cx, z: cz } = isThird ? this.avatar.view.position : this.camera.position
     const isOutside = isFlying || [...this.dungeon.visibleCells(cx, cz, 0)].some(cell => cell.isCenter || cell.isExit)
     this.sky.visible = isOutside
-    const isVisible = isFlying ? this.dungeon.updateVisibility(Infinity, Infinity) : this.dungeon.updateVisibility(this.camera.position.x, this.camera.position.z, isOutside ? 0 : this.scene.fog.density) // 自由視角：全部都畫
+    const isVisible = isFlying ? this.dungeon.updateVisibility(Infinity, Infinity) : this.dungeon.updateVisibility(cx, cz, isOutside ? 0 : this.scene.fog.density) // 自由視角：全部都畫
     this.torchLights.update(delta, isVisible)
     WATER_UNIFORMS.time.value += delta // 水滴、雨
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
@@ -1055,7 +1058,6 @@ class DungeonGame {
       this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n${cell ? `${roomName(cell)}（圖塊 ${cell.n}）` : '—'}`
     }
     // 第三人稱：只有算圖時把鏡頭拉到肩膀後面，畫完放回眼睛（遊戲邏輯都用眼睛的位置）
-    const isThird = this.avatar?.isOn && !isFlying
     if (isThird) {
       this._eye ??= { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() }
       this._eye.position.copy(this.camera.position)

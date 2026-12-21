@@ -22,6 +22,7 @@ export class TorchLights {
       decay: 1.6,
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
       flameScale: 1, // 火焰大小（程式畫的火焰、火焰動畫都套用）
+      visibleCells: null, // (x, z, fogDensity) → 看得到的圖塊 Set（dungeonBuilder.visibleCells）：火光穿過洞口照到更遠的圖塊
     }
 
     // 1. merge options
@@ -36,6 +37,7 @@ export class TorchLights {
     this.group = new THREE.Group()
     this.group.name = 'torchFlames'
     this.lighting = new TorchLighting()
+    this.lighting.see = this.visibleCells
     this.torches = [] // { position, normal, phase, flame, halo, mixer }；isMoving = 拿在手上、掉在地上的
     this.time = 0
     this.flameModel = null // 載入好的火焰動畫 { scene, animations }

@@ -29,6 +29,7 @@ const DEAD_END_KEEP = 0.1 // 死路的走廊留下來的機率（留下來的也
 const IRON_FAR = 10 // 雕像房 ↔ 石堆房：至少有兩塊相隔這麼遠（拿劍的雕像、鐵甲騎士；questPlan.js）
 const HALL = 4 // 中央大廳一邊幾塊
 const CORRIDOR_MAX = 4 // 一段走廊（連在一起的走廊格子）最多幾格：房間之間不會繞很遠的路，死路也不會太長
+const ZONE_LONGER = 4 // 「田」字通路（linkZones）開的走廊可以比 CORRIDOR_MAX 多長幾格
 
 /** 這一塊所在房間的全部圖塊（彈指點亮整間房間；走廊 = 自己一塊） */
 export function roomOf(cell) {
@@ -220,11 +221,11 @@ function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isSt
       return others.every(o => o?.isOpen) && new Set([edge.a, edge.b, c, e].map(k => ids[k])).size > 1
     })
   }
-  const canOpen = edge => {
+  const canOpen = (edge, longer = 0) => {
     if (isPillar(edge)) return false
     if (!isStrict || !isCorridor(edge.a) || !isCorridor(edge.b)) return true
     const [la, lb] = [findLane(edge.a), findLane(edge.b)]
-    return la === lb || laneSize[la] + laneSize[lb] <= CORRIDOR_MAX
+    return la === lb || laneSize[la] + laneSize[lb] <= CORRIDOR_MAX + longer
   }
   const open = edge => {
     edge.isOpen = true
@@ -288,6 +289,7 @@ function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isSt
     branch.filter(c => openOf(c).filter(edge => removed.has(other(edge, c)) || other(edge, c) === roots[0]).length > 1).forEach(c => (removed.delete(c), deadEnds.add(c))) // 末端（只接一邊的）不放
   })
   edges.forEach(edge => (removed.has(edge.a) || removed.has(edge.b)) && (edge.isOpen = false))
+  linkZones({ size, ids, units, edges, usable, canOpen: edge => canOpen(edge, ZONE_LONGER), open, removed, isMain: k => !removed.has(k) && !deadEnds.has(k) && find(k) === hub, isLinked: k => find(k) === hub, rng })
   // 中央大廳每一面都要有門通到留下來的地方（那一面的門通到拿掉的死路：改開那一面別的門）
   for (const dir of DIRS) {
     const doors = usable.filter(edge => isHall(edge.a) !== isHall(edge.b) && (isHall(edge.a) ? edge.bitA : edge.bitB) === dir.bit)
@@ -334,6 +336,72 @@ function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isSt
     if (isCorridor(k) && (find(k) !== hub || removed.has(k))) empty.add(k)
   }
   return { size, ids, units, edges, empty, startCell, exit, far }
+}
+
+/**
+ * 「田」字通路：地圖切成 3 × 3 區（中間那一區 = 中央大廳），相鄰兩區（橫的 6 條、直的 6 條）盡量有一條只走這兩區的路
+ *   左上 - 中上 - 右上
+ *    |      |      |
+ *   左中 - 中央 - 右中
+ *    |      |      |
+ *   左下 - 中下 - 右下
+ * 一間房間跨到別區：整間都算這兩區的（房間裡面一定走得通）
+ * 還沒通：從 A 區走得到的地方往外，在這兩區裡挑關著的邊打開（一樣不能有柱子、走廊不能太長），直到走到 B 區；開不了就算了（大概率會通）
+ */
+function linkZones({ size, ids, units, edges, usable, canOpen, open, removed, isMain, isLinked, rng }) {
+  const zoneOf = k => Math.min(2, Math.floor(((k % size) * 3) / size)) + Math.min(2, Math.floor((Math.floor(k / size) * 3) / size)) * 3
+  const unitZones = units.map(() => new Set())
+  for (let k = 0; k < size * size; k++) unitZones[ids[k]].add(zoneOf(k))
+  const links = []
+  for (let z = 0; z < 9; z++) {
+    if (z % 3 < 2) links.push([z, z + 1])
+    if (z < 6) links.push([z, z + 3])
+  }
+  const near = new Map() // 格子 → 碰到它的邊
+  edges.forEach(edge => [edge.a, edge.b].forEach(k => near.set(k, [...(near.get(k) ?? []), edge])))
+  const other = (edge, k) => (edge.a === k ? edge.b : edge.a)
+  const distance = (a, b) => Math.abs((a % size) - (b % size)) + Math.abs(Math.floor(a / size) - Math.floor(b / size))
+  rng.shuffle(links).forEach(([za, zb]) => {
+    const allowed = k => isLinked(k) && ([za, zb].includes(zoneOf(k)) || unitZones[ids[k]].has(za) || unitZones[ids[k]].has(zb)) // 從來沒連上的走廊不算（會變空地）
+    const starts = []
+    const goals = []
+    for (let k = 0; k < size * size; k++) {
+      if (!isMain(k)) continue
+      if (zoneOf(k) === za) starts.push(k)
+      else if (zoneOf(k) === zb) goals.push(k)
+    }
+    if (!starts.length || !goals.length) return
+    const isGoal = new Set(goals)
+    const gap = k => Math.min(...goals.map(c => distance(c, k))) // 離 B 區幾格
+    const opened = []
+    for (let tries = 0; tries < size * size; tries++) {
+      // 從 A 區沿著開著的邊走（只走這兩區）；拿掉的走廊只有這一次開的邊接得到
+      const from = new Map(starts.map(k => [k, -1]))
+      const queue = [...starts]
+      let goal = -1
+      while (queue.length && goal < 0) {
+        const k = queue.shift()
+        if (isGoal.has(k)) goal = k
+        ;(near.get(k) ?? []).forEach(edge => {
+          const o = other(edge, k)
+          if (edge.isOpen && allowed(o) && !from.has(o)) (from.set(o, k), queue.push(o))
+        })
+      }
+      if (goal >= 0) {
+        for (let k = goal; k >= 0; k = from.get(k)) removed.delete(k) // 路上拿掉的走廊放回來
+        break
+      }
+      // 開一個往外的門：離 B 區近的優先（不然會在 A 區裡亂開），近的裡面隨機
+      const candidates = usable.filter(edge => !edge.isOpen && from.has(edge.a) !== from.has(edge.b) && allowed(edge.a) && allowed(edge.b) && canOpen(edge))
+      if (!candidates.length) break
+      const score = edge => gap(from.has(edge.a) ? edge.b : edge.a) + rng.next() * 2
+      const edge = candidates.map(e => [score(e), e]).sort((a, b) => a[0] - b[0])[0][1]
+      open(edge)
+      opened.push(edge)
+    }
+    // 沒用到的（接到還是拿掉的走廊）關起來
+    opened.forEach(edge => (removed.has(edge.a) || removed.has(edge.b)) && (edge.isOpen = false))
+  })
 }
 
 /**

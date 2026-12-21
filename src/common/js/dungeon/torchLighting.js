@@ -7,7 +7,9 @@ const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
 /**
  * TorchLighting：全部火把同時照亮（不用 three.js 的 PointLight）
  * PointLight 是每個像素都要算全部的燈，火把上百支時太慢；這裡依圖塊分組：
- * - 每個圖塊有自己的燈光清單：自己的火把 + 有洞口相通的鄰居的火把（存在一張小貼圖，一列 = 一個圖塊）
+ * - 每個圖塊有自己的燈光清單：自己的火把 + 同一間房間的 + 別的圖塊照得到這裡的火（存在一張小貼圖，一列 = 一個圖塊）
+ *   照得到 = 隔壁有洞口相通，或從火的位置穿過一個個洞口看得到這一塊、又在照明範圍內（see = dungeonBuilder.visibleCells）
+ *   （只算隔壁的話，隔兩塊的地方就算在範圍內也全黑，走近一點才整塊突然亮起來）
  * - shader 從世界座標算出像素在哪個圖塊，只算那一列的燈 → 火把總數增加，每個像素的計算量不變
  * - 鄰居的光、照進洞口通道的光，要真的從洞口或牆上的破洞（openings.js）穿過去才算（不會穿牆）
  */
@@ -15,6 +17,7 @@ export class TorchLighting {
   constructor() {
     this.rows = [] // 每個圖塊：{ lights（自己的火把）, neighbors（相通的鄰居是哪幾塊）, holes }
     this.moving = [] // 會動的火把（拿在手上、掉在地上的）
+    this.see = null // (x, z, fogDensity) → 從那裡看得到的圖塊 Set（dungeonBuilder.visibleCells）
     this.uniforms = {
       torchMap: { value: createMap(1, 1) }, // 每列：第 0 格 = (總數, 自己的數量)，第 1 格 = 四面牆洞口中心的位置，接著 8 格破洞，之後每格 = (x, y, z, 強度；強度負的 = 營火、火盆，y 加了 100 = 會動的火把)
       torchGrid: { value: new THREE.Vector2(1, 16) }, // 一邊幾塊、圖塊大小（公尺）
@@ -63,6 +66,7 @@ export class TorchLighting {
       holes: holeRects(cell, layout),
     }))
     this.uniforms.torchGrid.value.set(size, tileSize)
+    this.layout = layout
     this.isDirty = true
   }
 
@@ -85,18 +89,26 @@ export class TorchLighting {
    */
   update(intensity, time, moving = []) {
     this.uniforms.torchTime.value = time
-    if (!this.isDirty && intensity === this.intensity && !moving.length && !this.moving.length) return
+    const range = this.uniforms.torchRange.value.x
+    if (!this.isDirty && intensity === this.intensity && range === this.range && !moving.length && !this.moving.length) return
     this.isDirty = false
     this.intensity = intensity
+    this.range = range
     this.moving = moving
     const own = this.rows.map(row => row.lights)
+    const far = this.rows.map(() => []) // 別的圖塊照過來的火
+    this.rows.forEach((row, k) => row.lights.forEach(light => this._reachOf(light, k).forEach(n => far[n].push(light))))
     moving.forEach(torch => {
+      if (!torch.cell) return
       const k = torch.cell.n - 1
-      own[k] = [...own[k], { torch, x: torch.light.x, y: torch.light.y + 100, z: torch.light.z }]
+      torch.lightEntry ??= { torch }
+      const light = Object.assign(torch.lightEntry, { x: torch.light.x, y: torch.light.y + 100, z: torch.light.z })
+      own[k] = [...own[k], light]
+      this._reachOf(light, k).forEach(n => far[n].push(light))
     })
     const lists = this.rows.map((row, k) => {
       const room = [own[k], ...row.room.map(n => own[n])].flat()
-      return { own: own[k].length, room: room.length, lights: [...room, ...row.neighbors.map(n => own[n])].flat(), holes: row.holes }
+      return { own: own[k].length, room: room.length, lights: [...room, ...far[k]], holes: row.holes }
     })
     const need = FIRST_LIGHT + Math.max(...lists.map(list => list.lights.length))
     if (need > this.uniforms.torchMap.value.image.width || this.uniforms.torchMap.value.image.height !== lists.length) {
@@ -121,6 +133,30 @@ export class TorchLighting {
       })
     })
     map.needsUpdate = true
+  }
+
+  // internal
+
+  /** 這支火（在第 k 塊）還照得到哪幾塊（不含自己、同一間房間的）；位置、範圍沒變就用上次算的 */
+  _reachOf(light, k) {
+    const range = this.range
+    const at = light.reachAt
+    if (at && at.k === k && at.range === range && Math.abs(at.x - light.x) < 0.05 && Math.abs(at.z - light.z) < 0.05) return light.reach
+    const row = this.rows[k]
+    const out = new Set(row.neighbors) // 隔壁有洞口相通的：一定算（貼著洞口旁邊的火，從火的位置看不太到洞口）
+    if (this.see && this.layout) {
+      const half = this.layout.tileSize / 2
+      // 霧濃度 = 2.3 / range：visibleCells 走到離火超過 range 的圖塊就停
+      this.see(light.x, light.z, 2.3 / range).forEach(cell => {
+        const n = cell.n - 1
+        if (n === k || row.room.includes(n) || cell.isVoid) return
+        const gap = Math.hypot(Math.max(0, Math.abs(cell.x - light.x) - half), Math.max(0, Math.abs(cell.z - light.z) - half))
+        if (gap < range) out.add(n)
+      })
+    }
+    light.reach = [...out]
+    light.reachAt = { k, range, x: light.x, z: light.z }
+    return light.reach
   }
 }
 
@@ -233,6 +269,9 @@ float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lS
   vec4 t = ( walls - lAlong ) / span;
   vec4 isCrossed = step( vec4( 0.0 ), t ) * step( t, vec4( 1.0 ) );
   vec4 side = lSide + ( pSide - lSide ) * t;
+  // 牆只有這一塊的長度（加上轉角的牆厚）：穿過的地方在圖塊外面（牆面往外延伸的平面）不算
+  //（不然火在隔壁、剛好落在這面牆的厚度範圍裡時，光會被一面不存在的牆整片擋掉，動一點又突然全亮）
+  isCrossed *= step( abs( side ), vec4( torchHalf + torchInset ) );
   vec4 y = lY + ( pY - lY ) * t;
   vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
   vec4 door = wall == 0 ? doors.xxyy : doors.zzww;

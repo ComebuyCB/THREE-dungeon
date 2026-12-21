@@ -22,7 +22,8 @@ export class Physics {
       maxSpeed: 15, // 速度上限（公尺 / 秒）
       restSpeed: 0.1, // 比這個慢（公尺 / 秒）持續 restTime 秒就停住（石板有一點斜，不然會一直慢慢滾）
       restTime: 0.5,
-      maxTiles: 3, // 最多保留幾個圖塊的固定形狀（形狀越多每一步越慢；物件多時會自動放寬）
+      maxTiles: 6, // 最多保留幾個圖塊的固定形狀（形狀越多每一步越慢；物件多時會自動放寬）
+      keepTime: 2, // 這幾秒內用過的圖塊不丟（不然在圖塊角落，每一幀丟掉又重建，整個遊戲卡卡的）
     }
 
     // 1. merge options
@@ -37,6 +38,7 @@ export class Physics {
     this.world = new RAPIER.World({ x: 0, y: -this.gravity, z: 0 })
     this.world.timestep = STEP
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
+    this.usedAt = new Map() // 圖塊編號 → 最後一次用到的時間（秒）
     this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
     this.time = 0
   }
@@ -52,6 +54,7 @@ export class Physics {
   clearStatics() {
     this.statics.forEach(list => list.forEach(collider => this.world.removeCollider(collider, false)))
     this.statics.clear()
+    this.usedAt.clear()
     this.isQueryDirty = true
   }
 
@@ -63,6 +66,7 @@ export class Physics {
       const list = this.statics.get(cell.n) ?? this._createTile(cell)
       this.statics.delete(cell.n) // 重新放到最後面 = 最近用過
       this.statics.set(cell.n, list)
+      this.usedAt.set(cell.n, performance.now() / 1000)
     })
   }
 
@@ -138,12 +142,15 @@ export class Physics {
     body.sleep()
   }
 
-  /** 丟掉最久沒用到的圖塊；靜止的物件不會因此掉下去（被碰醒時會先 ensure） */
+  /** 丟掉最久沒用到的圖塊（最近 keepTime 秒用過的不丟）；靜止的物件不會因此掉下去（被碰醒時會先 ensure） */
   _prune(max) {
+    const old = performance.now() / 1000 - this.keepTime
     for (const [n, list] of this.statics) {
       if (this.statics.size <= max) return
+      if (this.usedAt.get(n) > old) return // 照最近用過排：這塊還在用，後面的也是
       list.forEach(collider => this.world.removeCollider(collider, false))
       this.statics.delete(n)
+      this.usedAt.delete(n)
       this.isQueryDirty = true
     }
   }
