@@ -3,7 +3,8 @@ import { getCaveReverb } from '../audio/caveReverb.js'
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
- * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）；還沒載入好就用合成的
+ * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）、寶箱開鎖與打開（unlock、chest）、裝水與裝土（fillWater、fillSoil）、灑出去（pourWater、pourSoil）、點火與熄滅（ignite、extinguish）、
+ *   打擊（stone、wood、metal、blade：每次音高微微不同）；還沒載入好就用合成的
  */
 export class ItemSounds {
   constructor({ files = {} } = {}) {
@@ -34,19 +35,27 @@ export class ItemSounds {
     this._tone({ from: 130 * tone, to: 250 * tone, length: 0.09, gain: 0.22, delay: 0.1 })
   }
 
-  /** 點著火：「呼」的一聲燒起來，接著劈啪幾下 */
+  /** 點著火：「呼」的一聲燒起來；音檔還沒載入好就用合成的（呼 + 劈啪幾下） */
   ignite() {
+    if (this._file('ignite', 0.7)) return
     this._noise({ type: 'bandpass', from: 300, to: 1500, q: 0.7, length: 0.55, gain: 0.75, attack: 0.3 })
     this._noise({ type: 'lowpass', from: 420, to: 130, q: 0.5, length: 0.9, gain: 0.8, attack: 0.12, delay: 0.12 })
     for (let k = 0; k < 7; k++) this.crackle(0.25 + Math.random() * 0.9)
   }
 
-  /** 火星劈啪一下（正在點火） */
+  /** 火熄滅：「呼」一聲，接著嘶嘶的餘音；音檔還沒載入好就用合成的 */
+  extinguish() {
+    if (this._file('extinguish', 0.6)) return
+    this._noise({ type: 'lowpass', from: 700, to: 150, q: 0.6, length: 0.25, gain: 0.6 })
+    this._noise({ type: 'highpass', from: 3000, q: 0.7, length: 0.7, gain: 0.12, attack: 0.1, delay: 0.1 })
+  }
+
+  /** 火星劈啪一下 */
   crackle(delay = 0) {
     this._noise({ type: 'highpass', from: 1800 + Math.random() * 2600, q: 2, length: 0.02 + Math.random() * 0.025, gain: 0.15 + Math.random() * 0.2, delay })
   }
 
-  /** 裝進瓶子裡：水聲、挖土聲（每次一小聲） */
+  /** 裝進瓶子裡：水聲、挖土聲（每次一小聲）；音檔還沒載入好時用 */
   scoop(isWater) {
     if (isWater) {
       const tone = 0.8 + Math.random() * 0.7
@@ -55,18 +64,28 @@ export class ItemSounds {
     } else this.rustle?.() // 土：走在土上的沙沙聲（main.js 接上 footsteps.rustle）
   }
 
+  /** 裝瓶（整段）：瓶子壓進水池咕嚕咕嚕、挖土；回傳 { stop }（取消讀條時停掉），還沒載入好 = null（改用 scoop） */
+  fill(isWater) {
+    return (isWater ? this._file('fillWater', 0.5) : this._file('fillSoil', 0.6)) || null
+  }
+
+  /** 灑出去：聖水像一陣雨灑過來、土壤沙沙地撒落；還沒載入好就用 scoop */
+  pour(isWater) {
+    if (!(isWater ? this._file('pourWater', 0.45) : this._file('pourSoil', 0.25))) this.scoop(isWater)
+  }
+
   /** 揮劍劃過空氣；power 0 ~ 1 = 蓄力多少 */
   swing(power) {
     this._noise({ type: 'bandpass', from: 500, to: 1900 - power * 500, q: 1.6, length: 0.2 + power * 0.08, gain: 0.4 + power * 0.5, attack: 0.45 })
   }
 
-  /** 劍敲到石頭：用離線合成的音檔（sword_clang_1 ~ 3 隨機一個，音高微微不同）；還沒載入就用即時合成的 */
-  clang(power) {
-    const files = ['clang1', 'clang2', 'clang3'].filter(name => this.buffers[name])
-    if (files.length && this._file(files[Math.floor(Math.random() * files.length)], 0.32 + power * 0.3, { rate: 0.94 + Math.random() * 0.12 })) return
-    const v = 0.5 // 整體音量
-    ;[1, 2.76, 4.1, 5.4].forEach((k, n) => this._tone({ from: 620 * k, to: 612 * k, length: 0.4 / (n + 1) + 0.1, gain: (v * (0.13 + power * 0.12)) / (n + 1), attack: 0.004 }))
-    this._noise({ type: 'highpass', from: 2500, q: 0.7, length: 0.06, gain: v * 0.3 })
+  /**
+   * 揮擊打到東西：依打到什麼（surface = stone、wood、metal）播放音檔，每次音高微微不同
+   * 其他（土、瓶子 = soft）、還沒載入好：合成的悶響；isWeapon = 劍：同時多一聲鐵器的聲音（打在土上沒有）
+   */
+  hit(surface, power, isWeapon) {
+    if (!this._varied(surface, 0.6 + power * 0.4)) this.knock(power)
+    if (isWeapon && surface !== 'soft') this._varied('blade', 0.2 + power * 0.25)
   }
 
   /** 彈指：很短很亮的「啪」（皮膚擦過去 + 拍到掌心） */
@@ -83,7 +102,7 @@ export class ItemSounds {
     this._tone({ from: 520 * pitch, to: 880 * pitch, length: 0.05, gain: 0.08 * volume, attack: 0.3 })
   }
 
-  /** 拿著一般的東西揮擊、打到東西：悶悶的一聲 */
+  /** 悶悶的一聲（打到土、瓶子） */
   knock(power) {
     this._tone({ from: 180, to: 110, length: 0.09, gain: 0.25 + power * 0.2, attack: 0.004 })
     this._noise({ type: 'lowpass', from: 900, q: 0.7, length: 0.05, gain: 0.25 + power * 0.15 })
@@ -126,8 +145,14 @@ export class ItemSounds {
     this._noise({ type: 'lowpass', from: 500, to: 90, q: 0.6, length: 0.35, gain: 1, delay: length })
   }
 
-  /** 打開寶箱：鐵蓋子的鉸鏈嘎吱一聲，最後「咚」地靠到後面 */
+  /** 正在開寶箱的鎖：鎖扣一個一個撥開；回傳 { stop }（取消讀條時停掉），還沒載入好 = null */
+  unlock() {
+    return this._file('unlock', 0.9) || null
+  }
+
+  /** 打開寶箱：木箱蓋子掀開的音檔；還沒載入好就用合成的（鉸鏈嘎吱一聲，最後「咚」地靠到後面） */
   chest() {
+    if (this._file('chest', 1.1)) return
     this._noise({ type: 'bandpass', from: 420, to: 760, q: 6, length: 0.45, gain: 0.35, attack: 0.2 })
     for (let t = 0; t < 0.4; t += 0.045 + Math.random() * 0.02) this._tone({ from: 900 + Math.random() * 300, to: 700, length: 0.03, gain: 0.05, delay: t, attack: 0.003 })
     this._tone({ from: 140, to: 90, length: 0.25, gain: 0.35, delay: 0.62, attack: 0.004 })
@@ -162,7 +187,12 @@ export class ItemSounds {
 
   // internal
 
-  /** 播一個音檔（還沒載入好 = false，改用合成的） */
+  /** 播一個音檔，每次音高微微不同（打擊聲）；還沒載入好 = false */
+  _varied(name, gain) {
+    return this._file(name, gain, { rate: 0.94 + Math.random() * 0.12 })
+  }
+
+  /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的 */
   /** 播放音檔；stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
   _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null, rate = 1 } = {}) {
     const buffer = this.buffers[name]
@@ -186,7 +216,12 @@ export class ItemSounds {
       volume.gain.linearRampToValueAtTime(0, t + stopAt + fade)
       source.stop(t + stopAt + fade + 0.05)
     }
-    return true
+    return {
+      stop: () => {
+        volume.gain.setTargetAtTime(0, this.ctx.currentTime, 0.04)
+        source.stop(this.ctx.currentTime + 0.25)
+      },
+    }
   }
 
   /** 一段雜訊（風聲、火、摩擦）：經過濾波器，頻率從 from 滑到 to；attack = 前面多少比例是漸強 */

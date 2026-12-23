@@ -25,7 +25,7 @@ npx serve .
 | C | 切換蹲著慢走：鏡頭變低、速度 0.6 倍、腳步聲 0.4 倍（設定面板「玩家」可調） |
 | 滑鼠 | 看四周 |
 | Alt | 切換滑鼠：放開滑鼠操作右側設定面板（遊戲不暫停），再按一次或點畫面回到視角控制 |
-| 滑鼠右鍵 | 互動、放置：拿起對準的物件、牆上的火把（手上有東西就直接交換），拿著火把對準空的火把台 = 放上去；在背包裡 = 把指著的物件拿在手上 |
+| 滑鼠右鍵 | 互動、放置：拿起對準的物件、牆上的火把（手上有東西就放進背包的空格，背包滿了才交換），拿著火把對準空的火把台 = 放上去；在背包裡 = 把指著的物件拿在手上 |
 | 右鍵讀條 | 點一下開始讀條，再點一下停止；移開準心、走遠也會停止。讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；沒有對準東西時，熄滅手上燒著的火把 0.5 秒；點火：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（3 秒）；拿熄滅的火把對準篝火、火盆 1.5 秒點燃；拿燒著的火把對準沒有火的篝火 3 秒點燃；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
 | 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作。拿著鐵劍 = 揮砍：點一下普通揮，按住蓄力（1.2 秒蓄滿）再放開更有力 |
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
@@ -84,9 +84,24 @@ npx serve .
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
 | `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |
-| `src/sound/torch.wav` | 點燃的火把的燃燒聲（`main.js` 的 `fireSoundUrl`） |
-| `src/sound/exit_door.mp3` | 出口的鐵柵欄打開的聲音（`main.js` 的 `gateSoundUrl`） |
-| `src/sound/campfire.mp3` | 篝火的燃燒聲（`main.js` 的 `campfireSoundUrl`） |
+| `src/sound/ambient/torch.wav` | 點燃的火把的燃燒聲（`main.js` 的 `fireSoundUrl`） |
+| `src/sound/ambient/campfire.mp3` | 篝火的燃燒聲（`campfireSoundUrl`） |
+| `src/sound/ambient/rainfall.mp3` | 中央大廳的雨聲（`hallSoundUrl`） |
+| `src/sound/ambient/exit_outside.mp3` | 出口外面的聲音（`exitSoundUrl`） |
+| `src/sound/mechanism/exit_door.mp3` | 出口的鐵柵欄打開（`gateSoundUrl`） |
+| `src/sound/mechanism/trap.mp3` | 踩到陷阱石塊（`trapSoundUrl`） |
+| `src/sound/item/chest_unlock.wav` | 正在開寶箱的鎖（`unlockSoundUrl`）；CC0，剪自 Freesound [#271378](https://freesound.org/s/271378/) |
+| `src/sound/item/chest_open.wav` | 寶箱蓋子打開（`chestSoundUrl`）；CC0，剪自 Freesound [#573654](https://freesound.org/s/573654/) |
+| `src/sound/item/water_fill.wav` | 瓶子裝聖水（`bottleSoundUrls`）；CC0，剪自 Freesound [#335755](https://freesound.org/s/335755/) |
+| `src/sound/item/water_pour.wav` | 灑聖水（`bottleSoundUrls`）；CC0，由 Freesound [#451150](https://freesound.org/s/451150/)、[#503280](https://freesound.org/s/503280/) 的雨聲疊成一陣 |
+| `src/sound/item/soil_fill.wav` | 瓶子裝土壤（`bottleSoundUrls`）；CC0，剪自 Freesound [#651294](https://freesound.org/s/651294/) |
+| `src/sound/item/soil_pour.wav` | 倒出土壤（`bottleSoundUrls`）；CC0，剪自 Freesound [#787857](https://freesound.org/s/787857/) |
+| `src/sound/item/torch_ignite.wav` | 點燃火把、篝火（`torchSoundUrls`）；CC0，剪自 Freesound [#479338](https://freesound.org/s/479338/) |
+| `src/sound/item/torch_extinguish.wav` | 火熄滅（`torchSoundUrls`）；CC0，剪自 Freesound [#831929](https://freesound.org/s/831929/) |
+| `src/sound/hit/stone_1.wav` | 打到石頭（`hitSoundUrls`）；CC0，剪自 Freesound [#431019](https://freesound.org/s/431019/) |
+| `src/sound/hit/wood_1.wav` | 打到木頭（`hitSoundUrls`）；CC0，剪自 Freesound [#386228](https://freesound.org/s/386228/) |
+| `src/sound/hit/metal_1.wav` | 打到金屬（`hitSoundUrls`）；CC0，剪自 Freesound [#410364](https://freesound.org/s/410364/) |
+| `src/sound/hit/blade_1.wav` | 劍打到東西時加上的鐵器聲（`hitSoundUrls`）；CC0，剪自 Freesound [#442769](https://freesound.org/s/442769/) |
 | `src/common/js/ui/menuSettings.js` | 選單的「設定」頁：畫質、滑鼠靈敏度、亮度、音量 |
 | `src/common/js/ui/tutorial.js` | 教學的指引清單（要加步驟就改 `STEPS`；教學地圖的物件在 `main.js` 的 `tutorialMap`） |
 | `src/common/js/ui/settingsPanel.js` | 右側設定面板（曝光、青苔、霧、火把、玩家、圖塊大小、種子；跟預設值不同的才存在瀏覽器） |

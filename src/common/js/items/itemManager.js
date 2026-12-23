@@ -18,7 +18,7 @@ const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarre
 /**
  * ItemManager：可以互動的遊戲物件（跟地下城的擺設分開，地下城只負責場景）
  * - 放置（placements，main.js 設定）：指定圖塊與大概的位置，自動找最近的空位，不會跟擺設、牆、其他物件重疊
- * - 右鍵對準東西：拿起（手上有東西就跟它交換）、拿下牆上的火把、把火把放回空的火把台
+ * - 右鍵對準東西：拿起（手上有東西就放進背包的空格，背包滿了才跟手上的交換）、拿下牆上的火把、把火把放回空的火把台
  * - 讀條：對著空氣（沒有對準東西）的喝藥水、熄滅手上的火把 = 要一直按住右鍵，放開就取消；
  *   對準東西的（點火、任務）= 點一下右鍵開始，再點一下、移開準心、走遠就停止；
  *   點火：手上與對準的一個燒著、一個熄滅，熄滅的就會被點燃（1.5 秒；從營火、火盆點燃火把也是 1.5 秒；燒著的火把可以點燃沒有火的營火）
@@ -178,6 +178,7 @@ export class ItemManager {
           fire.douse = dim.fade
           fire.goal = 0
         })
+        if (dim.fires.length || dim.items.length) this.sounds?.extinguish() // 整間一起變暗：只響一聲
         return true
       }
       if (dim.time < dim.delay + dim.fade) return true
@@ -216,7 +217,9 @@ export class ItemManager {
 
   /** 彈指的技能：點亮 cell 這一塊所有的火把（牆上的、插著的、地上的、手上的）與篝火、火盆；回傳點亮幾個 */
   igniteCell(cell) {
-    return roomOf(cell).reduce((sum, c) => sum + this._igniteOne(c), 0) // 整間房間（C1 ~ C4）
+    const count = roomOf(cell).reduce((sum, c) => sum + this._igniteOne(c), 0) // 整間房間（C1 ~ C4）
+    if (count) this.sounds?.ignite() // 一起點亮：只響一聲
+    return count
   }
 
   _igniteOne(cell) {
@@ -305,7 +308,7 @@ export class ItemManager {
     this._setTarget(null)
   }
 
-  /** 按下右鍵：先看對準的東西（拿起、交換、放火把、任務），沒有才使用手上的物件；使用、點燃要讀條（正在讀條 = 停止） */
+  /** 按下右鍵：先看對準的東西（拿起、放火把、任務），沒有才使用手上的物件；使用、點燃要讀條（正在讀條 = 停止） */
   press() {
     if (this.holding && !this.holding.run) {
       this.stopHold() // 正在蓄力投擲（按著左鍵）：按右鍵取消，放開左鍵也不會丟出去
@@ -328,7 +331,7 @@ export class ItemManager {
     // 沒有對準東西（對著空氣）：要一直按住右鍵，放開就取消
     else if (held && ITEM_TYPES[held.type].drink) this._startHold('喝藥水', () => this._startDrink(), { isPress: true })
     else if (held && ITEM_TYPES[held.type].pour) this._startHold(ITEM_TYPES[held.type].pour, () => this._pour(), { isPress: true, time: POUR_TIME })
-    else if (held?.type === 'torch') this._startHold('熄滅', () => this.changeHeld('deadTorch', 'extinguish'), { isPress: true })
+    else if (held?.type === 'torch') this._startHold('熄滅', () => this._extinguish(), { isPress: true })
   }
 
   /** 按下左鍵：手上有物件就開始計時（放開時決定是揮擊還是投擲） */
@@ -368,7 +371,9 @@ export class ItemManager {
   /** 取消讀條 */
   stopHold() {
     if (!this.holding) return
+    const { sound } = this.holding
     this.holding = null
+    sound?.stop()
     this.onHold?.(0, '')
   }
 
@@ -517,8 +522,15 @@ export class ItemManager {
     return isTarget === !isHeld
   }
 
+  /** 熄滅手上的火把 */
+  _extinguish() {
+    this.sounds?.extinguish()
+    this.changeHeld('deadTorch', 'extinguish')
+  }
+
   /** 點燃熄滅的那一個 */
   _ignite(target) {
+    this.sounds?.ignite()
     if (this.held.type === 'deadTorch') {
       this.changeHeld('torch', 'relight')
       return
@@ -536,7 +548,7 @@ export class ItemManager {
     this.onAction?.('relight')
   }
 
-  /** 拿起對準的物件、牆上的火把；手上有東西就跟它交換位置（火把換火把 = 插上火把台；別的東西不能插在牆上、雕像手上，落在面前） */
+  /** 拿起對準的物件、牆上的火把：空手 = 拿到手上，手上有東西 = 放進背包第一個空格；背包滿了才跟手上的交換位置（火把換火把 = 插上火把台；別的東西不能插在牆上、雕像手上，落在面前） */
   _take(target) {
     const { held } = this
     this._setTarget(null)
@@ -550,6 +562,11 @@ export class ItemManager {
     item.bracket = null
     item.slot = null
     if (slot) slot.item = null
+    if (held && this.inventory.add(item)) {
+      this._hide(item)
+      this.onAction?.(bracket ? 'takeTorch' : 'pick')
+      return
+    }
     if (held && bracket && ITEM_TYPES[held.type].isTorch) this._putTorch(bracket)
     else if (held && (bracket || slot)) this.release()
     else if (held) {
@@ -565,9 +582,9 @@ export class ItemManager {
     this.onAction?.(bracket ? 'takeTorch' : held ? 'swap' : 'pick')
   }
 
-  /** 開始讀條：time 秒後執行 run；onTick = 讀條途中每隔一下呼叫（聲音） */
-  _startHold(name, run, { time: total = HOLD_TIME, onTick = null, isPress = false } = {}) {
-    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: isPress ? null : this.target, isPress } // 對著空氣的（喝、熄滅、灑出去）：準心移開不會中斷 // isPress = 要一直按住（放開就取消）
+  /** 開始讀條：time 秒後執行 run；onTick = 讀條途中每隔一下呼叫（聲音）；onStart = 開始時呼叫，回傳整段的聲音 { stop }（讀條結束、取消就停；有它就不呼叫 onTick） */
+  _startHold(name, run, { time: total = HOLD_TIME, onTick = null, onStart = null, isPress = false } = {}) {
+    this.holding = { name, run, time: 0, total, onTick, tick: 0, item: this.held, target: isPress ? null : this.target, isPress, sound: onStart?.() } // 對著空氣的（喝、熄滅、灑出去）：準心移開不會中斷 // isPress = 要一直按住（放開就取消）
   }
 
   /** 讀條：換了物件、點火時移開準心、打開背包或選單就取消 */
@@ -585,7 +602,7 @@ export class ItemManager {
     }
     if (holding.time > holding.tick) {
       holding.tick += 0.18 + Math.random() * 0.16
-      holding.onTick?.()
+      if (!holding.sound) holding.onTick?.()
     }
     this.onHold?.(Math.min(1, holding.time / holding.total), holding.name)
     if (holding.time < holding.total) return
@@ -673,7 +690,7 @@ export class ItemManager {
     this.onAction?.('swing')
   }
 
-  /** 揮擊途中：手上的東西劃過前面的那一刻，打飛前方地上的物件；打到東西：劍 = 鏗一聲，其他 = 悶悶的一聲 */
+  /** 揮擊途中：手上的東西劃過前面的那一刻，打飛前方地上的物件；打到東西：依打到什麼（石頭、木頭、金屬）發出聲音，劍再加上鐵器的聲音 */
   _swing(delta) {
     const { swing, camera } = this
     swing.time += delta
@@ -684,20 +701,25 @@ export class ItemManager {
     if (swing.isHit || swing.time < swing.length * 0.35) return
     swing.isHit = true
     const forward = this._forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
-    let isTouched = false
+    let touched = null // 打到的物件裡最近的 { distance, surface }
     this.items.forEach(item => {
       if (!item.body) return
       const to = this._v.subVectors(item.object.position, camera.position)
       const dist = to.length()
       if (dist > swing.reach || to.dot(forward) < dist * 0.8) return
-      isTouched = true
+      if (!touched || dist < touched.distance) touched = { distance: dist, surface: ITEM_TYPES[item.type].surface ?? 'soft' }
       const speed = 2.5 + swing.power * 5
       item.body.setLinvel({ x: forward.x * speed, y: 1.5 + swing.power * 1.5, z: forward.z * speed }, true)
       item.body.setAngvel({ x: Math.random() * 8 - 4, y: Math.random() * 8 - 4, z: Math.random() * 8 - 4 }, true)
     })
-    if (!isTouched && this.physics.distance(camera.position, forward, swing.reach) >= swing.reach) return
-    if (swing.isWeapon) this.sounds?.clang(swing.power)
-    else this.sounds?.knock(swing.power)
+    const hit = touched ?? this._hitSurface(camera.position, forward, swing.reach)
+    if (hit) this.sounds?.hit(hit.surface, swing.power, swing.isWeapon)
+  }
+
+  /** 前方打到的場景 { distance, surface }：固定形狀，或會動的鐵柵欄、寶箱蓋子（不在物理世界裡），取近的；沒打到 = null */
+  _hitSurface(origin, direction, max) {
+    const hit = this.physics.hit(origin, direction, max)
+    return this.quests?.hitMoving(origin, direction, hit?.distance ?? max) ?? hit
   }
 
   /**

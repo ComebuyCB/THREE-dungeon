@@ -170,7 +170,7 @@ export function boneGrime(x, y, z) {
 }
 
 /** 幾何的頂點 → 物理用的凸包點（去掉重複的點） */
-export function hullPoints(geometry) {
+export function hullPoints(geometry, material) {
   const pos = geometry.getAttribute('position')
   const seen = new Set()
   const points = []
@@ -181,5 +181,5 @@ export function hullPoints(geometry) {
     seen.add(key)
     points.push(x, y, z)
   }
-  return new Float32Array(points)
+  return Object.assign(new Float32Array(points), { material }) // material = 材質名稱（textures.js），打到時決定聲音
 }

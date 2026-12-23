@@ -67,9 +67,14 @@ export class TorchSounds {
     this.listener.setMasterVolume(volume)
   }
 
-  /** 使用者操作後呼叫：解除瀏覽器的自動播放限制 */
+  /** 繼續播放（所有聲音共用一個 AudioContext，一起繼續）；第一次要在使用者操作後呼叫，瀏覽器才准播放 */
   resume() {
-    if (this.listener.context.state !== 'running') this.listener.context.resume()
+    return this.listener.context.resume().catch(() => {})
+  }
+
+  /** 暫停：所有聲音停在原地 */
+  suspend() {
+    this.listener.context.suspend().catch(() => {})
   }
 
   /** 每個畫面：留下最近的幾個、停掉離開範圍的；moving = 會動的火源（拿在手上、丟在地上、重新插回牆上的火把），位置每個畫面跟著走 */

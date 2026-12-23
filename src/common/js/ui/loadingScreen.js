@@ -53,9 +53,22 @@ export class LoadingScreen {
   }
 }
 
-/** 讓瀏覽器畫一次畫面再繼續（分頁在背景時 requestAnimationFrame 會停住，所以加上時間上限） */
+/**
+ * 讓瀏覽器畫一次畫面再繼續
+ * 分頁在背景時不用畫面，而且 requestAnimationFrame 會停住、setTimeout 被限制成每秒一次 → 改用不受限制的 MessageChannel，照常載入
+ * 等到一半才切換分頁：靠時間上限繼續
+ */
 export function nextFrame() {
   return new Promise(resolve => {
+    if (document.hidden) {
+      const { port1, port2 } = new MessageChannel()
+      port1.onmessage = () => {
+        port1.close()
+        resolve()
+      }
+      port2.postMessage(null)
+      return
+    }
     const timer = setTimeout(resolve, 100)
     requestAnimationFrame(() => {
       clearTimeout(timer)

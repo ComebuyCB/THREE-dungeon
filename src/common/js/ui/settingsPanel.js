@@ -141,7 +141,12 @@ export class SettingsPanel {
     // 道具（測試）：每一種都可以直接拿（放進背包；背包滿了就放在面前的地上）
     const itemFolder = gui.addFolder('道具（測試）')
     Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))
-    itemFolder.add({ learn: () => game.learn() }, 'learn').name('直接學會技能（體力無限、X 彈指）') // 跟讀了書台桌上的書一樣，任務不算完成
+
+    // 技能（測試）：不用讀書台桌上的書，任務不算完成；重新生成地下城就要重新學
+    const skillFolder = gui.addFolder('技能（測試）')
+    skillFolder.add({ snap: () => game.learnSnap(true) }, 'snap').name('▶ 彈指 X（點亮這一區的火把）') // 馬上彈一下，之後按 X 也能用
+    skillFolder.add(game.player, 'isTireless').name('無限精力（跑步不耗體力）').listen()
+    skillFolder.add({ learn: () => game.learn() }, 'learn').name('全部學會（跟讀書台桌的書一樣）')
 
     const tools = gui.addFolder('儲存 / 重設')
     this.tools = tools

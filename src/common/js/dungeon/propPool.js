@@ -36,7 +36,7 @@ export class PropPool {
     const hulls = []
     parts.forEach(([key, geometry, isSolid]) => {
       ;(groups[key] ??= []).push(geometry)
-      if (isSolid) hulls.push(isSolid === true ? hullPoints(geometry) : isSolid)
+      if (isSolid) hulls.push(Object.assign(isSolid === true ? hullPoints(geometry) : isSolid, { material: key }))
     })
     const geometries = Object.entries(groups).map(([key, list]) => {
       const merged = mergeGeometries(list)
@@ -56,7 +56,7 @@ export function moveHull(points, matrix) {
   const moved = new Float32Array(points.length)
   const p = new THREE.Vector3()
   for (let i = 0; i < points.length; i += 3) p.fromArray(points, i).applyMatrix4(matrix).toArray(moved, i)
-  return moved
+  return Object.assign(moved, { material: points.material })
 }
 
 function hash(text) {

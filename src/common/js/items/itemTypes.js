@@ -19,7 +19,8 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
- *   isWeapon：武器（左鍵點一下揮擊時揮得比較大、比較有力，打到東西鏗一聲）
+ *   isWeapon：武器（左鍵點一下揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）
+ *   surface：被打到時的聲音（wood、metal）；沒有 = 悶悶的一聲
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
@@ -31,10 +32,10 @@ export const ITEM_TYPES = {
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按住右鍵。', ...bottle(null) },
   holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
   lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, ...sword() },
+  ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, surface: 'metal', ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按右鍵可以插上去，對著熄滅的火把按住右鍵可以點燃它。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按住右鍵可以點燃。', ...torch(false) },
-  magicBook: { name: '華麗書本', note: '圖書館裡找到的書，封面上的法陣微微發光，好像藏著什麼魔法。', ...magicBook() },
+  magicBook: { name: '華麗書本', note: '圖書館裡找到的書，封面上的法陣微微發光，好像藏著什麼魔法。', surface: 'wood', ...magicBook() },
 }
 
 /**
@@ -109,6 +110,7 @@ function bottle(content, isSoil = false) {
 function torch(isLit) {
   return {
     isTorch: true,
+    surface: 'wood',
     radius: 0.2,
     bottom: TORCH_CENTER,
     aim: 0.3,

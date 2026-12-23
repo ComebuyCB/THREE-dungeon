@@ -73,8 +73,7 @@ export class MenuSettings {
       // 放開時踩一步，聽得出大小聲
       if (input.dataset.key !== 'volume') return
       input.addEventListener('change', () => {
-        this.game.torchSounds.resume() // 還沒進入過遊戲時，聲音還沒開
-        this.game.footsteps.step({ mode: 'walk' })
+        this.game.previewVolume()
       })
     })
   }
