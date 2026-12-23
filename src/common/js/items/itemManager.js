@@ -70,7 +70,7 @@ export class ItemManager {
     Object.assign(this, def)
 
     // 4. setup runtime state
-    this.physics = new Physics({ dungeon: this.dungeon })
+    this.physics = new Physics({ dungeon: this.dungeon, onImpact: (body, speed, surface) => this._impact(body, speed, surface) })
     this.materials = {} // 種類 → 材質
     this.items = [] // 全部物件（包含背包裡的）：{ type, object, body（在地上時才有）, bracket（插在哪個火把台）, slot（放在任務的哪個位置）, fire（燒著的火把）, kickTime }
     this.selected = 0 // 選中背包第幾格
@@ -123,7 +123,7 @@ export class ItemManager {
       for (let k = placement.count ?? 1; k > 0; k--) {
         if (placement.chance !== undefined && !rng.chance(placement.chance)) continue // 偶爾才有
         const position = this._findPlace(placement, rng)
-        if (position) this.add(placement.type, position, rng.range(0, Math.PI * 2))
+        if (position) this.add(placement.type, position, rng.range(0, Math.PI * 2)).quietTime = 1 // 剛生成、落到地上的那一下不出聲
         else console.warn('[ItemManager] 找不到空位', placement)
       }
     })
@@ -430,6 +430,10 @@ export class ItemManager {
   update(delta, isActive) {
     this._kick(delta)
     this._updateDims(delta)
+    this.items.forEach(item => {
+      item.dropTime -= delta
+      item.quietTime -= delta
+    })
     this.physics.update(delta, this.items.filter(item => item.body).map(item => item.body))
     this.items.forEach(item => {
       if (!item.body || item.body.isSleeping()) return
@@ -457,9 +461,21 @@ export class ItemManager {
       this.materials[type] = def.materials?.(this.dungeon.materials) ?? this.dungeon.materials
       if (def.materials) this.torchLights.applyTo(this.materials[type])
     }
-    const item = { type, object: def.build(this.materials[type], prop), body: null, bracket: null, slot: null, fire: null, kickTime: 0, pick: 0, from: null }
+    const item = { type, object: def.build(this.materials[type], prop), body: null, bracket: null, slot: null, fire: null, kickTime: 0, dropTime: 0, dropSpeed: 0, quietTime: 0, pick: 0, from: null }
     this.items.push(item)
     return item
+  }
+
+  /** 物件撞到東西：發出掉落的聲音；彈跳、滾動時一直碰到，所以隔 0.15 秒才再響（更用力的一下除外） */
+  _impact(body, speed, surface) {
+    const item = this.items.find(item => item.body === body)
+    if (!item || item.quietTime > 0) return
+    if (item.dropTime > 0 && speed < item.dropSpeed * 1.5) return
+    item.dropTime = 0.15
+    item.dropSpeed = speed
+    const { drop, surface: own } = ITEM_TYPES[item.type]
+    const position = new THREE.Vector3().copy(body.translation())
+    this.sounds?.drop(drop ?? own, Math.min(1, speed / 6), surface, { position, cell: this.dungeon.getCell(position.x, position.z) })
   }
 
   _addToWorld(item) {
@@ -709,7 +725,7 @@ export class ItemManager {
       if (dist > swing.reach || to.dot(forward) < dist * 0.8) return
       if (!touched || dist < touched.distance) touched = { distance: dist, surface: ITEM_TYPES[item.type].surface ?? 'soft' }
       const speed = 2.5 + swing.power * 5
-      item.body.setLinvel({ x: forward.x * speed, y: 1.5 + swing.power * 1.5, z: forward.z * speed }, true)
+      this.physics.push(item.body, { x: forward.x * speed, y: 1.5 + swing.power * 1.5, z: forward.z * speed })
       item.body.setAngvel({ x: Math.random() * 8 - 4, y: Math.random() * 8 - 4, z: Math.random() * 8 - 4 }, true)
     })
     const hit = touched ?? this._hitSurface(camera.position, forward, swing.reach)
@@ -909,7 +925,7 @@ export class ItemManager {
       if (dist > 0.34 || to.x * velocity.x + to.z * velocity.z <= 0) return
       const push = Math.min(1.3, speed * 0.45)
       const direction = dist > 0.01 ? to.divideScalar(dist) : to.copy(velocity).setY(0).normalize()
-      item.body.setLinvel({ x: direction.x * push, y: 0.35, z: direction.z * push }, true)
+      this.physics.push(item.body, { x: direction.x * push, y: 0.35, z: direction.z * push })
       item.kickTime = 0.5
     })
   }

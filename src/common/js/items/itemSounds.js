@@ -4,7 +4,7 @@ import { getCaveReverb } from '../audio/caveReverb.js'
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
  * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）、寶箱開鎖與打開（unlock、chest）、裝水與裝土（fillWater、fillSoil）、灑出去（pourWater、pourSoil）、點火與熄滅（ignite、extinguish）、
- *   打擊（stone、wood、metal、blade：每次音高微微不同）；還沒載入好就用合成的
+ *   打擊（stone、wood、metal、blade：每次音高微微不同）、瓶子落地（bottle、bottleFull）；還沒載入好就用合成的
  */
 export class ItemSounds {
   constructor({ files = {} } = {}) {
@@ -86,6 +86,19 @@ export class ItemSounds {
   hit(surface, power, isWeapon) {
     if (!this._varied(surface, 0.6 + power * 0.4)) this.knock(power)
     if (isWeapon && surface !== 'soft') this._varied('blade', 0.2 + power * 0.25)
+  }
+
+  /**
+   * 東西掉到地上、撞到牆：kind = bottle（空瓶）、bottleFull（裝了東西的瓶子）、sword（鐵器聲）、wood（火把、書）
+   * power 0 ~ 1 = 撞得多用力；surface = 撞到什麼（土上 = soft，悶一點）；place = { position, cell }
+   */
+  drop(kind, power, surface, place) {
+    const isSoft = surface === 'soft'
+    const gain = (0.12 + power * 0.88) * (isSoft ? 0.35 : 1)
+    const play = (name, volume, options) => this._file(name, gain * volume, { place, rate: (0.94 + Math.random() * 0.12) * (isSoft ? 0.9 : 1), ...options })
+    if (kind === 'sword') play('blade', 0.5)
+    else if (kind === 'wood') play('wood', 0.6)
+    else play(kind, 0.6, power < 0.4 ? { stopAt: 0.1, fade: 0.05 } : {}) // 輕輕碰到：只留第一下，後面的反彈不要
   }
 
   /** 彈指：很短很亮的「啪」（皮膚擦過去 + 拍到掌心） */
@@ -192,8 +205,7 @@ export class ItemSounds {
     return this._file(name, gain, { rate: 0.94 + Math.random() * 0.12 })
   }
 
-  /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的 */
-  /** 播放音檔；stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
+  /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的。stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
   _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null, rate = 1 } = {}) {
     const buffer = this.buffers[name]
     if (!buffer) return false

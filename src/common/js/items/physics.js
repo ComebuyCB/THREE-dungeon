@@ -11,12 +11,16 @@ export const surfaceOf = material => SURFACES[material] ?? 'stone'
  * Physics：遊戲物件的物理（Rapier）。玩家的移動不在這裡（firstPersonController.js）
  * - 地板、牆的每一塊石頭都是獨立的方塊，大石頭、墓碑、木頭擺設是凸包，所以東西真的會卡在石縫、滾到桌腳邊
  * - 固定的形狀很多，只在物件靠近某個圖塊時才建立那個圖塊的（ensure），太久沒用到的會丟掉
+ * - 圖塊的形狀丟掉時，上面靜止的物件一起凍結（_freeze），建回來才解除；不然它們會醒來、往下掉、撞到建回來的地板
  * - 摩擦力與滾動阻力都偏大：掉到地上滾一小段就停
  */
 export class Physics {
   constructor(options) {
     const def = {
       dungeon: null, // DungeonBuilder
+      onImpact: null, // (body, speed, surface) → 物件撞到東西：speed = 這一下速度改變多少（公尺 / 秒），surface = 撞到什麼（stone、wood、metal、soft）
+      minImpact: 0.7, // 比這個輕的不算撞到（滾動、慢慢停下來時一直碰地）
+      minSpeed: 0.9, // 撞到之前至少要這麼快（公尺 / 秒）：幾乎不動的東西被石板推一下不算
       gravity: 9.8,
       friction: 1.2,
       restitution: 0.12, // 彈性（0 = 完全不彈）
@@ -41,6 +45,7 @@ export class Physics {
     this.world = new RAPIER.World({ x: 0, y: -this.gravity, z: 0 })
     this.world.timestep = STEP
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
+    this.bodies = new Set() // 會動的物件
     this.surfaces = new Map() // collider.handle → 不是石頭的種類（surfaceOf）；沒有 = 石頭
     this.usedAt = new Map() // 圖塊編號 → 最後一次用到的時間（秒）
     this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
@@ -56,6 +61,7 @@ export class Physics {
 
   /** 地下城重新產生：丟掉全部固定形狀（會再依需要建立） */
   clearStatics() {
+    this.bodies.forEach(body => body.isSleeping() && body.setEnabled(false))
     this.statics.forEach(list => this._removeColliders(list))
     this.statics.clear()
     this.usedAt.clear()
@@ -64,9 +70,7 @@ export class Physics {
 
   /** 確保 (x, z) 周圍的圖塊有固定形狀 */
   ensure(x, z, range = 1) {
-    ;[[-1, -1], [-1, 1], [1, -1], [1, 1]].forEach(([sx, sz]) => {
-      const cell = this.dungeon.getCell(x + sx * range, z + sz * range)
-      if (!cell) return
+    this._cellsAt(x, z, range).forEach(cell => {
       const list = this.statics.get(cell.n) ?? this._createTile(cell)
       this.statics.delete(cell.n) // 重新放到最後面 = 最近用過
       this.statics.set(cell.n, list)
@@ -85,13 +89,23 @@ export class Physics {
       .setCcdEnabled(true) // 小東西掉得快也不會穿過地板
     const body = this.world.createRigidBody(desc)
     shapes.forEach(shape => this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution), body))
+    this.bodies.add(body)
     this.isQueryDirty = true
     return body
   }
 
   removeBody(body) {
+    this.bodies.delete(body)
     this.world.removeRigidBody(body)
     this.isQueryDirty = true
+  }
+
+  /** 推動、打飛一個物件：凍結中的先解除 */
+  push(body, velocity) {
+    const p = body.translation()
+    this.ensure(p.x, p.z)
+    body.setEnabled(true)
+    body.setLinvel(velocity, true)
   }
 
   /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀的距離；沒碰到 = max */
@@ -112,7 +126,8 @@ export class Physics {
 
   /** 前進 delta 秒（固定步長）；全部靜止時不用算 */
   update(delta, bodies) {
-    const awake = bodies.filter(body => !body.isSleeping())
+    this._thaw()
+    const awake = bodies.filter(body => body.isEnabled() && !body.isSleeping())
     this._prune(Math.max(this.maxTiles, awake.length * 4))
     if (!awake.length) {
       this.time = 0
@@ -127,7 +142,9 @@ export class Physics {
     })
     this.time = Math.min(this.time + delta, STEP * 4)
     while (this.time >= STEP) {
+      const before = awake.map(body => body.linvel())
       this.world.step()
+      awake.forEach((body, k) => this._checkImpact(body, before[k]))
       this.isQueryDirty = true // 會動的東西動了
       this.time -= STEP
       awake.forEach(body => this._rest(body))
@@ -135,6 +152,25 @@ export class Physics {
   }
 
   // internal
+
+  /** 這一步的速度突然改變（扣掉重力）= 撞到東西 */
+  _checkImpact(body, before) {
+    if (Math.hypot(before.x, before.y, before.z) < this.minSpeed) return
+    const v = body.linvel()
+    const speed = Math.hypot(v.x - before.x, v.y - before.y + this.gravity * STEP, v.z - before.z)
+    if (speed >= this.minImpact) this.onImpact?.(body, speed, this._touching(body))
+  }
+
+  /** 物件碰到的固定形狀是什麼（stone、wood、metal、soft）；沒有碰到（撞到別的物件）= stone */
+  _touching(body) {
+    let surface = 'stone'
+    for (let k = 0; k < body.numColliders(); k++) {
+      this.world.contactPairsWith(body.collider(k), other => {
+        surface = this.surfaces.get(other.handle) ?? surface
+      })
+    }
+    return surface
+  }
 
   /** 幾乎不動一陣子了：停住 */
   _rest(body) {
@@ -151,12 +187,40 @@ export class Physics {
     body.sleep()
   }
 
-  /** 丟掉最久沒用到的圖塊（最近 keepTime 秒用過的不丟）；靜止的物件不會因此掉下去（被碰醒時會先 ensure） */
+  /** (x, z) 周圍 range 公尺碰得到的圖塊 */
+  _cellsAt(x, z, range) {
+    return [...new Set([[-1, -1], [-1, 1], [1, -1], [1, 1]].map(([sx, sz]) => this.dungeon.getCell(x + sx * range, z + sz * range)))].filter(Boolean)
+  }
+
+  /** 物件底下的圖塊 */
+  _groundOf(body) {
+    const p = body.translation()
+    return this._cellsAt(p.x, p.z, 0.5)
+  }
+
+  /** 圖塊 n 的形狀要丟掉了：先凍結上面靜止的物件 */
+  _freeze(n) {
+    this.bodies.forEach(body => {
+      if (body.isEnabled() && body.isSleeping() && this._groundOf(body).some(cell => cell.n === n)) body.setEnabled(false)
+    })
+  }
+
+  /** 底下的圖塊都建回來了：解除凍結，繼續靜止 */
+  _thaw() {
+    this.bodies.forEach(body => {
+      if (body.isEnabled() || !this._groundOf(body).every(cell => this.statics.has(cell.n))) return
+      body.setEnabled(true)
+      body.sleep()
+    })
+  }
+
+  /** 丟掉最久沒用到的圖塊（最近 keepTime 秒用過的不丟） */
   _prune(max) {
     const old = performance.now() / 1000 - this.keepTime
     for (const [n, list] of this.statics) {
       if (this.statics.size <= max) return
       if (this.usedAt.get(n) > old) return // 照最近用過排：這塊還在用，後面的也是
+      this._freeze(n)
       this._removeColliders(list)
       this.statics.delete(n)
       this.usedAt.delete(n)
