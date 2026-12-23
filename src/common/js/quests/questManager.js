@@ -5,6 +5,7 @@ import { createRandom } from '../dungeon/random.js'
 import { chestInside, chestLid, CHEST_SCALE, CHEST_KINDS } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { surfaceOf } from '../items/physics.js'
 import { createMotes } from './motes.js'
 import { EXIT_LINTEL } from '../dungeon/openings.js'
 
@@ -178,7 +179,8 @@ export class QuestManager {
     source.fill = {
       name: isWater ? '裝聖水' : '裝土壤',
       time: FILL_TIME,
-      onTick: () => this.sounds?.scoop(isWater), // 水聲 / 沙沙聲（一樣的頻率）
+      onStart: () => this.sounds?.fill(isWater), // 裝水、挖土的音檔
+      onTick: () => this.sounds?.scoop(isWater), // 音檔還沒載入好時：合成的水聲、沙沙聲
       run: () => {
         source.fills++
         if (!isWater) {
@@ -269,6 +271,25 @@ export class QuestManager {
     this.gate = gate
   }
 
+  /** 會動的東西（鐵柵欄、寶箱蓋子）有沒有被 origin 往 direction 的射線打到（用外框算）：最近的 { distance, surface }，沒有 = null */
+  hitMoving(origin, direction, max) {
+    const { gate } = this
+    const list = this.chests.map(({ lid, feature }) => ({ object: lid, surface: surfaceOf((feature.chestKind ?? 'iron') === 'iron' ? 'iron' : 'timber') })) // 華麗的寶箱是木頭的
+    if (gate) list.push({ object: gate.mesh, surface: 'metal' })
+    let nearest = null
+    list.forEach(({ object, surface }) => {
+      if (!object.visible) return
+      const ray = new THREE.Ray(origin.clone(), direction.clone()).applyMatrix4(object.matrixWorld.clone().invert())
+      ;(object.isMesh ? [object] : object.children).forEach(({ geometry }) => {
+        if (!geometry.boundingBox) geometry.computeBoundingBox()
+        const at = ray.intersectBox(geometry.boundingBox, new THREE.Vector3())
+        const distance = at?.applyMatrix4(object.matrixWorld).distanceTo(origin)
+        if (at && distance < (nearest?.distance ?? max)) nearest = { distance, surface }
+      })
+    })
+    return nearest
+  }
+
   /** 測試用（設定面板）：直接打開柵欄（有聲音），不用讀條 */
   openGate() {
     if (!this.gate || this.gate.isOpen) return
@@ -309,6 +330,7 @@ export class QuestManager {
       use: {
         name: '打開寶箱',
         time: CHEST_TIME,
+        onStart: () => this.sounds?.unlock(), // 開鎖的聲音
         run: () => {
           chest.isOpen = true
           this._fillChest(chest) // 蓋子還關著的時候就放進去：打開時東西已經在裡面，不會看到它突然冒出來

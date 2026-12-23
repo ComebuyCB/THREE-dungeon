@@ -329,7 +329,7 @@ export class TileBuilder {
       /** 加一個幾何；isSolid = 遊戲物件會碰到它（items/physics.js） */
       add: (key, geometry, matrix, isSmooth = false, isSolid = false) => {
         if (matrix) geometry.applyMatrix4(matrix)
-        if (isSolid) ctx.hulls.push(hullPoints(geometry))
+        if (isSolid) ctx.hulls.push(hullPoints(geometry, key))
         ;(parts[key] ??= []).push(finalize(geometry, isSmooth))
       },
       /** 加一個已經有貼圖座標與顏色的幾何（圖塊座標） */
@@ -540,7 +540,7 @@ export class TileBuilder {
 
     stairParts(rng.fork(), { width: STAIRS.half * 2 + 0.2, length, rise, landing: 0, step: 0.3, isLastLow: true }).forEach(([key, g]) => {
       g.translate(0, 0, start).applyMatrix4(exit.matrix)
-      hulls.push(hullPoints(g))
+      hulls.push(hullPoints(g, key))
       addReady(key, g)
     })
     // 天花板的石塊：每段約兩階，往下的那一面（階梯狀的邊）露出來
@@ -712,7 +712,7 @@ export class TileBuilder {
     const origin = center.clone().addScaledVector(spike, GATE.height / 2) // 原點 = 尖刺那一頭
     const matrix = new THREE.Matrix4().makeTranslation(origin).multiply(new THREE.Matrix4().makeRotationY(yaw)).multiply(new THREE.Matrix4().makeRotationZ(side * 0.03)).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2))
     gateParts(GATE).forEach(g => addReady('iron', g.applyMatrix4(matrix)))
-    hulls.push(hullPoints(new THREE.BoxGeometry(GATE.width, GATE.height, 0.12).translate(0, GATE.height / 2, 0).applyMatrix4(matrix)))
+    hulls.push(hullPoints(new THREE.BoxGeometry(GATE.width, GATE.height, 0.12).translate(0, GATE.height / 2, 0).applyMatrix4(matrix), 'iron'))
     const middle = new THREE.Vector3(0, GATE.height / 2, 0).applyMatrix4(new THREE.Matrix4().makeRotationY(yaw).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2)))
     placed.push({ x: origin.x + middle.x, z: origin.z + middle.z, r: START_CLEAR }) // 鐵柵欄附近 4 m 不放地上的擺設（開場站在柵欄上）
     R.features.push({ kind: 'fallenGate', position: new THREE.Vector3(origin.x + middle.x, 0.1, origin.z + middle.z), yaw }) // main.js：開場站的位置；物件也不放在附近
@@ -1047,7 +1047,7 @@ export class TileBuilder {
       const fallen = hall.style || !ctx.isHallOwner ? { parts: [], circles: [] } : fallenParts(own, rng.shuffle([...missing]), hall.R) // 大樹樣式：沒有掉下來的大石塊（中間是樹）
       fallen.parts.forEach(([key, g]) => {
         g.translate(hx, 0, hz)
-        hulls.push(hullPoints(g))
+        hulls.push(hullPoints(g, key))
         addReady(key, g)
       })
       colliders.push(...fallen.circles.map(c => ({ ...c, x: c.x + hx, z: c.z + hz })))
@@ -1501,7 +1501,7 @@ export class TileBuilder {
         for (let i = 0; i < points.length; i += 3) [sx, sz] = [sx + points[i], sz + points[i + 2]]
         const n = points.length / 3 || 1
         const e = entryAt(sx / n, sz / n)
-        const out = new Float32Array(points)
+        const out = Object.assign(new Float32Array(points), { material: points.material })
         for (let i = 0; i < out.length; i += 3) [out[i], out[i + 2]] = [out[i] - e.o.x, out[i + 2] - e.o.z]
         e.ctx.hulls.push(out)
       }),
@@ -1712,7 +1712,7 @@ export class TileBuilder {
       const tree = treeParts(own, this.height, R.canopy)
       tree.parts.forEach(([key, g, isSolid]) => {
         g.translate(hx, 0, hz)
-        if (isSolid) R.hulls.push(hullPoints(g))
+        if (isSolid) R.hulls.push(hullPoints(g, key))
         R.addReady(key, g)
       })
       colliders.push(...tree.circles.map(c => ({ ...c, x: c.x + hx, z: c.z + hz })))
@@ -1724,7 +1724,7 @@ export class TileBuilder {
           const [x, z] = [hx + Math.sin(a) * d, hz + Math.cos(a) * d]
           const g = stone(own, { size: [s * 1.2, s * 0.7, s], cuts: own.int(8, 11), sharp: 40, rough: 0.035, uvScale: 0.3, matrix: makeMatrix(new THREE.Vector3(x, hill(x, z) + s * 0.22, z), { y: own.range(0, 6), x: own.range(-0.3, 0.3), z: own.range(-0.3, 0.3) }) })
           if (isSolid) {
-            R.hulls.push(hullPoints(g))
+            R.hulls.push(hullPoints(g, 'rock'))
             colliders.push({ type: 'circle', x, z, r: s * 0.5, dome: { r: s * 0.6, y: hill(x, z), h: s * 0.6 } })
           }
           R.addReady('rock', g)
@@ -1761,7 +1761,7 @@ export class TileBuilder {
       const pillar = pillarParts(own, ROOM_HEIGHT * 2) // 石柱的高度照兩倍高的房間算（斷口離天花板近一點）
       ;[...pool.parts, ...pillar.parts].forEach(([key, g, isSolid]) => {
         g.translate(hx, 0, hz)
-        if (isSolid) R.hulls.push(hullPoints(g))
+        if (isSolid) R.hulls.push(hullPoints(g, key))
         R.addReady(key, g)
       })
       pool.circles.forEach(c => colliders.push({ type: 'circle', ...c, x: c.x + hx, z: c.z + hz }))

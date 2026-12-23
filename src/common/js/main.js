@@ -67,13 +67,20 @@ class DungeonGame {
       seed: null, // null = 網址的 ?seed=，沒有就隨機
       layout: { size: 12 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
-      fireSoundUrl: './src/sound/torch.wav', // 點燃的火把的燃燒聲（null = 沒有），要走近才聽得到
+      fireSoundUrl: './src/sound/ambient/torch.wav', // 點燃的火把的燃燒聲（null = 沒有），要走近才聽得到
       moonElevation: 24, // 月亮多高（度）：從出口快爬出去的地方往上看，剛好在洞口裡
-      gateSoundUrl: './src/sound/exit_door.mp3', // 出口的鐵柵欄打開的聲音（null = 用合成的）
-      trapSoundUrl: './src/sound/trap.mp3', // 踩到陷阱石塊的聲音（null = 用合成的）
-      hallSoundUrl: './src/sound/rainfall.mp3', // 中央大廳（大樹）的雨聲，從破洞傳下來（下雨天才有；null = 沒有）
-      exitSoundUrl: './src/sound/exit_outside.mp3', // 出口樓梯頂、洞口外面的聲音（null = 沒有）
-      campfireSoundUrl: './src/sound/campfire.mp3', // 篝火的燃燒聲（null = 沒有；火盆沒有聲音）
+      gateSoundUrl: './src/sound/mechanism/exit_door.mp3', // 出口的鐵柵欄打開的聲音（null = 用合成的）
+      trapSoundUrl: './src/sound/mechanism/trap.mp3', // 踩到陷阱石塊的聲音（null = 用合成的）
+      unlockSoundUrl: './src/sound/item/chest_unlock.wav', // 正在開寶箱的鎖（讀條）的聲音（null = 沒有）
+      chestSoundUrl: './src/sound/item/chest_open.wav', // 寶箱蓋子打開的聲音（null = 用合成的）
+      // 瓶子：裝聖水、裝土壤（讀條）、灑聖水、倒出土壤（null = 用合成的）
+      bottleSoundUrls: { fillWater: './src/sound/item/water_fill.wav', fillSoil: './src/sound/item/soil_fill.wav', pourWater: './src/sound/item/water_pour.wav', pourSoil: './src/sound/item/soil_pour.wav' },
+      torchSoundUrls: { ignite: './src/sound/item/torch_ignite.wav', extinguish: './src/sound/item/torch_extinguish.wav' }, // 點燃、熄滅（火把、篝火；null = 用合成的）
+      // 揮擊打到石頭、木頭、金屬（每次音高微微不同）；blade = 劍打到東西時再加上的鐵器聲
+      hitSoundUrls: Object.fromEntries(['stone', 'wood', 'metal', 'blade'].map(name => [name, `./src/sound/hit/${name}_1.wav`])),
+      hallSoundUrl: './src/sound/ambient/rainfall.mp3', // 中央大廳（大樹）的雨聲，從破洞傳下來（下雨天才有；null = 沒有）
+      exitSoundUrl: './src/sound/ambient/exit_outside.mp3', // 出口樓梯頂、洞口外面的聲音（null = 沒有）
+      campfireSoundUrl: './src/sound/ambient/campfire.mp3', // 篝火的燃燒聲（null = 沒有；火盆沒有聲音）
       stepSoundUrls: [], // 腳步音檔（例如 ['./src/sound/step_01.mp3', ...]，每步隨機挑一個）；空 = 程式合成的腳步聲
       // 遊戲物件放在哪裡（格式見 items/itemManager.js），例如：
       //   { type: 'redPotion', tile: 13, near: 'table' }、{ type: 'redPotion', tile: 'random', near: 'corner', count: 3 }
@@ -255,7 +262,7 @@ class DungeonGame {
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => (sounds.paths = paths))
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, ...Object.fromEntries([1, 2, 3].map(k => [`clang${k}`, `./src/sound/sword_clang_${k}.wav`])) } }) // 鐵劍打到東西：離線合成的音檔
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls } })
     this.itemSounds.rustle = () => this.footsteps.rustle() // 裝土壤：跟走在土上一樣的沙沙聲
     this.player = new FirstPersonController({
       onStep: step => this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) }), // 踩在土上：沙沙聲
@@ -267,9 +274,8 @@ class DungeonGame {
       onLockChange: isLocked => {
         if (isLocked) {
           this.isMouseFree = false
-          this.torchSounds.resume() // 使用者點過畫面，可以開始播放聲音
           this.play()
-        } else if (!this.isMouseFree && !this.isBagOpen) this.openMenu()
+        } else if (!this.isMouseFree && !this.isBagOpen && !this.isLoading) this.openMenu()
       },
     })
     await physics
@@ -288,6 +294,7 @@ class DungeonGame {
         if (fire.name === '篝火' || fire.name === '火盆') this.campfireSounds.sources.push({ position: fire.position, cell: fire.cell })
       },
       onPour: type => {
+        this.itemSounds.pour(type === 'holyWater')
         this.slimes.pour(type) // 聖水、土壤灑出去（聖水噴到史萊姆就有效）
       },
       onFireOut: fire => {
@@ -317,7 +324,7 @@ class DungeonGame {
         this.holdEl.classList.toggle('is_ready', mark > 0 && ratio >= mark)
       },
       onAction: name => {
-        this.tutorial.complete(name === 'swap' ? 'pick' : name) // 手上有東西時撿起來（交換）也算撿起來
+        this.tutorial.complete(name === 'swap' ? 'pick' : name) // 背包滿了、跟手上的交換也算撿起來
         if (name === 'drink' && this.stats) this.stats.drinks++ // 結算：喝了幾瓶
       },
     })
@@ -488,6 +495,11 @@ class DungeonGame {
     document.addEventListener('keyup', e => {
       if (e.key === 'Alt') e.preventDefault()
     })
+    // 切換到別的分頁、縮小視窗：打開選單（背包開著、Alt 放開滑鼠時沒有鎖定滑鼠，不會觸發 onLockChange）；載入中不打開，在背景繼續載入
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.isPlaying && !this.isLoading) this.openMenu()
+      this._updateSound()
+    })
   }
 
   // public
@@ -532,6 +544,7 @@ class DungeonGame {
     this.isPaused = false
     this.menuTime = performance.now()
     this._updateMode()
+    this._updateSound()
   }
 
   /** 問要不要教學；isFirst = 剛開啟頁面（選「不用」就直接開始玩） */
@@ -540,6 +553,7 @@ class DungeonGame {
     this.isFirstAsk = isFirst
     this.isPaused = true
     this.startScreenEl.classList.add('is_asking')
+    this._updateSound()
   }
 
   /** 選單的「重新開始」（seed = 同一張）、「換張地圖」、教學、結算的按鈕：生成地下城，直接進入遊戲（滑鼠要在點按鈕的當下鎖定，等生成完就來不及了） */
@@ -569,11 +583,17 @@ class DungeonGame {
 
   /** 讀了書台桌上的書：學會技能（暫時的內容）：體力無限、X 彈指點亮這一塊所有的火把 */
   learn() {
-    this.skills.snap = { key: 'X', name: '彈指', cooldown: SKILL_COOLDOWN, time: 0 }
+    this.learnSnap()
     this.player.isTireless = true
-    this._renderSkills()
     this.itemSounds.chime()
     this.showToast('學會了新的技能！\n體力無限：可以一直跑步\nX：彈指，點亮這一區所有的火把')
+  }
+
+  /** 學會彈指（X）；isCast = 馬上彈一下，不管冷卻（設定面板測試用） */
+  learnSnap(isCast = false) {
+    this.skills.snap = { key: 'X', name: '彈指', cooldown: SKILL_COOLDOWN, time: 0 }
+    this._renderSkills()
+    if (isCast) this._useSkill('snap')
   }
 
   /** V：第一人稱 ↔ 第三人稱（看得到主角：character/explorer.js） */
@@ -722,6 +742,15 @@ class DungeonGame {
     this.menuTime = performance.now()
     if (this.player.isLocked) document.exitPointerLock()
     this._updateMode()
+    this._updateSound()
+  }
+
+  /** 設定頁放開音量滑桿：踩一步試聽大小聲；選單裡聲音是停住的，先播一下再停 */
+  async previewVolume() {
+    await this.torchSounds.resume()
+    this.footsteps.step({ mode: 'walk' })
+    clearTimeout(this.previewTimer)
+    this.previewTimer = setTimeout(() => this._updateSound(), 800)
   }
 
   /** Esc：開關選單（滑鼠鎖定時按 Esc 由瀏覽器解除鎖定 → onLockChange 打開選單，同一次按鍵不要又關掉） */
@@ -837,6 +866,12 @@ class DungeonGame {
   }
 
   // internal
+
+  /** 選單打開（暫停）、頁面看不到時，所有聲音停在原地；回到遊戲從停住的地方繼續 */
+  _updateSound() {
+    if (this.isPaused || document.hidden) this.torchSounds.suspend()
+    else this.torchSounds.resume()
+  }
 
   _closeAsk() {
     this.isAsking = false

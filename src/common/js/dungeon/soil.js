@@ -105,10 +105,10 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
   }
 
   // 5. 物理：每塊拿掉的石板換成一塊平的，加上每座墳的小丘
-  const hulls = slabs.map(([a, b, c, d]) => hullPoints(new THREE.BoxGeometry(b - a, 0.3, d - c).translate((a + b) / 2, SOIL_HEIGHT - 0.16, (c + d) / 2)))
+  const hulls = slabs.map(([a, b, c, d]) => hullPoints(new THREE.BoxGeometry(b - a, 0.3, d - c).translate((a + b) / 2, SOIL_HEIGHT - 0.16, (c + d) / 2), 'dirt'))
   graves.forEach(g => {
     const mound = new THREE.SphereGeometry(1, 12, 6).scale(0.45, MOUND + 0.02, 0.8).applyMatrix4(makeMatrix(new THREE.Vector3(g.x + Math.sin(g.yaw) * 0.95, SOIL_HEIGHT - 0.01, g.z + Math.cos(g.yaw) * 0.95), { y: g.yaw }))
-    hulls.push(hullPoints(mound))
+    hulls.push(hullPoints(mound, 'dirt'))
   })
   return { geometries, hulls }
 }

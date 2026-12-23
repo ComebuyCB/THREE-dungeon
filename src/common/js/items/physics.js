@@ -3,6 +3,9 @@ import * as THREE from 'three'
 
 const STEP = 1 / 60
 const SHIFT = new THREE.Vector3()
+/** 材質名稱（textures.js）→ 打到時的聲音種類（itemSounds.js 的 hit）；沒列出的都是石頭 */
+const SURFACES = { timber: 'wood', bone: 'wood', iron: 'metal', steel: 'metal', gold: 'metal', dirt: 'soft' }
+export const surfaceOf = material => SURFACES[material] ?? 'stone'
 
 /**
  * Physics：遊戲物件的物理（Rapier）。玩家的移動不在這裡（firstPersonController.js）
@@ -38,6 +41,7 @@ export class Physics {
     this.world = new RAPIER.World({ x: 0, y: -this.gravity, z: 0 })
     this.world.timestep = STEP
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
+    this.surfaces = new Map() // collider.handle → 不是石頭的種類（surfaceOf）；沒有 = 石頭
     this.usedAt = new Map() // 圖塊編號 → 最後一次用到的時間（秒）
     this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
     this.time = 0
@@ -52,7 +56,7 @@ export class Physics {
 
   /** 地下城重新產生：丟掉全部固定形狀（會再依需要建立） */
   clearStatics() {
-    this.statics.forEach(list => list.forEach(collider => this.world.removeCollider(collider, false)))
+    this.statics.forEach(list => this._removeColliders(list))
     this.statics.clear()
     this.usedAt.clear()
     this.isQueryDirty = true
@@ -92,13 +96,18 @@ export class Physics {
 
   /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀的距離；沒碰到 = max */
   distance(origin, direction, max) {
+    return this.hit(origin, direction, max)?.distance ?? max
+  }
+
+  /** 同 distance，但回傳 { distance, surface }：surface = 打到什麼（stone、wood、metal、soft）；沒碰到 = null */
+  hit(origin, direction, max) {
     this.ensure(origin.x, origin.z)
     if (this.isQueryDirty) {
       this.world.updateSceneQueries()
       this.isQueryDirty = false
     }
     const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, RAPIER.QueryFilterFlags.ONLY_FIXED)
-    return hit ? hit.timeOfImpact : max
+    return hit && { distance: hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone' }
   }
 
   /** 前進 delta 秒（固定步長）；全部靜止時不用算 */
@@ -148,11 +157,18 @@ export class Physics {
     for (const [n, list] of this.statics) {
       if (this.statics.size <= max) return
       if (this.usedAt.get(n) > old) return // 照最近用過排：這塊還在用，後面的也是
-      list.forEach(collider => this.world.removeCollider(collider, false))
+      this._removeColliders(list)
       this.statics.delete(n)
       this.usedAt.delete(n)
       this.isQueryDirty = true
     }
+  }
+
+  _removeColliders(list) {
+    list.forEach(collider => {
+      this.surfaces.delete(collider.handle)
+      this.world.removeCollider(collider, false)
+    })
   }
 
   /** 一個圖塊的固定形狀：石塊、擺設，底下再墊一層地板（萬一掉進石縫） */
@@ -160,7 +176,12 @@ export class Physics {
     const { solids } = this.dungeon.tiles[cell.n - 1]
     const half = this.dungeon.layout.tileSize / 2
     const list = []
-    const add = desc => desc && list.push(this.world.createCollider(desc.setFriction(this.friction).setRestitution(this.restitution)))
+    const add = (desc, material) => {
+      if (!desc) return
+      const collider = this.world.createCollider(desc.setFriction(this.friction).setRestitution(this.restitution))
+      if (surfaceOf(material) !== 'stone') this.surfaces.set(collider.handle, surfaceOf(material))
+      list.push(collider)
+    }
     const p = new THREE.Vector3()
     const q = new THREE.Quaternion()
     const s = new THREE.Vector3()
@@ -170,7 +191,7 @@ export class Physics {
     })
     solids.hulls.forEach(points => {
       const desc = RAPIER.ColliderDesc.convexHull(points) // 太扁的點會回傳 null
-      add(desc?.setTranslation(cell.x, 0, cell.z))
+      add(desc?.setTranslation(cell.x, 0, cell.z), points.material)
     })
     add(RAPIER.ColliderDesc.cuboid(half, 0.5, half).setTranslation(cell.x, -0.55, cell.z))
     this.isQueryDirty = true

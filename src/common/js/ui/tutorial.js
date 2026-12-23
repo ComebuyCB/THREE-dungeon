@@ -15,8 +15,8 @@ const GROUPS = [
   {
     title: '互動',
     steps: [
-      { id: 'pick', keys: '右鍵', text: '對準地上的藥水，撿起來' },
-      { id: 'drink', keys: '按住右鍵', text: '喝下手上的藥水，喝完會留下空瓶' },
+      { id: 'pick', keys: '右鍵', text: '對準地上的藥水，撿起來（手上有東西時會放進背包）' },
+      { id: 'drink', keys: '按住右鍵', text: '切換到藥水再喝下，喝完會留下空瓶' },
       { id: 'toss', keys: 'Q', text: '把手上的東西放到地上' },
       { id: 'takeTorch', keys: '右鍵', text: '對準牆上的火把，拿下來' },
       { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準燒著的火，讀條跑完就點燃' },
