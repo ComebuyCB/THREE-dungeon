@@ -75,6 +75,7 @@ class DungeonGame {
       chestSoundUrl: './src/sound/item/chest_open.wav', // 寶箱蓋子打開的聲音（null = 用合成的）
       // 瓶子：裝聖水、裝土壤（讀條）、灑聖水、倒出土壤（null = 用合成的）
       bottleSoundUrls: { fillWater: './src/sound/item/water_fill.wav', fillSoil: './src/sound/item/soil_fill.wav', pourWater: './src/sound/item/water_pour.wav', pourSoil: './src/sound/item/soil_pour.wav' },
+      dropSoundUrls: { bottle: './src/sound/hit/bottle.wav', bottleFull: './src/sound/hit/bottle_full.wav' }, // 空瓶、裝了東西的瓶子掉到地上（劍、火把、書用 hitSoundUrls 的）
       torchSoundUrls: { ignite: './src/sound/item/torch_ignite.wav', extinguish: './src/sound/item/torch_extinguish.wav' }, // 點燃、熄滅（火把、篝火；null = 用合成的）
       // 揮擊打到石頭、木頭、金屬（每次音高微微不同）；blade = 劍打到東西時再加上的鐵器聲
       hitSoundUrls: Object.fromEntries(['stone', 'wood', 'metal', 'blade'].map(name => [name, `./src/sound/hit/${name}_1.wav`])),
@@ -262,7 +263,7 @@ class DungeonGame {
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => (sounds.paths = paths))
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls } })
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls, ...this.dropSoundUrls } })
     this.itemSounds.rustle = () => this.footsteps.rustle() // 裝土壤：跟走在土上一樣的沙沙聲
     this.player = new FirstPersonController({
       onStep: step => this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) }), // 踩在土上：沙沙聲

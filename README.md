@@ -102,6 +102,8 @@ npx serve .
 | `src/sound/hit/wood_1.wav` | 打到木頭（`hitSoundUrls`）；CC0，剪自 Freesound [#386228](https://freesound.org/s/386228/) |
 | `src/sound/hit/metal_1.wav` | 打到金屬（`hitSoundUrls`）；CC0，剪自 Freesound [#410364](https://freesound.org/s/410364/) |
 | `src/sound/hit/blade_1.wav` | 劍打到東西時加上的鐵器聲（`hitSoundUrls`）；CC0，剪自 Freesound [#442769](https://freesound.org/s/442769/) |
+| `src/sound/hit/bottle.wav` | 空瓶掉到地上（`dropSoundUrls`）；CC0，剪自 Freesound [#594443](https://freesound.org/s/594443/) |
+| `src/sound/hit/bottle_full.wav` | 裝了東西的瓶子掉到地上（`dropSoundUrls`）；CC0，剪自 Freesound [#450781](https://freesound.org/s/450781/) |
 | `src/common/js/ui/menuSettings.js` | 選單的「設定」頁：畫質、滑鼠靈敏度、亮度、音量 |
 | `src/common/js/ui/tutorial.js` | 教學的指引清單（要加步驟就改 `STEPS`；教學地圖的物件在 `main.js` 的 `tutorialMap`） |
 | `src/common/js/ui/settingsPanel.js` | 右側設定面板（曝光、青苔、霧、火把、玩家、圖塊大小、種子；跟預設值不同的才存在瀏覽器） |
