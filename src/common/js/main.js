@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 import { generateLayout, generateTutorialLayout, DIRS, roomName } from './dungeon/layout.js'
-import { DOOR_MAX } from './dungeon/openings.js'
 import { createDungeonMaterials, setMoss } from './dungeon/textures.js'
 import { createWaterMaterials, WATER_UNIFORMS } from './dungeon/water.js'
 import { Rain } from './dungeon/rain.js'
@@ -30,6 +29,7 @@ import { createItemIcons } from './items/itemIcons.js'
 import { Physics } from './items/physics.js'
 import { QuestManager, GATE_RISE, QUESTS } from './quests/questManager.js'
 import { WallMarks } from './dungeon/wallMarks.js'
+import { DungeonNavigation } from './dungeon/navigation.js'
 import { QUALITY } from './quality.js'
 
 const ESCAPE_TIME = 5
@@ -342,9 +342,12 @@ class DungeonGame {
         if (cell) this.itemManager.igniteCell(cell)
       },
     })
+    // 史萊姆走的路：導航網格（Recast，用地下城的碰撞生成；每座地下城生成一次）
+    this.navigation = new DungeonNavigation()
     this.slimes = new Slimes({
       scene: this.scene,
       dungeon: this.dungeon,
+      navigation: this.navigation,
       player: this.player,
       lightAt: point => this._lightInfo(point).total,
       camera: this.camera,
@@ -377,12 +380,12 @@ class DungeonGame {
       player: this.player,
       onComplete: () => this.regenerate(randomSeed()),
       onPage: title => {
-        // 對抗：史萊姆固定出現在接著出口的那一塊（對角）正中央
+        // 對抗：史萊姆固定出現在出口房、柵欄前面那一塊正中央（柵欄裡面，不是樓梯那邊）
         if (title !== '對抗' || this.slimes.list.length) return
         if (!this.inventory.slots.some(item => item?.type === 'holyWater')) this.itemManager.giveItem('holyWater') // 不用再去裝一次聖水
         const { exit, cells } = this.dungeon.layout
-        const d = DIRS.find(d => exit.mask & d.bit)
-        const room = cells.find(c => c.i === exit.i + d.di && c.j === exit.j + d.dj)
+        const next = d => cells.find(c => c.i === exit.i + d.di && c.j === exit.j + d.dj)
+        const room = DIRS.filter(d => exit.mask & d.bit).map(next).find(c => c?.room?.kind === 'exit')
         this.slimes.spawnAt(room.x, room.z)
       },
     })
@@ -597,6 +600,54 @@ class DungeonGame {
     if (isCast) this._useSkill('snap')
   }
 
+  /**
+   * 回報問題用：現在的種子、位置、面向、視角（設定面板「座標（回報問題）」）
+   * yaw / pitch = 度（yaw 0 = 面向 -z（南）、90 = 面向 -x）；camera = 畫面實際的鏡頭位置（第三人稱 = 背後的鏡頭）
+   */
+  snapshot() {
+    const { player, camera } = this
+    const round = (v, n = 2) => +v.toFixed(n)
+    const vec = v => ({ x: round(v.x), y: round(v.y), z: round(v.z) })
+    const deg = r => round(THREE.MathUtils.radToDeg(r), 1)
+    const cell = this.dungeon.getCell(player.position.x, player.position.z)
+    const mode = player.isNoclip ? 'fly' : this.avatar?.isOn ? 'third' : 'first'
+    camera.updateMatrixWorld()
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+    const held = this.itemManager.held
+    const light = this._lightInfo(player.position.clone().setY(player.position.y + 1.3))
+    return {
+      seed: this.currentSeed,
+      isTutorial: !!this.isTutorialMap,
+      mode,
+      at: vec(player.position),
+      yaw: deg(player.yaw),
+      pitch: deg(player.pitch),
+      camera: vec(camera.position),
+      look: vec(forward),
+      tile: cell?.n ?? null,
+      room: cell ? roomName(cell) : null,
+      held: held ? { type: held.type, isLit: !!held.fire } : null,
+      light: round(light.total),
+    }
+  }
+
+  /** 回到 snapshot() 的位置與面向（同一個種子才準；種子不同就先用那個種子重新生成） */
+  async goto(snapshot) {
+    const s = typeof snapshot === 'string' ? JSON.parse(snapshot) : snapshot
+    if (s.seed && s.seed !== this.currentSeed) await this.regenerate(s.seed, !!s.isTutorial)
+    this.intro = null
+    const yaw = THREE.MathUtils.degToRad(s.yaw ?? 0)
+    const pitch = THREE.MathUtils.degToRad(s.pitch ?? 0)
+    const isFly = s.mode === 'fly'
+    this.toggleFly(false)
+    this.player.setPose(s.at.x, s.at.z, yaw, pitch)
+    if (isFly) {
+      this.toggleFly(true)
+      this.player.position.set(s.at.x, s.at.y, s.at.z)
+    }
+    if (this.avatar) this.avatar.isOn = s.mode === 'third'
+  }
+
   /** V：第一人稱 ↔ 第三人稱（看得到主角：character/explorer.js） */
   toggleView() {
     this.avatar.isOn = !this.avatar.isOn
@@ -641,41 +692,15 @@ class DungeonGame {
 
   /**
    * 某一點的火光亮度（左下角除錯、生怪都用這個）
-   * 隔壁圖塊的火：要從洞口照進來才算（直線穿過兩塊之間的牆時，要在洞口的範圍裡）；不用物理的射線（很遠的圖塊也能算，不會一直載入、丟掉物理形狀）
+   * 跟 shader 同一套算法（torchLighting.js 的 lightLevelAt）：別的房間的火要從洞口照進來，洞口邊緣柔和地過渡（不會走一步就整支火忽然算進來）
    */
   _lightInfo(point) {
-    return lightLevelAt(this.torchLights.lighting, point, (from, to) => this._isWallBetween(from, to))
+    return lightLevelAt(this.torchLights.lighting, point) // 跟 shader 同一套算法（畫面上看到的亮度）
   }
 
-  /** from 到 to 的直線有沒有被牆擋住（只看圖塊之間的牆與洞口，不用物理；不相鄰的圖塊 = 擋住）：亮度、史萊姆的視線都用這個 */
+  /** from 到 to 的直線有沒有被牆擋住（只看圖塊之間的牆與洞口，不用物理；隔幾塊都可以，每個交界都要從洞口穿過去）：亮度、史萊姆的視線都用這個 */
   _isWallBetween(from, to) {
-    const { dungeon } = this
-    const half = dungeon.layout.tileSize / 2
-    const a = dungeon.getCell(from.x, from.z)
-    const b = dungeon.getCell(to.x, to.z)
-    if (!a || !b || a === b) return false
-    if (a.room && a.room === b.room) {
-      // 同一間房間：只有隔牆（layout.js 的 addPartitions）會擋住；一道隔牆 = 兩塊交界上一整面（長 = 圖塊大小）
-      return a.room.partitions.some(({ a: p, b: q }) => {
-        const isAlongZ = p.x !== q.x // 左右兩塊之間的牆：沿著 z
-        const [m, c] = isAlongZ ? [(p.x + q.x) / 2, (p.z + q.z) / 2] : [(p.z + q.z) / 2, (p.x + q.x) / 2]
-        const [f0, f1, g0, g1] = isAlongZ ? [from.x, to.x, from.z, to.z] : [from.z, to.z, from.x, to.x]
-        if ((f0 - m) * (f1 - m) > 0 || f0 === f1) return false // 沒有穿過牆的那條線
-        const g = g0 + ((g1 - g0) * (m - f0)) / (f1 - f0)
-        return Math.abs(g - c) < half + 0.7 // 在房間裡面斷掉的那頭多伸出一塊（參差不齊，算一半）
-      })
-    }
-    const d = DIRS.find(d => a.i + d.di === b.i && a.j + d.dj === b.j)
-    if (!d || !(a.mask & d.bit)) return true // 不相鄰、中間是整面牆
-    const opening = a.openings?.[d.key]
-    if (!opening || opening.isGone) return false // 整面牆都沒有
-    const reach = DOOR_MAX + (opening.extra ?? 0) - 0.4 // 洞口的半寬（大約）
-    if (d.x) {
-      const t = (a.x + d.x * half - from.x) / (to.x - from.x)
-      return Math.abs(from.z + (to.z - from.z) * t - (a.z - d.x * opening.door)) > reach
-    }
-    const t = (a.z + d.z * half - from.z) / (to.z - from.z)
-    return Math.abs(from.x + (to.x - from.x) * t - (a.x + d.z * opening.door)) > reach
+    return !this.dungeon.isLineOpen(from, to)
   }
 
   /** 開場動畫：遊戲開始（按下開始）才往下走；鏡頭由這裡決定（滑鼠、鍵盤都不能動） */
@@ -908,6 +933,9 @@ class DungeonGame {
     const { items, bag } = isTutorial ? this.tutorialMap : { items: this.items, bag: this.bag }
     const layout = isTutorial ? generateTutorialLayout({ ...this.layout, seed }) : generateLayout({ ...this.layout, seed })
     await this.dungeon.build(layout, ratio => progress(ratio * 0.8))
+    this.loading.set(from + (1 - from) * 0.8, '規劃史萊姆的路線')
+    await nextFrame()
+    await this.navigation.build(this.dungeon) // 失敗也沒關係：史萊姆改用 dungeon.soundPath 沿著洞口走
     this.torchLights.setTorches(this.dungeon.torches, layout)
     this.torchSounds.setSources(this.dungeon.torches.filter(t => t.isLit !== false && !t.isTaken && !t.name).map(t => ({ position: t.position, cell: t.cell }))) // 牆上點著的火把（有 name 的是篝火、火盆）
     this.campfireSounds.setSources(this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && t.isLit !== false).map(t => ({ position: t.position, cell: t.cell })))

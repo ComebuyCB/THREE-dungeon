@@ -28,17 +28,20 @@ const SIGHT = { fov: 120, range: 20, forget: 5, every: 0.2 }
 const WANDER = { range: 4, wait: [1.5, 4] } // 沒在追：在附近 range 公尺內亂跳，到了停一下（wait 秒）再換地方
 const DIGEST = 10 // 吞進去的瓶子幾秒後消化掉（聖水瓶：消化的那一刻自己也融化）
 const GROW = 0.1 // 每消化一個瓶子變大多少（1 → 1.1 → 1.2 …，沒有上限）
+const STEER = { step: 0.6, most: 3 } // 繞過擋路的東西：每次多偏幾度（弧度，約 35°）、最多偏多少（約 170°：卡在凹進去的角落要先往回走）
 const SENSE = { walk: 10, run: 20 } // 聽得到腳步：走路 10 m、跑步 20 m 內（沿著能走的路）；蹲著走聽不到
 
 /**
  * Slimes：可愛的史萊姆（綠色半透明、大眼睛），會慢慢跳向玩家（速度 = 蹲走）
- * 走法：dungeon.soundPath 的下一個洞口（跟聲音一樣沿著能走的路），碰到牆、擺設就推開
+ * 走法：導航網格（navigation.js，Recast）的最短路徑，會繞開牆角、擺設；還沒生成好時用 dungeon.soundPath 沿路的洞口
+ * 碰到別的東西（別隻史萊姆、地上的物件）就推開、斜著繞過去
  */
 export class Slimes {
   constructor(options) {
     const def = {
       scene: null,
       dungeon: null, // DungeonBuilder：getCell、getColliders、soundPath
+      navigation: null, // DungeonNavigation：findPath（導航網格的最短路徑；還沒生成好 = 用 soundPath 的洞口）
       player: null, // FirstPersonController：position、walkSpeed、crouchSpeedScale
       lightAt: null, // (point) → 那裡的亮度（main.js：跟左下角除錯的算法一樣）
       camera: null, // 聖水從手上（鏡頭右下前方）灑出去
@@ -487,8 +490,9 @@ export class Slimes {
       slime.pathTime = 0.3
       const cell = dungeon.getCell(target.x, target.z)
       const from = new THREE.Vector3(slime.x, 0, slime.z)
-      const { toward, distance } = cell ? dungeon.soundPath(from, new THREE.Vector3(target.x, 0, target.z), cell) : { toward: null, distance: Infinity }
-      slime.path = this._throughDoor(slime, toward) ?? new THREE.Vector3(target.x, 0, target.z)
+      const goal = new THREE.Vector3(target.x, 0, target.z)
+      const { points, distance } = cell ? dungeon.soundPath(from, goal, cell) : { points: null, distance: Infinity }
+      slime.path = this._navPoint(slime, goal) ?? this._nextPoint(slime, points) ?? goal
       if (slime.isChasing) slime.heard = distance // 沿著路離玩家多遠（跳的聲音大小）
     }
     const dx = slime.path.x - slime.x
@@ -521,10 +525,7 @@ export class Slimes {
     }
     const speed = player.walkSpeed * player.crouchSpeedScale * (0.4 + air * 1.6) // 平均 = 蹲走的速度，跳在空中時走得比較快
     const step = Math.min(dist, speed * delta)
-    slime.x += (dx / dist) * step
-    slime.z += (dz / dist) * step
-    this._collide(slime)
-    this._turnTo(slime, Math.atan2(dx, dz), delta)
+    this._turnTo(slime, this._steer(slime, Math.atan2(dx, dz), step), delta)
     mesh.position.x = slime.x
     mesh.position.z = slime.z
   }
@@ -550,8 +551,31 @@ export class Slimes {
     slime.mesh.rotation.y = slime.yaw
   }
 
+  /** 導航網格的路徑上，下一個要走到的轉折點（跳過已經到了的）；沒有導航網格、找不到路 = null */
+  _navPoint(slime, goal) {
+    const nav = this.navigation?.isReady ? this.navigation.findPath(new THREE.Vector3(slime.x, 0, slime.z), goal) : null
+    if (!nav) return null
+    const next = nav.points.slice(1).find(p => Math.hypot(p.x - slime.x, p.z - slime.z) > 0.3)
+    return next ? new THREE.Vector3(next.x, 0, next.z) : goal
+  }
+
   /**
-   * 要穿過洞口到隔壁圖塊：soundPath 給的是牆的正中間，真正的洞口可能偏一邊
+   * 沒有導航網格時：下一個要走到的點：沿路的轉彎點（dungeon.soundPath 的 points）裡，直線走得過去的最遠那一點（大房間裡直接走過去，不會繞到交界的正中間）
+   * 連第一個洞口都走不過去（斜斜地貼著牆）：先走到洞口正前方；已經到了轉彎點：直接往下一點
+   */
+  _nextPoint(slime, points) {
+    if (!points?.length) return null
+    const { dungeon } = this
+    const at = new THREE.Vector3(slime.x, 0, slime.z)
+    const walk = { r: SIZE.r * slime.size * 0.8 }
+    let k = dungeon.farthestOpen(at, points, 0, walk)
+    if (k === 0 && points.length > 1 && !dungeon.isLineOpen(at, points[0], walk)) return this._throughDoor(slime, points[0])
+    while (k < points.length - 1 && Math.hypot(points[k].x - slime.x, points[k].z - slime.z) < 0.6) k++
+    return points[k]
+  }
+
+  /**
+   * 要穿過洞口到隔壁圖塊（直線走不過去的時候）：toward = 洞口的中心（在交界上）
    * 還離洞口遠：先走到洞口正前方 1.2 m；到了之後：穿過洞口，走到隔壁圖塊裡 1.5 m（不會卡在洞口中間停住）
    */
   _throughDoor(slime, toward) {
@@ -559,7 +583,7 @@ export class Slimes {
     const cell = this.dungeon.getCell(slime.x, slime.z)
     if (!cell) return toward
     const half = this.dungeon.layout.tileSize / 2
-    const d = DIRS_OF(cell).find(d => Math.abs(cell.x + d.x * half - toward.x) < 0.1 && Math.abs(cell.z + d.z * half - toward.z) < 0.1)
+    const d = DIRS_OF(cell).find(d => (d.x ? Math.abs(cell.x + d.x * half - toward.x) : Math.abs(cell.z + d.z * half - toward.z)) < 0.1 && Math.abs(d.x ? toward.z - cell.z : toward.x - cell.x) < half)
     if (!d) return toward
     const offset = (d.x ? -d.x : d.z) * (cell.openings?.[d.key]?.door ?? 0) // 洞口中心偏多少（東西牆 = z、南北牆 = x）
     const door = new THREE.Vector3(d.x ? toward.x : cell.x + offset, 0, d.x ? cell.z + offset : toward.z)
@@ -568,6 +592,41 @@ export class Slimes {
     const side = Math.abs(d.x ? slime.z - door.z : slime.x - door.x) // 跟洞口中心橫著差多少
     if (across > 1.4 || side > 0.9) return inside
     return door.addScaledVector(DIR_VEC.set(d.x, 0, d.z), 1.5) // 穿過去
+  }
+
+  /**
+   * 往 yaw 的方向走 step 公尺；被擺設、牆角擋住就往旁邊斜著繞（像摸著牆走）：
+   * turn = 現在偏了多少，每次先試著往原本的方向轉回來一格，不行就維持、再偏多一點；一邊都不行才換另一邊
+   * 回傳實際走的方向
+   */
+  _steer(slime, yaw, step) {
+    const [x0, z0] = [slime.x, slime.z]
+    if (step < 1e-4) return yaw
+    slime.side ??= Math.random() < 0.5 ? 1 : -1
+    const cur = slime.turn ?? 0
+    const s = slime.side
+    const at = k => THREE.MathUtils.clamp(cur + k * s * STEER.step, -STEER.most, STEER.most)
+    const order = cur === 0 ? [0, 1, 2, 3, 4, 5].map(k => k * s * STEER.step) : [-1, 0, 1, 2, 3, 4, 5].map(at)
+    const other = [1, 2, 3, 4, 5].map(k => -k * s * STEER.step) // 這一邊都不行：換另一邊
+    let best = null
+    for (const turn of [...new Set(order), ...other]) {
+      const a = yaw + turn
+      slime.x = x0 + Math.sin(a) * step
+      slime.z = z0 + Math.cos(a) * step
+      this._collide(slime)
+      const moved = Math.hypot(slime.x - x0, slime.z - z0)
+      const along = (slime.x - x0) * Math.sin(a) + (slime.z - z0) * Math.cos(a) // 沿著想走的方向走了多少（被推到旁邊的不算）
+      if (along > step * 0.6) {
+        best = { x: slime.x, z: slime.z, turn }
+        break
+      }
+      if (!best || moved > best.moved) best = { x: slime.x, z: slime.z, turn: cur, moved }
+    }
+    slime.x = best.x
+    slime.z = best.z
+    if (Math.sign(best.turn) && Math.sign(best.turn) !== s) slime.side = -s
+    slime.turn = best.turn
+    return yaw + best.turn
   }
 
   /** 推開牆、擺設、別隻史萊姆 */
@@ -584,7 +643,10 @@ export class Slimes {
           return
         }
         if (c.type === 'circle') {
-          const R = Math.max(c.r, c.dome?.r ?? 0) + r
+          // 矮的石頭、土丘（跟玩家一樣：頂端比腳下高不到 SLOPE_STEP）：直接爬上去（_groundAt 跟著變高）
+          const rise = (c.dome ? c.dome.y + c.dome.h : c.top || Infinity) - (slime.ground ?? 0)
+          if (rise <= SLOPE_STEP) return
+          const R = Math.max(c.r, (c.dome?.r ?? 0) * 0.8) + r
           const [dx, dz] = [slime.x - c.x, slime.z - c.z]
           const d = Math.hypot(dx, dz)
           if (d >= R || d < 1e-6) return
