@@ -611,9 +611,7 @@ export class TileBuilder {
       return R.addProp(prop, matrix, tone)
     }
     const block = (matrix, w, h, d, ...rest) => {
-      const corners = []
-      for (let k = 0; k < 8; k++) corners.push(...new THREE.Vector3((k & 1 ? 0.5 : -0.5) * w, (k & 2 ? 0.5 : -0.5) * h, (k & 4 ? 0.5 : -0.5) * d).applyMatrix4(matrix).toArray())
-      shapes.push(rubbleShape(corners, true))
+      shapes.push(blockShape(matrix, w, h, d))
       R.stones.block(matrix, w, h, d, ...rest)
     }
     const own = R.rng.fork()
@@ -685,21 +683,7 @@ export class TileBuilder {
     }
     // 3. 碰撞：門口擋死；其他照石頭實際的高度（RUBBLE_GRID 一格）：高的地方擋住（每一排連在一起的合成一個方框），低的邊緣是走得上去的小土丘
     colliders.push({ type: 'box', minX: dx - EXIT_HALF - 0.4, maxX: dx + EXIT_HALF + 0.4, minZ: -half, maxZ: -inner + 1 })
-    const g = RUBBLE_GRID
-    const [x0, x1] = [dx - width(depth, -1) - 1.2, dx + width(depth, 1) + 1.2]
-    for (let z = -inner + g / 2; z < -inner + depth + 1.2; z += g) {
-      let run = null // 連在一起的高的格子：[從, 到]
-      for (let x = x0 + g / 2; x < x1 + g; x += g) {
-        const h = x < x1 ? rubbleHeight(shapes, x, z) : 0
-        const isTall = h > RUBBLE_STEP
-        if (isTall) run = run ? [run[0], x] : [x, x]
-        else if (run) {
-          colliders.push({ type: 'box', minX: run[0] - g / 2, maxX: run[1] + g / 2, minZ: z - g / 2, maxZ: z + g / 2 })
-          run = null
-        }
-        if (!isTall && h > 0.12) colliders.push({ type: 'circle', x, z, r: 0.01, dome: { r: g * 1.1, y: 0, h } })
-      }
-    }
+    rubbleColliders(shapes, colliders, [dx - width(depth, -1) - 1.2, dx + width(depth, 1) + 1.2, -inner, -inner + depth + 1.2])
     for (let s = 0.5; s < depth; s += 0.8) placed.push({ x: dx, z: -inner + s, r: Math.max(width(s, -1), width(s, 1)) + 0.3 })
     // 4. 倒下來的鐵柵欄：在石堆旁邊，平躺在地上；尖刺那一頭（底）朝北（離開堵死的牆、往房間裡）= 0°，往外側（柵欄在哪一邊就往哪邊）斜 15° ~ 45°
     const side = 1 // 柵欄永遠在石堆的左邊（面向房間時；+x = 左）：開場一律往右轉頭看房間
@@ -945,7 +929,7 @@ export class TileBuilder {
     const look = this._flatLook(ctx.roomRng(3), 5, 5, ctx.roomBounds)
     const lim = half - wall - TRAP.wall
     const isTrap = ([x0, x1, z0, z1]) => trap && !trap.slab && x0 < trap.x && x1 > trap.x && z0 < trap.z && z1 > trap.z && x0 > -lim && x1 < lim && z0 > -lim && z1 < lim && x1 - x0 < 2.2 && z1 - z0 < 2.2 &&
-      !colliders.some(c => c.type === 'circle' && Math.hypot(c.x - (x0 + x1) / 2, c.z - (z0 + z1) / 2) < c.r + Math.hypot(x1 - x0, z1 - z0) / 2) &&
+      !colliders.some(c => (c.type === 'circle' || c.type === 'rect') && Math.hypot(c.x - (x0 + x1) / 2, c.z - (z0 + z1) / 2) < (c.r ?? Math.hypot(c.hw, c.hd)) + Math.hypot(x1 - x0, z1 - z0) / 2) &&
       !plots.some(({ area: r }) => x1 > r[0] && x0 < r[1] && z1 > r[2] && z0 < r[3])
     this._layStones(floor, false, areas, () => rng.range(-0.025, 0.01), { sizes: [0.8, 1.35, 0.8, 1.8], tilt: 0.007, depth: 0.14, isAlongZ: true }, { tint: look.tint, moss: look.moss, relief: 0.3, grid: 0.6, jointDark: 0.045 }, rng, slab => {
       if (isTrap(slab)) {
@@ -1610,6 +1594,8 @@ export class TileBuilder {
       placed.push({ x, z, r })
       colliders.push({ type: 'circle', x, z, r, dome, top })
     }
+    /** 方的碰撞：rect = 擺設自己座標的 { x, z, hw, hd, yaw?, top? }，matrix / yaw = 擺設放在哪、轉多少 */
+    const keepRect = (rect, matrix, yaw, top) => colliders.push(rectCollider(rect, matrix, yaw, top))
     /** 一小片碎屑（走路、物理都不算） */
     const gravel = (x, z, scale) => {
       const own = rng.fork()
@@ -1635,6 +1621,7 @@ export class TileBuilder {
       addProp(prop, matrix)
       spots.forEach(({ kind, position }) => R.spots.push({ kind, position: position.clone().applyMatrix4(matrix) }))
       moved.forEach(c => (c.isClear ? placed.push(c) : keep(c.x, c.z, c.r, c.dome, c.top ?? prop.peak)))
+      prop.rects?.forEach(rect => keepRect(rect, matrix, yaw, prop.peak))
       slopes.forEach(s => colliders.push({ type: 'slope', ...move(s), dx: s.dx * Math.cos(yaw) + s.dz * Math.sin(yaw), dz: s.dz * Math.cos(yaw) - s.dx * Math.sin(yaw) }))
       return true
     }
@@ -1650,7 +1637,7 @@ export class TileBuilder {
       const size = chestSize(kind)
       const chest = this.props.pick(`chest_${kind}`, kind === 'big' ? 1 : 4, rng, own => chestParts(own, kind))
       const n = kind === 'big' ? 2 : 1 // 沿著長邊幾個圓（-n ~ n）
-      if (!place({ ...chest, circles: Array.from({ length: n * 2 + 1 }, (_, k) => ({ x: ((k - n) / n) * size.w * 0.3, z: 0, r: size.d * 0.55, top: size.h })) }, x, z, yaw)) return false // 寶箱很大：幾個圓沿著長邊
+      if (!place({ ...chest, circles: Array.from({ length: n * 2 + 1 }, (_, k) => ({ x: ((k - n) / n) * size.w * 0.3, z: 0, r: size.d * 0.55, isClear: true })), rects: [{ x: 0, z: 0, hw: size.w / 2, hd: size.d / 2, top: size.h }] }, x, z, yaw)) return false // 寶箱很大：幾個圓沿著長邊排位置，碰撞是方的
       const matrix = makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })
       // 蓋子後面還有多少空間（轉軸到牆面，沿著寶箱的背後方向）：靠牆的寶箱蓋子不能翻太開，不然會插進牆裡
       const [hx, hz] = [x - Math.sin(yaw) * size.d / 2, z - Math.cos(yaw) * size.d / 2]
@@ -1688,8 +1675,10 @@ export class TileBuilder {
       e.ctx.addProp(statue, local)
       statue.circles.forEach(c => {
         const p = new THREE.Vector3(c.x, 0, c.z).applyMatrix4(matrix)
-        keep(p.x, p.z, c.r, null, c.top)
+        if (c.isClear) placed.push({ x: p.x, z: p.z, r: c.r })
+        else keep(p.x, p.z, c.r, null, c.top)
       })
+      statue.rects?.forEach(rect => keepRect(rect, matrix, Math.atan2(matrix.elements[8], matrix.elements[0]), statue.peak))
       // 雕像左右、前面與火把台下面不要放別的東西，才走得過去（往中央的方向也留一條路）
       const clear = (side, ahead, r) => {
         const p = new THREE.Vector3(side, 0, ahead).applyMatrix4(matrix)
@@ -1766,7 +1755,7 @@ export class TileBuilder {
         R.addReady(key, g)
       })
       pool.circles.forEach(c => colliders.push({ type: 'circle', ...c, x: c.x + hx, z: c.z + hz }))
-      colliders.push({ type: 'circle', x: hx, z: hz, r: PLINTH.half * 1.2, top: PLINTH.height }, { type: 'circle', x: hx, z: hz, r: pillar.radius })
+      colliders.push(rectCollider({ x: hx, z: hz, hw: PLINTH.half, hd: PLINTH.half }, null, 0, PLINTH.height), { type: 'circle', x: hx, z: hz, r: pillar.radius })
       placed.push({ x: hx, z: hz, r: radius + 1.3 })
       R.hall = { R: radius }
     }
@@ -1825,7 +1814,8 @@ export class TileBuilder {
         graves.forEach(g => {
           const tomb = this.props.pick('tomb', 18, rng, tombParts)
           addProp(tomb, makeMatrix(new THREE.Vector3(g.x, 0, g.z), { y: g.yaw }))
-          tomb.circles.forEach(c => keep(g.x, g.z, c.r, null, tomb.peak))
+          tomb.circles.forEach(c => placed.push({ x: g.x, z: g.z, r: c.r }))
+          tomb.rects.forEach(rect => keepRect(rect, makeMatrix(new THREE.Vector3(g.x, 0, g.z), { y: g.yaw }), g.yaw, tomb.peak))
           ;[0.62, 1.25].forEach(d => placed.push({ x: g.x + Math.sin(g.yaw) * d, z: g.z + Math.cos(g.yaw) * d, r: 0.4 })) // 墳上不放別的東西（可以走）
           R.spots.push({ kind: 'tomb', position: new THREE.Vector3(g.x + Math.sin(g.yaw) * 0.36, SOIL_HEIGHT + 0.08, g.z + Math.cos(g.yaw) * 0.36) })
         })
@@ -2063,6 +2053,16 @@ export class TileBuilder {
     const blockLook = { hasBack: true, open: ['+x', '-x', '+y', '-y'], relief: 1.4, grid: 0.36, wear: 0.9 } // 石堆底下的大方石：跟牆一樣的石塊，六面都露出來
     for (let h = 0; h < heaps; h++) {
       tryPlace(30, () => {
+        // 每顆石頭的形狀記下來：碰撞照石頭實際的高度做（rubbleColliders），不是一整顆圓頂（不會被沒有石頭的地方頂起來）
+        const shapes = []
+        const heapProp = (prop, matrix, tone) => {
+          prop.hulls.forEach(points => shapes.push(rubbleShape(moveHull(points, matrix))))
+          return addProp(prop, matrix, tone)
+        }
+        const heapBlock = (matrix, w, h, d, ...rest) => {
+          shapes.push(blockShape(matrix, w, h, d))
+          R.stones.block(matrix, w, h, d, ...rest)
+        }
         const corner = heapCorners.shift()
         const R0 = isRubble ? rng.range(1.4, corner ? 2.7 : 2) * (corner ? grow : 1) : rng.range(0.9, 1.5)
         const p = corner ? cornerAt(corner, R0 * 0.45) : isRubble && rng.chance(0.4) ? anywhere(R0) : nearWall(R0 * 0.8, 0.3) // 石堆房：有些堆在房間中間
@@ -2090,7 +2090,7 @@ export class TileBuilder {
               const base = tops.reduce((y, t) => (Math.hypot(t.u - u, t.v - v) < t.r ? Math.max(y, t.top) : y), 0)
               if (base < layer * 0.5 - 0.05 || base > layer * 0.6 + 0.1) continue // 下面沒東西撐著、或疊太高
               const matrix = makeMatrix(at(u, v, base + h / 2 - 0.04), { y: rng.range(-0.5, 0.5), x: rng.range(-0.08, 0.08), z: rng.range(-0.08, 0.08) })
-              R.stones.block(matrix, w, h, d, rng, blockLook)
+              heapBlock(matrix, w, h, d, rng, blockLook)
               tops.push({ u, v, r: Math.min(w, d) * 0.5, top: base + h - 0.06 })
             }
           })
@@ -2100,7 +2100,7 @@ export class TileBuilder {
             if (isPath(u, v, r)) continue
             const boulder = this.props.pick('boulder', 10, rng, boulderParts)
             const y = support(u, v) + r * boulder.flat * 0.3
-            addProp(boulder, makeMatrix(at(u, v, y), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3) }, r), rng.range(0.85, 1.05))
+            heapProp(boulder, makeMatrix(at(u, v, y), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3) }, r), rng.range(0.85, 1.05))
             tops.push({ u, v, r: r * 0.5, top: y + r * boulder.flat * 0.85 })
           }
           for (let k = Math.round(rng.int(70, 95) * grow * grow); k > 0; k--) {
@@ -2109,20 +2109,21 @@ export class TileBuilder {
             if (Math.hypot(u, v) > reach || isPath(u, v, r * 0.5)) continue
             const [cu, cv] = [Math.max(u, r * 0.5), Math.max(v, r * 0.5)]
             const y = support(cu, cv) + r * 0.15 // 壓在下面的東西上，稍微陷進去一點
-            addProp(this.props.pick('rock', 14, rng, own => rockParts(own, 4)), makeMatrix(at(cu, cv, y), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.4, 0.4) }, r), rng.range(0.8, 1.1))
+            heapProp(this.props.pick('rock', 14, rng, own => rockParts(own, 4)), makeMatrix(at(cu, cv, y), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.4, 0.4) }, r), rng.range(0.8, 1.1))
           }
           for (let k = Math.round(rng.int(4, 7) * grow); k > 0; k--) {
             const [u, v] = [rng.range(0.3, reach * 0.8), rng.range(0.3, reach * 0.8)]
             const isSlab = k % 2 === 0
             if (isPath(u, v, 0.3)) continue
-            addProp(this.props.pick(isSlab ? 'slab' : 'block', 6, rng, own => blockParts(own, isSlab)), makeMatrix(at(u, v, support(u, v) + 0.12), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3), z: rng.range(-0.3, 0.3) }))
+            heapProp(this.props.pick(isSlab ? 'slab' : 'block', 6, rng, own => blockParts(own, isSlab)), makeMatrix(at(u, v, support(u, v) + 0.12), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3), z: rng.range(-0.3, 0.3) }))
           }
           for (let k = 0; k < 6; k++) {
             const q = at(rng.range(0.5, reach + 0.6), rng.range(0.5, reach + 0.6), 0)
             gravel(q.x, q.z, 1.4)
           }
           const center = at(reach * 0.3, reach * 0.3, 0)
-          keep(center.x, center.z, reach * 0.55, { r: reach * 0.75, y: 0, h: peak * 0.85 })
+          placed.push({ x: center.x, z: center.z, r: reach * 0.55 }) // 其他擺設不要放上來
+          rubbleColliders(shapes, colliders, rubbleArea(shapes))
           R.heaps.push({ x: center.x, z: center.z, r: reach * 0.7 })
           return true
         }
@@ -2136,7 +2137,7 @@ export class TileBuilder {
           const [x, z] = [p.x + Math.cos(a) * R0 * 0.3 * rng.next(), p.z + Math.sin(a) * R0 * 0.3 * rng.next()]
           const base = tops.reduce((y, t) => (Math.hypot(t.x - x, t.z - z) < t.r ? Math.max(y, t.top) : y), 0)
           if (base > 0.1) continue // 大方石只鋪一層
-          R.stones.block(makeMatrix(new THREE.Vector3(x, base + h / 2 - 0.04, z), { y: rng.range(0, Math.PI), x: rng.range(-0.1, 0.1), z: rng.range(-0.1, 0.1) }), w, h, d, rng, blockLook)
+          heapBlock(makeMatrix(new THREE.Vector3(x, base + h / 2 - 0.04, z), { y: rng.range(0, Math.PI), x: rng.range(-0.1, 0.1), z: rng.range(-0.1, 0.1) }), w, h, d, rng, blockLook)
           tops.push({ x, z, r: Math.min(w, d) * 0.5, top: base + h - 0.06 })
         }
         const rocks = Array.from({ length: Math.round(rng.int(10, 16) * (isRubble ? 2.2 : 1)) }, () => Math.sqrt(rng.next()) * R0).sort((a, b) => a - b)
@@ -2145,7 +2146,7 @@ export class TileBuilder {
           const r = rng.range(0.13, 0.46) * (1.1 - (d / R0) * 0.6)
           const [x, z] = [p.x + Math.cos(a) * d, p.z + Math.sin(a) * d]
           const y = support(x, z) + r * 0.2
-          addProp(this.props.pick('rock', 14, rng, own => rockParts(own, 4)), makeMatrix(new THREE.Vector3(x, y, z), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3) }, r), rng.range(0.85, 1.1))
+          heapProp(this.props.pick('rock', 14, rng, own => rockParts(own, 4)), makeMatrix(new THREE.Vector3(x, y, z), { y: rng.range(0, Math.PI * 2), x: rng.range(-0.3, 0.3) }, r), rng.range(0.85, 1.1))
           tops.push({ x, z, r: r * 0.55, top: y + r * 0.5 })
         })
         for (let k = rng.int(3, 6); k > 0; k--) {
@@ -2154,10 +2155,11 @@ export class TileBuilder {
           const pos = new THREE.Vector3(p.x + Math.cos(a) * d, 0, p.z + Math.sin(a) * d)
           pos.y = support(pos.x, pos.z) + 0.1
           const isSlab = k < 3
-          addProp(this.props.pick(isSlab ? 'slab' : 'block', 6, rng, own => blockParts(own, isSlab)), makeMatrix(pos, { y: rng.range(0, Math.PI * 2), x: rng.range(-0.45, 0.45), z: rng.range(-0.45, 0.45) }))
+          heapProp(this.props.pick(isSlab ? 'slab' : 'block', 6, rng, own => blockParts(own, isSlab)), makeMatrix(pos, { y: rng.range(0, Math.PI * 2), x: rng.range(-0.45, 0.45), z: rng.range(-0.45, 0.45) }))
         }
         for (let k = 0; k < 3; k++) gravel(p.x + rng.range(-R0, R0), p.z + rng.range(-R0, R0), 1.3)
-        keep(p.x, p.z, R0 * 0.8, { r: R0, y: 0, h: isRubble ? 1 : 0.6 })
+        placed.push({ x: p.x, z: p.z, r: R0 * 0.8 }) // 其他擺設不要放上來
+        rubbleColliders(shapes, colliders, rubbleArea(shapes))
         R.heaps.push({ x: p.x, z: p.z, r: R0 })
         return true
       })
@@ -2249,6 +2251,50 @@ function solidSpans(a, b, gaps) {
 /** 崩塌石堆的碰撞：一格多大（公尺）、比這個高就擋住（走不上去；玩家的 stepHeight 是 1） */
 const RUBBLE_GRID = 0.25
 const RUBBLE_STEP = 1
+
+/**
+ * 方的碰撞（firstPersonController.js 的 onRect）：rect = 擺設座標的 { x, z, hw, hd, yaw?, top? }
+ * matrix = 擺設放的位置（null = rect 已經是圖塊座標）、yaw = 擺設轉多少；top 沒填用 peak（最高點）
+ */
+function rectCollider(rect, matrix, yaw, peak) {
+  const p = new THREE.Vector3(rect.x, 0, rect.z)
+  if (matrix) p.applyMatrix4(matrix)
+  const a = yaw + (rect.yaw ?? 0)
+  return { type: 'rect', x: p.x, z: p.z, hw: rect.hw, hd: rect.hd, ax: Math.cos(a), az: -Math.sin(a), top: rect.top ?? peak }
+}
+
+/**
+ * 石堆的碰撞照石頭實際的高度（shapes = rubbleShape 的清單；area = [minX, maxX, minZ, maxZ]），RUBBLE_GRID 一格：
+ * 高的地方擋住（每一排連在一起的合成一個方框），低的邊緣是走得上去的小土丘，沒有石頭的地方什麼都沒有
+ */
+function rubbleColliders(shapes, colliders, [x0, x1, z0, z1]) {
+  const g = RUBBLE_GRID
+  for (let z = z0 + g / 2; z < z1; z += g) {
+    let run = null // 連在一起的高的格子：[從, 到]
+    for (let x = x0 + g / 2; x < x1 + g; x += g) {
+      const h = x < x1 ? rubbleHeight(shapes, x, z) : 0
+      const isTall = h > RUBBLE_STEP
+      if (isTall) run = run ? [run[0], x] : [x, x]
+      else if (run) {
+        colliders.push({ type: 'box', minX: run[0] - g / 2, maxX: run[1] + g / 2, minZ: z - g / 2, maxZ: z + g / 2 })
+        run = null
+      }
+      if (!isTall && h > 0.12) colliders.push({ type: 'circle', x, z, r: 0.01, dome: { r: g * 1.1, y: 0, h } })
+    }
+  }
+}
+
+/** 一堆石頭的範圍（每顆石頭輪廓的外框，往外多 margin）：[minX, maxX, minZ, maxZ] */
+function rubbleArea(shapes, margin = 0.3) {
+  return [Math.min(...shapes.map(s => s.minX)) - margin, Math.max(...shapes.map(s => s.maxX)) + margin, Math.min(...shapes.map(s => s.minZ)) - margin, Math.max(...shapes.map(s => s.maxZ)) + margin]
+}
+
+/** 一塊方石（w × h × d，matrix 擺放）的形狀：八個角 → rubbleShape */
+function blockShape(matrix, w, h, d) {
+  const corners = []
+  for (let k = 0; k < 8; k++) corners.push(...new THREE.Vector3((k & 1 ? 0.5 : -0.5) * w, (k & 2 ? 0.5 : -0.5) * h, (k & 4 ? 0.5 : -0.5) * d).applyMatrix4(matrix).toArray())
+  return rubbleShape(corners, true)
+}
 
 /** 一顆石頭從上面看的形狀：xz 的凸包（輪廓）、中心、最高、最低；isFlat = 方石（頂面是平的） */
 function rubbleShape(points, isFlat = false) {

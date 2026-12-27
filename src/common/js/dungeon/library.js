@@ -28,7 +28,8 @@ const coverColor = rng => new THREE.Color(...rng.pick(COVERS)).multiplyScalar(rn
 export const LIBRARY_SCALE = { shelf: 1.35, desk: 1.25, pile: 1.25 }
 function grow(result, k) {
   result.parts.forEach(([, g]) => g.scale(k, k, k))
-  result.circles = result.circles.map(c => ({ ...c, x: c.x * k, z: c.z * k, r: c.r * k, top: c.top === undefined ? undefined : c.top * k }))
+  result.circles = result.circles.map(c => ({ ...c, x: c.x * k, z: c.z * k, r: c.r * k, top: c.top === undefined ? undefined : c.top * k, dome: c.dome && { r: c.dome.r * k, y: c.dome.y * k, h: c.dome.h * k } }))
+  result.rects = result.rects?.map(c => ({ ...c, x: c.x * k, z: c.z * k, hw: c.hw * k, hd: c.hd * k, top: c.top === undefined ? undefined : c.top * k }))
   result.spots = (result.spots ?? []).map(s => ({ ...s, position: s.position.clone().multiplyScalar(k) }))
   return result
 }
@@ -98,8 +99,8 @@ export function bookshelfParts(rng) {
   })
   // 掉在書架前面地上的一兩本
   for (let k = rng.int(0, 2); k > 0; k--) book(parts, rng, rng.range(0.03, 0.06), rng.range(0.2, 0.3), rng.range(0.17, 0.24), makeMatrix(V(rng.range(-0.6, 0.6), 0.02, D / 2 + rng.range(0.1, 0.35)), { z: Math.PI / 2, y: rng.range(0, 3) }))
-  const circles = [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.3, isTall: true }))
-  return grow({ parts, circles, spots }, LIBRARY_SCALE.shelf)
+  const circles = [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.3, isTall: true, isClear: true }))
+  return grow({ parts, circles, rects: [{ x: 0, z: 0, hw: W / 2 + 0.03, hd: D / 2 + 0.02 }], spots }, LIBRARY_SCALE.shelf)
 }
 
 /** 破碎的書堆：倒在地上的一堆舊書，有的攤開、有的撕成兩半，旁邊散著撕下來的書頁 */
@@ -134,7 +135,7 @@ export function bookPileParts(rng) {
     const r = rng.range(0.2, 0.85)
     page(parts, rng, makeMatrix(V(Math.cos(a) * r, 0, Math.sin(a) * r), { y: rng.range(0, 6.3), x: rng.range(-0.08, 0.08), z: rng.range(-0.08, 0.08) }))
   }
-  return grow({ parts, circles: [{ x: 0, z: 0, r: 0.4, top: top + 0.05 }] }, LIBRARY_SCALE.pile)
+  return grow({ parts, circles: [{ x: 0, z: 0, r: 0.4, dome: { r: 0.5, y: 0, h: top + 0.03 } }] }, LIBRARY_SCALE.pile) // 圓頂：直接走得上去
 }
 
 /**
@@ -174,7 +175,8 @@ export function readingDeskParts(rng) {
   for (let k = rng.int(0, 3); k > 0; k--) page(parts, rng, onDesk(rng.range(-0.4, 0.4), rng.range(-0.12, 0.12)))
   return grow({
     parts,
-    circles: [-0.32, 0.32].map(x => ({ x, z: 0, r: 0.36, top: back })),
+    circles: [-0.32, 0.32].map(x => ({ x, z: 0, r: 0.36, top: back, isClear: true })),
+    rects: [{ x: 0, z: 0, hw: W / 2, hd: D / 2, top: back }],
     spots: [spot('desk', rng.range(-0.3, 0.3), back + 0.018, -D / 2 + 0.09)],
   }, LIBRARY_SCALE.desk)
 }

@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { DIRS } from '../dungeon/layout.js'
-import { onSlope } from '../player/firstPersonController.js'
+import { onSlope, onRect } from '../player/firstPersonController.js'
 
 /**
  * 生怪的規則（main.js 的倒數計時剩 startAt 秒以下才開始）
@@ -252,6 +252,7 @@ export class Slimes {
     return this.dungeon.getColliders(x, z).every(c => {
       if (c.type === 'slope') return !isOnSlope(c, x, z, half)
       if (c.type === 'circle') return Math.hypot(c.x - clamp(c.x, x - half, x + half), c.z - clamp(c.z, z - half, z + half)) > Math.max(c.r, c.dome?.r ?? 0)
+      if (c.type === 'rect') return onRect(c, x, z).distance > half * Math.SQRT2
       return c.maxX < x - half || c.minX > x + half || c.maxZ < z - half || c.minZ > z + half
     })
   }
@@ -640,6 +641,14 @@ export class Slimes {
           if (on.distance === 0 || on.distance >= r || on.y - (slime.ground ?? 0) <= SLOPE_STEP) return
           slime.x = on.x + ((slime.x - on.x) / on.distance) * r
           slime.z = on.z + ((slime.z - on.z) / on.distance) * r
+          return
+        }
+        if (c.type === 'rect') {
+          if ((c.top || Infinity) - (slime.ground ?? 0) <= SLOPE_STEP) return
+          const on = onRect(c, slime.x, slime.z)
+          if (on.distance >= r) return
+          slime.x = on.x + on.nx * r
+          slime.z = on.z + on.nz * r
           return
         }
         if (c.type === 'circle') {

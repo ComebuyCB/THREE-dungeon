@@ -81,7 +81,7 @@ export function lecternParts(rng) {
   parts.push(['dirt', solid(cover, { matrix: pose, color: new THREE.Color(0.75, 0.2, 0.85) }), false])
   pages.forEach(g => parts.push(['bone', solid(g, { matrix: pose, tone: 1.1 }), false]))
   // 發光的文字與法陣：另外做（lecternGlow），學會技能之後要熄掉
-  return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP })), focus: V(0, TABLE_TOP + 0.12, 0) }
+  return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP, isClear: true })), rects: [{ x: 0, z: 0, hw: w / 2, hd: d / 2, top: TABLE_TOP }], focus: V(0, TABLE_TOP + 0.12, 0) }
 }
 
 /**

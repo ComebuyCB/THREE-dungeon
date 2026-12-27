@@ -110,5 +110,17 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
     const mound = new THREE.SphereGeometry(1, 12, 6).scale(0.45, MOUND + 0.02, 0.8).applyMatrix4(makeMatrix(new THREE.Vector3(g.x + Math.sin(g.yaw) * 0.95, SOIL_HEIGHT - 0.01, g.z + Math.cos(g.yaw) * 0.95), { y: g.yaw }))
     hulls.push(hullPoints(mound, 'dirt'))
   })
+  // 中央大廳樹下的土堆（hill 是凸的圓頂）：取樣土面的高度做一個凸包，丟下去的物件會停在土面上，不會掉進土裡被蓋住
+  if (hill) {
+    const points = []
+    for (let x = x0; x <= x1; x += 0.3) {
+      for (let z = z0; z <= z1; z += 0.3) {
+        const h = hill(x, z)
+        if (h <= 0.002 || !isInside(x, z)) continue
+        points.push(x, SOIL_HEIGHT + h, z, x, SOIL_HEIGHT - 0.3, z)
+      }
+    }
+    if (points.length >= 12) hulls.push(Object.assign(new Float32Array(points), { material: 'dirt' }))
+  }
   return { geometries, hulls }
 }

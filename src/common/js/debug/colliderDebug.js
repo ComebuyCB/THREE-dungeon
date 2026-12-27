@@ -1,9 +1,10 @@
 import * as THREE from 'three'
+import { onRect } from '../player/firstPersonController.js'
 
 /**
  * 除錯：把碰撞框畫出來（線框，不受光、不被霧蓋住、穿透牆也看得到）
  * - 玩家（綠色）：半徑 radius 的圓柱，高 = 眼睛高度
- * - 地下城的碰撞（玩家、史萊姆用的）：方框（紅，牆、門口）、圓（黃；有 top 的畫到 top 高，沒有的畫到 2.5 m；dome = 土丘，橘色半球）、斜坡（青）
+ * - 地下城的碰撞（玩家、史萊姆用的）：方框（紅，牆、門口）、轉了角度的方框（黃，木箱、桌子、書架…，畫到 top 高）、圓（黃；有 top 的畫到 top 高，沒有的畫到 2.5 m；dome = 土丘，橘色半球）、斜坡（青）
  * - 史萊姆（紫）：碰撞半徑的圓
  * - 物理世界（藍，Rapier 的 debugRender）：地上的物件、桌面、牆等固定的形狀
  * 只畫玩家 range 公尺內的；每 0.25 秒重畫一次（門打開、物件移動都跟得上）
@@ -16,6 +17,7 @@ const SEGMENTS = 20
 function distanceTo(c, x, z) {
   if (c.type === 'box') return Math.hypot(x - THREE.MathUtils.clamp(x, c.minX, c.maxX), z - THREE.MathUtils.clamp(z, c.minZ, c.maxZ))
   if (c.type === 'slope') return Math.max(0, Math.hypot(x - c.x, z - c.z) - Math.hypot(c.half, c.side))
+  if (c.type === 'rect') return onRect(c, x, z).distance
   return Math.max(0, Math.hypot(x - c.x, z - c.z) - Math.max(c.r, c.dome?.r ?? 0))
 }
 
@@ -87,6 +89,18 @@ export class ColliderDebug {
         this._line(out, [x, 0.02, z], [nx, 0.02, nz], COLORS.box)
         this._line(out, [x, top, z], [nx, top, nz], COLORS.box)
         this._line(out, [x, 0.02, z], [x, top, z], COLORS.box)
+      })
+      return
+    }
+    if (c.type === 'rect') {
+      const { x, z, hw, hd, ax, az } = c
+      const top = c.top || TALL
+      const corners = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([u, v]) => [x + ax * u - az * v, z + az * u + ax * v])
+      corners.forEach(([px, pz], k) => {
+        const [nx, nz] = corners[(k + 1) % 4]
+        this._line(out, [px, 0.02, pz], [nx, 0.02, nz], COLORS.circle)
+        this._line(out, [px, top, pz], [nx, top, nz], COLORS.circle)
+        this._line(out, [px, 0.02, pz], [px, top, pz], COLORS.circle)
       })
       return
     }

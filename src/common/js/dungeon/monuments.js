@@ -7,7 +7,7 @@ import { poolParts, lecternParts, openBook } from './shrines.js'
 /**
  * 石雕：雕像（騎士、戴面罩的兜帽修士）、墓碑、鏟子；墓碑下面整片的土見 soil.js
  * 每個函式回傳（原點在地板上，+z = 正面）：
- *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]；circles：碰撞的圓 [{ x, z, r, dome?, top?, isTall? }]，top = 跳上去站多高（不填 = 最高點）
+ *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]；circles：碰撞的圓 [{ x, z, r, dome?, top?, isTall?, isClear? }]，top = 跳上去站多高（不填 = 最高點）；rects：方的碰撞（格式見 furniture.js），被它取代的圓標 isClear（只用來排位置）
  * variant = 第幾款（propPool.js），決定哪一種墓碑、雕像的頭有沒有斷
  * 沒有影子，所以凹處（衣褶、頭盔的縫、碑面的凹版）直接用頂點顏色壓暗
  */
@@ -74,7 +74,8 @@ export function statueParts(kind, rng, variant = 0) {
   const isKnight = kind.toLowerCase().includes('knight')
   const isBroken = ['knight', 'monk'].includes(kind) && variant % 3 === 2
   const head = isKnight ? knight(put, rng, { hasSword: kind === 'knight', key: isIron ? 'steel' : 'statue' }) : monk(put, rng, kind === 'scholar')
-  const circles = [{ x: 0, z: 0, r: 0.7, top: 0.71, isTall: true }, { x: 0, z: 0, r: 0.24, top: 2.5 }] // 台座站得上去，中間的石像會擋住
+  const circles = [{ x: 0, z: 0, r: 0.7, top: 0.71, isTall: true, isClear: true }, { x: 0, z: 0, r: 0.24, top: 2.5 }] // 台座（方的，見 rects）站得上去，中間的石像會擋住
+  const rects = [{ x: 0, z: 0, hw: 0.59, hd: 0.59, top: 0.71 }].map(c => ({ ...c, hw: c.hw * STATUE_SCALE, hd: c.hd * STATUE_SCALE, top: c.top * STATUE_SCALE }))
   if (isBroken) {
     // 斷頭：脖子留下粗糙的斷面，頭滾在台座前面
     put(rockGeometry(0.085, rng, { detail: 1, flat: 0.5 }), { matrix: makeMatrix(V(0, 1.5, 0.01)), isSmooth: false, tone: 1.15 })
@@ -87,12 +88,13 @@ export function statueParts(kind, rng, variant = 0) {
   } else head.forEach(([g, options]) => put(g, options))
   parts.forEach(([, g]) => g.scale(STATUE_SCALE, STATUE_SCALE, STATUE_SCALE))
   const all = circles.map(c => ({ ...c, x: c.x * STATUE_SCALE, z: c.z * STATUE_SCALE, r: c.r * STATUE_SCALE, top: c.top * STATUE_SCALE }))
-  if (isKnight) return { parts, circles: all, focus: V(0, 1.79, 0.35).multiplyScalar(STATUE_SCALE) }
+  if (isKnight) return { parts, circles: all, rects, focus: V(0, 1.79, 0.35).multiplyScalar(STATUE_SCALE) }
   // 修士前面的水池、書台桌
   const front = kind === 'scholar' ? lecternParts(rng) : poolParts(rng, kind === 'fountain')
   front.parts.forEach(([key, g, isSolid]) => parts.push([key, g.translate(0, 0, SHRINE_FRONT), isSolid]))
   front.circles.forEach(c => all.push({ ...c, z: c.z + SHRINE_FRONT }))
-  return { parts, circles: all, focus: front.focus.clone().setZ(front.focus.z + SHRINE_FRONT) }
+  front.rects?.forEach(c => rects.push({ ...c, z: c.z + SHRINE_FRONT }))
+  return { parts, circles: all, rects, focus: front.focus.clone().setZ(front.focus.z + SHRINE_FRONT) }
 }
 
 /** 騎士（腳底 y = 0，高約 1.9 m）；回傳頭的零件 [幾何, 選項][] */
@@ -361,7 +363,10 @@ export function tombParts(rng, variant) {
     }
   }
 
-  return { parts, circles: [{ x: 0, z: 0, r: 0.38 }] }
+  // 碰撞：底座的長方形（斷掉的碑：上半截倒在後面，往後多算一段）
+  const back = kind === 'broken' ? depth + 0.5 : (depth + 0.14) / 2
+  const front = (depth + 0.14) / 2 + 0.02
+  return { parts, circles: [{ x: 0, z: 0, r: 0.38, isClear: true }], rects: [{ x: 0, z: (front - back) / 2, hw: (w + 0.16) / 2 + 0.02, hd: (front + back) / 2 }] }
 }
 
 /** 斜插在土裡的鏟子；原點在插進去的地方 */

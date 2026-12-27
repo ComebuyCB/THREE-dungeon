@@ -25,7 +25,7 @@ const SOURCES = {
 }
 const BOOK_MOTES = { color: '#8a7bff', radius: 0.2, height: 0.9, count: 22 }
 const FILLED = ['redPotion', 'holyWater', 'lifeSoil'] // 有裝東西的瓶子：書台桌左右兩邊都可以放
-const LEARN_TIME = 5 // 書本：按住右鍵幾秒學會技能
+const LEARN_TIME = 5 // 書本：按 E 讀條幾秒學會技能
 /** 一張書台桌放了土壤瓶、聖水瓶（左右哪一邊都可以）；讀過書（瓶子變空了）也算 */
 const isOffered = lectern => lectern.isRead || ['lifeSoil', 'holyWater'].every(type => lectern.slots.some(s => s.item?.type === type))
 const MAGIC_MOTES = { color: '#c08cff', radius: 0.16, height: 0.85, count: 20 } // 華麗書本：微粒往上飄
@@ -41,8 +41,8 @@ export const QUESTS = [
 /**
  * QuestManager：整張地圖的任務（東西放在哪裡由 questPlan.js 決定，擺設由 tileBuilder.js 做，這裡負責會動、可以互動的部分）
  * - slots：可以放東西的位置（騎士的手、書台桌），放上去的物件 item.slot = 那個位置
- * - sources：用空瓶按住右鍵裝的東西（聖水、土），每處只能裝一次，裝完光點就沒了
- * - gate：出口的鐵柵欄，按住右鍵由下往上拉開；走上樓梯 = 逃出去
+ * - sources：用空瓶按 E 裝的東西（聖水、土），每處只能裝一次，裝完光點就沒了
+ * - gate：出口的鐵柵欄，按 E 讀條由下往上拉開；走上樓梯 = 逃出去
  */
 export class QuestManager {
   constructor(options) {
@@ -216,7 +216,7 @@ export class QuestManager {
       const pose = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(at.x, at.y + 0.008 + ITEM_TYPES[type].bottom, at.z + SHRINE_FRONT))
       return this._addSlot({ kind: 'scholar', type, accepts: FILLED, matrix: pose, cell, name: `放上${ITEM_TYPES[type].name}`, aim: 0.3, cover: 0.35 })
     })
-    // 書本：土壤瓶、聖水瓶都放上去之後，按住右鍵 LEARN_TIME 秒學會技能（暫時：體力無限、X 彈指點亮火把）
+    // 書本：土壤瓶、聖水瓶都放上去之後，按 E 讀條 LEARN_TIME 秒學會技能（暫時：體力無限、X 彈指點亮火把）
     const book = { name: '書本', position: position.clone(), cell, aim: 0.35, cover: 0.4 }
     const lectern = { slots, book, glow, motes, isRead: false }
     book.use = {
@@ -306,7 +306,7 @@ export class QuestManager {
     gate.isPassable = false
   }
 
-  /** 寶箱：蓋子是會動的（箱身已經合併在圖塊裡）；按住右鍵 3 秒打開，蓋子往後翻開，裡面的東西出現 */
+  /** 寶箱：蓋子是會動的（箱身已經合併在圖塊裡）；按 E 讀條 3 秒打開，蓋子往後翻開，裡面的東西出現 */
   _addChest(feature) {
     const groups = {}
     feature.lid.forEach(([key, g]) => (groups[key] ??= []).push(g.clone()))

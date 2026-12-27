@@ -6,7 +6,8 @@ import { plank, paint, solid } from './parts.js'
  * 廢墟裡的破木頭擺設：長桌、木板堆、靠牆的木板、木桶、木箱
  * 每個函式回傳（原點在地板上，+z = 正面）：
  *   parts：[材質名稱, 幾何, 遊戲物件會不會碰到][]
- *   circles：碰撞的圓 [{ x, z, r, dome?, top? }]，top = 跳上去站多高（不填 = 最高點）；只有 isClear = 不擋路，但其他擺設不能放在這裡
+ *   circles：碰撞的圓 [{ x, z, r, dome?, top? }]，top = 跳上去站多高（不填 = 最高點）；只有 isClear = 不擋路，但其他擺設不能放在這裡（方的東西：圓只用來排位置、標 isClear，碰撞用 rects）
+ *   rects：方的碰撞 [{ x, z, hw, hd, yaw?, top? }]（中心、x 與 z 方向的半長、再轉多少；top 同上）
  *   slopes：走得上去的斜面 [{ x, z, dx, dz, half, side, y0, y1 }]（見 firstPersonController.js）
  *   spots：可以放東西的地方 [{ kind, position }]（itemManager.js 用）；kind：'table' = 完整的桌面、'barrel' = 破木桶裡面、'top' = 其他平面
  */
@@ -71,7 +72,7 @@ export function tableParts(kind, rng) {
     parts.push(plank(rng.range(0.4, 0.55), 0.085, 0.085, rng, { breakB: 0.1 }).applyMatrix4(makeMatrix(V(l * rng.range(0.1, 0.4), 0.05, rng.sign() * rng.range(0.55, 0.75)), { y: rng.range(0, 3) })))
   }
   const circles = [-l / 3, 0, l / 3].map(x => ({ x, z: 0, r: 0.45 }))
-  if (kind !== 'collapsed') return { parts: pack(parts), circles, spots }
+  if (kind !== 'collapsed') return { parts: pack(parts), circles: circles.map(c => ({ ...c, isClear: true })), rects: [{ x: 0, z: 0, hw: l / 2, hd: kind === 'toppled' ? h / 2 : width / 2 }], spots }
   // 斜倒的桌面可以走上去：從桌面碰到地板的地方（低）到另一端（高），低的那端前面要留空位
   const high = V(-l / 2, h, 0).applyMatrix4(pose)
   const end = V(l / 2, h, 0).applyMatrix4(pose)
@@ -105,7 +106,9 @@ export function leaningPlanksParts(rng) {
     g.applyMatrix4(stand).applyMatrix4(new THREE.Matrix4().makeRotationZ(rng.range(-0.12, 0.12)))
     timber.push(g.applyMatrix4(makeMatrix(V((k - (count - 1) / 2) * 0.27, (Math.cos(lean) * len) / 2, (Math.sin(lean) * len) / 2 + 0.05), { x: -lean })))
   }
-  return { parts: pack(timber), circles: [{ x: 0, z: 0.35, r: 0.4 }], spots: [] }
+  const reach = Math.max(...timber.map(g => (g.computeBoundingBox(), g.boundingBox.max.z)))
+  const wide = ((count - 1) / 2) * 0.27 + 0.13
+  return { parts: pack(timber), circles: [{ x: 0, z: 0.35, r: 0.4, isClear: true }], rects: [{ x: 0, z: reach / 2, hw: wide, hd: reach / 2 }], spots: [] }
 }
 
 /** 木桶；kind：'standing'、'toppled'（倒在地上）、'broken'（站著，上半部的木條斷了、沒有蓋子） */
@@ -162,7 +165,8 @@ export function barrelParts(kind, rng) {
     const pose = new THREE.Matrix4().makeTranslation(0, R * 1.16 + 0.01, h / 2).multiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2)).multiply(new THREE.Matrix4().makeRotationY(rng.range(0, 6)))
     ;[...timber, ...iron].forEach(g => g.applyMatrix4(pose))
   }
-  return { parts: pack(timber, iron), circles: [{ x: 0, z: 0, r: kind === 'toppled' ? 0.48 : 0.38 }], spots: { standing: [spot('top', 0, h, 0)], broken: [spot('barrel', 0, 0.08, 0)] }[kind] ?? [] }
+  const rects = kind === 'toppled' ? [{ x: 0, z: 0, hw: R * 1.16, hd: h / 2 }] : undefined // 倒下的桶：側面看是長方形
+  return { parts: pack(timber, iron), circles: [{ x: 0, z: 0, r: kind === 'toppled' ? 0.48 : 0.38, isClear: kind === 'toppled' }], rects, spots: { standing: [spot('top', 0, h, 0)], broken: [spot('barrel', 0, 0.08, 0)] }[kind] ?? [] }
 }
 
 /** 木箱：角柱 + 橫木板；可能少幾片板子、沒有蓋子 */
@@ -188,5 +192,5 @@ export function crateParts(rng) {
     timber.push(plank(s, 0.025, s / rows - 0.01, rng).translate(0, 0.03, z))
     if (!isOpen) timber.push(plank(s + 0.03, 0.028, s / rows - 0.01, rng).translate(0, s + 0.014, z))
   }
-  return { parts: pack(timber), circles: [{ x: 0, z: 0, r: s * 0.62 }], spots: isOpen ? [] : [spot('top', 0, s + 0.03, 0)] }
+  return { parts: pack(timber), circles: [{ x: 0, z: 0, r: s * 0.62, isClear: true }], rects: [{ x: 0, z: 0, hw: s / 2 + 0.02, hd: s / 2 + 0.02 }], spots: isOpen ? [] : [spot('top', 0, s + 0.03, 0)] }
 }

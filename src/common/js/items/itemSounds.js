@@ -35,17 +35,20 @@ export class ItemSounds {
     this._tone({ from: 130 * tone, to: 250 * tone, length: 0.09, gain: 0.22, delay: 0.1 })
   }
 
-  /** 點著火：「呼」的一聲燒起來；音檔還沒載入好就用合成的（呼 + 劈啪幾下） */
-  ignite() {
-    if (this._file('ignite', 0.7)) return
+  /**
+   * 點著火：「呼」的一聲燒起來，從那個火的位置發出來；音檔還沒載入好就用合成的（呼 + 劈啪幾下）
+   * places = [{ position, cell }]：哪些火（彈指一次點亮好幾個：離聽者最近的 3 個各響一聲，越多個每聲越小）
+   */
+  ignite(places = []) {
+    if (this._placed('ignite', 0.7, places)) return
     this._noise({ type: 'bandpass', from: 300, to: 1500, q: 0.7, length: 0.55, gain: 0.75, attack: 0.3 })
     this._noise({ type: 'lowpass', from: 420, to: 130, q: 0.5, length: 0.9, gain: 0.8, attack: 0.12, delay: 0.12 })
     for (let k = 0; k < 7; k++) this.crackle(0.25 + Math.random() * 0.9)
   }
 
-  /** 火熄滅：「呼」一聲，接著嘶嘶的餘音；音檔還沒載入好就用合成的 */
-  extinguish() {
-    if (this._file('extinguish', 0.6)) return
+  /** 火熄滅：「呼」一聲，接著嘶嘶的餘音，從那個火的位置發出來（places 同 ignite）；音檔還沒載入好就用合成的 */
+  extinguish(places = []) {
+    if (this._placed('extinguish', 0.6, places)) return
     this._noise({ type: 'lowpass', from: 700, to: 150, q: 0.6, length: 0.25, gain: 0.6 })
     this._noise({ type: 'highpass', from: 3000, q: 0.7, length: 0.7, gain: 0.12, attack: 0.1, delay: 0.1 })
   }
@@ -132,6 +135,7 @@ export class ItemSounds {
    * 聽者的位置由 THREE.AudioListener（掛在鏡頭上）設定
    */
   update(cameraPos, paths) {
+    this.listener = cameraPos
     const now = this.ctx.currentTime
     this.placed = this.placed.filter(sound => now < sound.end)
     this.placed.forEach(sound => {
@@ -199,6 +203,16 @@ export class ItemSounds {
   }
 
   // internal
+
+  /** 同一個音檔從好幾個地方發出來（最近的 3 個，音量 ÷ √個數）；沒有地方 = 直接播；還沒載入好 = false */
+  _placed(name, gain, places) {
+    if (!this.buffers[name]) return false
+    if (!places.length) return this._file(name, gain)
+    const near = this.listener ? places.slice().sort((a, b) => a.position.distanceTo(this.listener) - b.position.distanceTo(this.listener)) : places
+    const chosen = near.slice(0, 3)
+    chosen.forEach(place => this._file(name, gain / Math.sqrt(chosen.length), { place, rate: 0.96 + Math.random() * 0.08 }))
+    return true
+  }
 
   /** 播一個音檔，每次音高微微不同（打擊聲）；還沒載入好 = false */
   _varied(name, gain) {

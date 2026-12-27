@@ -11,7 +11,7 @@ import { lightLevelAt } from './dungeon/torchLighting.js'
 import { Slimes, SPAWN } from './monsters/slimes.js'
 import { TorchSounds } from './dungeon/torchSounds.js'
 import { Footsteps } from './player/footsteps.js'
-import { FirstPersonController } from './player/firstPersonController.js'
+import { FirstPersonController, onSlope, onRect } from './player/firstPersonController.js'
 import { Minimap } from './ui/minimap.js'
 import { SettingsPanel } from './ui/settingsPanel.js'
 import { MenuSettings } from './ui/menuSettings.js'
@@ -41,7 +41,7 @@ const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 
 /**
  * DungeonGame：第一人稱走在隨機拼接的地下城裡（規格見 SPEC.md）
  * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「重新開始」換一個新的
- * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：右鍵互動、使用，左鍵蓄力丟出（武器 = 揮砍），Q 丟出，E 背包，1 ~ 6 快捷鍵
+ * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：E 互動（拿取、點火、任務），右鍵使用手上的物件（喝、熄滅、灑），左鍵攻擊（點一下揮擊、按住蓄力丟出），Q 丟出，Tab 背包，1 ~ 6 快捷鍵；I 切換碰撞線（除錯）
  * - 任務（quests/）：左邊的清單；打開出口的鐵柵欄、走上樓梯 = 逃生成功，看四周 5 秒後換一座新的地下城
  * - 每次開啟都先問要不要教學（ui/tutorial.js）：開一張小地圖，做完換成正式的地下城；選單也可以再玩一次
  * - 從 1 號圖塊（西南角）的中央出發
@@ -114,6 +114,7 @@ class DungeonGame {
         mossColor: '#263a16',
         grimeAmount: 0.8, // 髒污、水痕多寡（0 = 沒有）
         showMinimap: true,
+        showBody: true, // 第一人稱看得到自己的身體（手、腳）
         ambientIntensity: 1.2, // 環境光：沒有火把的地方也看得到輪廓
         timeLimit: 10, // 倒數計時：每座地下城幾分鐘（正上方；最後 3 分鐘變色、最後 1 分鐘閃爍；設定面板「倒數計時」可以直接跳到某個時間）
         moonIntensity: 30, // 出口洞口照進來的月光（淡藍色；0 = 沒有）
@@ -434,7 +435,7 @@ class DungeonGame {
       e.target.blur() // 鍵盤焦點不要留在選項上（方向鍵、Esc 給遊戲用）
       this.setQuality(e.target.value)
     })
-    // 遊戲中點畫面：還沒鎖定滑鼠就鎖定；已經鎖定 = 右鍵互動、放置、使用；左鍵蓄力丟出（之後的武器、工具 = 攻擊、挖掘）
+    // 遊戲中點畫面：還沒鎖定滑鼠就鎖定；已經鎖定 = 右鍵使用手上的物件；左鍵攻擊（點一下揮擊、按住蓄力丟出）
     this.renderer.domElement.addEventListener('mousedown', e => {
       if (!this.isPlaying) return
       if (!this.player.isLocked) {
@@ -462,6 +463,7 @@ class DungeonGame {
         if (!e.repeat) this.toggleMouse()
         return
       }
+      if (e.code === 'Tab') e.preventDefault() // Tab = 背包：不要讓瀏覽器把焦點移到下一個欄位
       if (isTyping(e) || e.repeat) return
       if (e.code === 'Escape') {
         if (this.isBagOpen) this.toggleBag(false, false) // Esc 當下去鎖定滑鼠會被瀏覽器馬上解除（又跳出選單），等下一個按鍵或點擊
@@ -469,8 +471,12 @@ class DungeonGame {
         return
       }
       if (!this.isPlaying || this.escapeTime || this.intro) return
-      if (e.code === 'KeyE') {
+      if (e.code === 'Tab') {
         this.toggleBag(!this.isBagOpen)
+        return
+      }
+      if (e.code === 'KeyI') {
+        this.colliderDebug.isShown = !this.colliderDebug.isShown // 除錯：切換碰撞線（設定面板的勾勾跟著變）
         return
       }
       if (e.code === 'KeyO') {
@@ -491,6 +497,7 @@ class DungeonGame {
       if (this.isMouseFree) return
       this.player.lock()
       if (e.code === 'KeyQ') this.itemManager.release(true)
+      if (e.code === 'KeyE') this.itemManager.interact()
       if (e.code === 'KeyF' && this.wallMarks.carve(this.camera)) this.itemSounds.scratch()
       if (e.code === 'KeyX') this._useSkill('snap')
       if (e.code === 'KeyV' && !e.repeat) this.toggleView()
@@ -646,6 +653,44 @@ class DungeonGame {
       this.player.position.set(s.at.x, s.at.y, s.at.z)
     }
     if (this.avatar) this.avatar.isOn = s.mode === 'third'
+  }
+
+  /**
+   * 除錯：瞬間移動到某一種房間（特殊房：theme = THEMES 的名字；固定房：kind = 'hall'、'start'、'exit'）
+   * 站在房間裡離中心最近、四周 0.6 m 沒有碰撞的地方，面向房間中心；找不到這種房間 = false
+   */
+  gotoRoom(key) {
+    const rooms = this.dungeon.layout?.rooms ?? []
+    const room = rooms.find(r => (r.kind === 'room' && r.theme === key) || r.kind === key)
+    if (!room) return false
+    const cells = room.cells
+    const center = cells.reduce((sum, c) => sum.add(new THREE.Vector3(c.x, 0, c.z)), new THREE.Vector3()).divideScalar(cells.length)
+    const isFree = (x, z) => {
+      const cell = this.dungeon.getCell(x, z)
+      if (!cell || !cells.includes(cell)) return false
+      const r = 0.6
+      return this.dungeon.getColliders(x, z).every(c => {
+        if (c.type === 'box') return Math.hypot(x - THREE.MathUtils.clamp(x, c.minX, c.maxX), z - THREE.MathUtils.clamp(z, c.minZ, c.maxZ)) > r
+        if (c.type === 'rect') return onRect(c, x, z).distance > r
+        if (c.type === 'slope') return onSlope(c, x, z).distance > r
+        return Math.hypot(x - c.x, z - c.z) > Math.max(c.r, c.dome?.r ?? 0) + r
+      })
+    }
+    // 從中心往外一圈一圈找
+    for (let d = 0; d < 20; d += 0.5) {
+      const steps = Math.max(1, Math.round(d * 4))
+      for (let k = 0; k < steps; k++) {
+        const a = (k / steps) * Math.PI * 2
+        const [x, z] = [center.x + Math.sin(a) * d, center.z + Math.cos(a) * d]
+        if (!isFree(x, z)) continue
+        this.intro = null
+        this.toggleFly(false)
+        const yaw = d ? Math.atan2(x - center.x, z - center.z) : this.player.yaw // 背對中心的反方向 = 面向中心
+        this.player.setPose(x, z, yaw, 0)
+        return true
+      }
+    }
+    return false
   }
 
   /** V：第一人稱 ↔ 第三人稱（看得到主角：character/explorer.js） */
@@ -824,6 +869,7 @@ class DungeonGame {
     this.camera.fov = s.fov
     this.camera.updateProjectionMatrix()
     this.minimapCanvas.parentElement.classList.toggle('is_hide', !s.showMinimap)
+    if (this.avatar) this.avatar.isFirstBody = s.showBody
     this.ambientLight.intensity = s.ambientIntensity * b ** 0.25
     this._placeMoon()
     this.ambientLight.color.set(s.ambientSky)
