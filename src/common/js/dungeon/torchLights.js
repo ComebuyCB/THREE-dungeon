@@ -11,6 +11,7 @@ import { Flames } from './flames.js'
  */
 const IGNITE = 1.4 // 點燃：火從 0 長到原本的大小要幾秒
 const DOUSE = 0.45 // 熄滅：火縮到 0 要幾秒（比點燃快）
+const DOUSE_BIG = 0.9 // 篝火、火盆比較大，縮得慢一點
 
 export class TorchLights {
   constructor(options) {
@@ -85,18 +86,48 @@ export class TorchLights {
     const list = all.filter(t => t.isLit !== false && !t.isTaken) // 沒點的、被拿走的火把：沒有火焰、沒有燈光
     const moving = this.torches.filter(torch => torch.isMoving) // 換畫質時，手上、地上的還在
     this.torches.filter(torch => !torch.isMoving).forEach(torch => this._removeFlame(torch))
-    const fixed = list.map(t => this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, isBlue: !!t.isBlue, source: t }))
+    const fixed = list.map(t => this._fixed(t))
     this.torches = [...fixed, ...moving]
     this.flames.set(this.torches)
     this.lighting.setTorches(fixed, layout)
   }
 
+  /** 遊戲中才產生好的房間：加上那裡的火，從 0 慢慢變大（遠遠看得到的話不會突然亮起來） */
+  addTorches(all) {
+    const list = all.filter(t => t.isLit !== false && !t.isTaken).map(t => this._fixed(t, 0))
+    if (!list.length) return
+    this.torches.push(...list)
+    this.flames.set(this.torches)
+    list.forEach(torch => this.lighting.addTorch(torch))
+  }
+
+  /** 地下城固定的一支火（dungeon.torches 的一筆） */
+  _fixed(t, grow = 1) {
+    return this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, isBlue: !!t.isBlue, wicks: t.wicks, source: t, grow })
+  }
+
   /** 營火被點燃：加上火焰與燈光，火從 0 慢慢變大（IGNITE 秒）；source = dungeon.torches 的一筆 */
   lightFire(source) {
-    const torch = this._create({ position: source.position, normal: source.normal, size: source.size ?? 1, power: source.power ?? 1, cell: source.cell, source, grow: 0 })
+    const fading = this.torches.find(t => t.source === source) // 還在熄滅的途中又點燃：從現在的大小長回去
+    if (fading) {
+      fading.goal = 1
+      fading.isLeaving = false
+      return
+    }
+    const torch = this._create({ position: source.position, normal: source.normal, size: source.size ?? 1, power: source.power ?? 1, cell: source.cell, wicks: source.wicks, source, grow: 0 })
     this.torches.push(torch)
     this.flames.set(this.torches)
     this.lighting.addTorch(torch)
+  }
+
+  /** 篝火、火盆、燈座熄滅：跟火把一樣慢慢縮到 0（update），再拿掉；陷阱已經慢慢變暗的（goal 已經是 0）馬上拿掉 */
+  putOutFire(source) {
+    const torch = this.torches.find(t => t.source === source)
+    if (!torch) return
+    if (torch.grow <= 0) return this.takeTorch(source)
+    torch.goal = 0
+    torch.isLeaving = true
+    if (torch.size > 1) torch.douse ??= DOUSE_BIG
   }
 
   /** 牆上的火把被拿走：火焰、燈光拿掉；source = setTorches 給的那一筆 */
@@ -105,6 +136,11 @@ export class TorchLights {
     if (!torch) return
     this.remove(torch)
     this.lighting.removeTorch(torch)
+  }
+
+  /** 載入時先編譯 shader 用（main.js 的 _prepare）：光暈 */
+  createSamples() {
+    return [this.haloMaterial, this.blueHaloMaterial].map(material => new THREE.Sprite(material))
   }
 
   /**
@@ -129,7 +165,7 @@ export class TorchLights {
   update(delta, isVisible = () => true) {
     this.time += delta
     const t = this.time
-    this.torches.forEach(torch => {
+    ;[...this.torches].forEach(torch => {
       // 點燃、熄滅：火焰、光暈、燈光一起慢慢變大（IGNITE 秒）、變小（DOUSE 秒，比較快）
       if (torch.grow !== torch.goal) {
         torch.grow = torch.goal > torch.grow ? Math.min(torch.goal, torch.grow + delta / IGNITE) : Math.max(torch.goal, torch.grow - delta / (torch.douse ?? DOUSE)) // douse = 這支火自己的熄滅秒數（陷阱：慢慢變暗）
@@ -137,6 +173,11 @@ export class TorchLights {
         torch.halo.scale.setScalar(1.1 * torch.size * (torch.size < 1 ? 0.5 : 1) * torch.level)
         torch.flame?.scale.setScalar(this.flameScale * torch.size * torch.level)
         this.lighting.isDirty = true
+        this._cool(torch)
+        if (torch.grow <= 0 && torch.isLeaving) {
+          this.takeTorch(torch.source)
+          return
+        }
       }
       const isShown = isVisible(torch.cell)
       if (torch.isMoving) this._place(torch)
@@ -161,6 +202,19 @@ export class TorchLights {
     this.group.add(torch.halo)
     this._addFlame(torch)
     return torch
+  }
+
+  /** 篝火、火盆的炭跟著火變亮、變暗（合併在圖塊裡的幾何：改那一段的頂點顏色）；熄滅後留一點點暗紅 */
+  _cool({ source, level }) {
+    source?.embers?.forEach(piece => {
+      const color = piece.mesh.geometry.getAttribute('color')
+      const [from, size] = [piece.start * color.itemSize, piece.count * color.itemSize]
+      piece.hot ??= color.array.slice(from, from + size)
+      const heat = 0.04 + 0.96 * level
+      for (let k = 0; k < size; k++) color.array[from + k] = piece.hot[k] * heat
+      color.addUpdateRange(from, size)
+      color.needsUpdate = true
+    })
   }
 
   /** 光暈、火焰動畫放到火把的位置；拿在手上的光暈小一點，才不會整片橘色蓋在眼前 */

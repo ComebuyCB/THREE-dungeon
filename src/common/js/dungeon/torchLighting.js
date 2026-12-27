@@ -15,7 +15,7 @@ const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
  * - 房間是一個整體：別的房間照進來的火，同一間的每一塊都用同一份清單
  * - 別的房間的火：沿著火 → 像素的直線，一塊一塊檢查經過的圖塊（每一塊只管自己那一側的牆面），每面牆都要從洞口、破洞穿過去
  *   （只看像素所在那一塊的牆的話，光從別的圖塊的牆穿過來也不知道，交界兩邊會差很多）
- * - 同一間房間的火：房間裡面不切；像素在牆的厚度裡面（門洞的通道）才看洞口，跟走廊那一側的算法接得起來
+ * - 同一間房間的火：沒有隔牆的房間裡面不切，有隔牆的一樣沿著直線檢查；像素在牆的厚度裡面（門洞的通道）才看洞口，跟走廊那一側的算法接得起來
  */
 export class TorchLighting {
   constructor() {
@@ -23,7 +23,7 @@ export class TorchLighting {
     this.moving = [] // 會動的火把（拿在手上、掉在地上的）
     this.see = null // (x, z, fogDensity) → 從那裡看得到的圖塊 Set（dungeonBuilder.visibleCells）
     this.uniforms = {
-      torchMap: { value: createMap(1, 1) }, // 每列：第 0 格 = (總數, 自己的數量)，第 1 格 = 四面牆洞口中心的位置，接著 8 格破洞，之後每格 = (x, y, z, 強度；強度負的 = 營火、火盆，y 加了 100 = 會動的火把)
+      torchMap: { value: createMap(1, 1) }, // 每列：第 0 格 = (總數, 自己的數量, 同一間房間的數量, 房間裡有沒有隔牆)，第 1 格 = 四面牆洞口中心的位置，接著 8 格破洞，之後每格 = (x, y, z, 強度；強度負的 = 營火、火盆，y 加了 100 = 會動的火把)
       torchGrid: { value: new THREE.Vector2(1, 16) }, // 一邊幾塊、圖塊大小（公尺）
       torchInset: { value: 0.925 }, // 牆擋光的平面離圖塊邊緣多遠（牆厚 1.125 - 石縫深度，石縫裡才照得到光）
       torchThin: { value: 0.925 - 1.125 * (1 - PARTITION_WALL) }, // 隔牆（一面 1.125 × PARTITION_WALL）擋光的平面離圖塊邊緣多遠
@@ -44,7 +44,12 @@ export class TorchLighting {
       Object.assign(shader.uniforms, this.uniforms)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vTorchWorld;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvTorchWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;')
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+vec4 torchLocal = vec4( transformed, 1.0 );
+#ifdef USE_INSTANCING
+torchLocal = instanceMatrix * torchLocal;
+#endif
+vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${PARS}`)
         .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)
@@ -68,6 +73,7 @@ export class TorchLighting {
       room: (cell.room?.cells ?? []).filter(c => c !== cell).map(c => c.n - 1), // 同一間房間的其他圖塊（不擋光）
       neighbors: DIRS.filter(d => cell.mask & d.bit || cell.wallHoles?.[d.key]).map(d => (cell.j + d.dj) * size + cell.i + d.di).filter(n => cells[n].room !== cell.room), // 別的房間、走廊（要從洞口穿過來）
       holes: holeRects(cell, layout),
+      isDivided: !!cell.room?.partitions?.length, // 房間裡有隔牆：同一間的火也要看有沒有被隔牆擋住
     }))
     // 整間房間有洞口相通的鄰居（別的房間、走廊）：房間裡任何一支火都算照得到（門洞的通道、牆縫就算從火的位置斜斜地看不到洞口，也會被照到；擋多少由 shader 判斷）
     this.rows.forEach((row, k) => (row.doorNeighbors = [...new Set([k, ...row.room].flatMap(n => this.rows[n].neighbors))]))
@@ -95,6 +101,7 @@ export class TorchLighting {
    */
   update(intensity, time, moving = []) {
     this.uniforms.torchTime.value = time
+    if (!this.rows.length) return // 還沒有地下城（標題畫面）
     const range = this.uniforms.torchRange.value.x
     if (!this.isDirty && intensity === this.intensity && range === this.range && !moving.length && !this.moving.length) return
     this.isDirty = false
@@ -129,6 +136,7 @@ export class TorchLighting {
       data[o] = lights.length
       data[o + 1] = own
       data[o + 2] = room
+      data[o + 3] = this.rows[row].isDivided ? 1 : 0
       data.set(holes, o + 4)
       o += (FIRST_LIGHT - 1) * 4
       lights.forEach(({ torch, x, y, z }) => {
@@ -203,7 +211,7 @@ export function lightLevelAt(lighting, point) {
     const dist = light.set(x, y, z).distanceTo(point)
     if (dist >= range) continue
     let strength = Math.abs(w) * (1 / Math.max(dist ** decay, 0.01)) * Math.max(0, 1 - (dist / range) ** 4) ** 2
-    strength *= k < head[2] ? roomInWall(U, texel, [i, j], light, point) : throughPath(U, texel, light, point) // 同一間房間的火：像素在牆的厚度裡面才看洞口；別的：沿著直線一塊一塊檢查
+    strength *= k < head[2] && !head[3] ? roomInWall(U, texel, [i, j], light, point) : throughPath(U, texel, light, point) // 同一間房間的火：像素在牆的厚度裡面才看洞口；別的：沿著直線一塊一塊檢查
     if (strength <= 1e-4) continue
     result.total += strength
     result.count++
@@ -573,7 +581,8 @@ const LIGHTS = `
       // 同一間房間的火：像素在牆的厚度裡面（門洞的通道、牆縫深處）才要看光有沒有從洞口照進來；房間裡面不切
       //（不然門洞的通道從圖塊交界切成兩半：走廊那一半要穿過洞口，房間這一半整間的火全部照得到，亮度差好幾倍）
       // 跟別的房間的火一樣沿著直線一塊一塊檢查（光可能先穿過同一間另一塊的牆）
-      if ( abs( p.x ) > torchHalf - ( p.x < 0.0 ? insets.x : insets.y ) || abs( p.z ) > torchHalf - ( p.z < 0.0 ? insets.z : insets.w ) ) strength *= torchThroughPath( torch.xyz, vTorchWorld );
+      // 房間裡有隔牆（head.w）：整間都要檢查，光才不會穿過隔牆
+      if ( head.w > 0.5 || abs( p.x ) > torchHalf - ( p.x < 0.0 ? insets.x : insets.y ) || abs( p.z ) > torchHalf - ( p.z < 0.0 ? insets.z : insets.w ) ) strength *= torchThroughPath( torch.xyz, vTorchWorld );
       if ( strength <= 0.0 ) continue;
     }
     if ( i >= room ) { // 別的房間、走廊的火：沿著直線一塊一塊檢查，每面牆都要從洞口穿過來（同一間房間的火在上面：房間裡面不切，硬切的平面會在石頭上留下一條條直線的影子）

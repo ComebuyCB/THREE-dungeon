@@ -269,7 +269,7 @@ export class Minimap {
       ctx.lineTo(x - r, y + r)
       ctx.stroke()
     })
-    // 篝火、火盆：燒著的 = 橘色、熄滅的 = 灰色的圈
+    // 篝火、火盆、燈座：燒著的 = 橘色、熄滅的 = 灰色的圈
     fires.forEach(p => {
       if (p.isLit) return dot(p, '#ff9a3a', 3.5)
       const [x, y] = at(p.x, p.z)

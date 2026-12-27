@@ -145,6 +145,119 @@ export function brazierParts(rng) {
   return { parts, flame: V(0, 1.0, 0), radius: 0.5, top: 1.08 }
 }
 
+/**
+ * 固定的燈座（中央大廳）：兩層石頭底座埋在土裡、粗鐵柱、上面一個提燈：六根小柱子圍住火、中間一圈鐵箍、尖屋頂；火跟火把一樣大
+ * 高約 2.2 m（柱子長、籠子矮），原點在底部中央（底座往下多 0.15 m，埋在土裡）
+ */
+export function lampPostParts(rng) {
+  const parts = []
+  const metal = (g, tone = 1, key = 'iron', hull, isSmooth = true) => parts.push([key, solid(g, { tone: tone * rng.range(0.85, 1.12), isSmooth }), hull])
+  const polar = (a, r, y) => V(Math.cos(a) * r, y, Math.sin(a) * r)
+  const [low, high, r] = [1.4, 1.79, 0.172] // 籠子的底、頂、半徑
+  const lathe = (list, n = 20) => new THREE.LatheGeometry(list.map(p => new THREE.Vector2(...p)), n)
+  // 石頭底座：下面一塊大的、上面一塊小的，邊角磨掉
+  const block = (w, h, y) => {
+    const g = new THREE.BoxGeometry(w, h, w, 5, 3, 5)
+    const pos = g.getAttribute('position')
+    const seed = rng.range(0, 9)
+    for (let k = 0; k < pos.count; k++) {
+      const [px, py, pz] = [pos.getX(k), pos.getY(k), pos.getZ(k)]
+      const edge = [Math.abs(px) / (w / 2), Math.abs(py) / (h / 2), Math.abs(pz) / (w / 2)].filter(v => v > 0.99).length // 1 = 面、2 = 邊、3 = 角
+      const pull = edge > 2 ? 0.93 : edge > 1 ? 0.97 : 1
+      const bump = 0.004 * Math.sin(px * 37 + seed) * Math.cos(pz * 41 + py * 29 + seed)
+      pos.setXYZ(k, px * pull + bump, py * (edge > 1 ? 0.96 : 1) + bump, pz * pull - bump)
+    }
+    parts.push(['rock', solid(g.translate(0, y + h / 2, 0), { tone: rng.range(0.85, 1) }), true])
+  }
+  block(0.58, 0.3, -0.15)
+  block(0.42, 0.13, 0.145)
+  // 粗鐵柱：底下一個寬的座、四顆大鉚釘、中間兩節凸起
+  const post = [[0, 0.27], [0.15, 0.27], [0.15, 0.295], [0.1, 0.31], [0.07, 0.36], [0.052, 0.42], [0.05, 0.74], [0.068, 0.76], [0.076, 0.79], [0.068, 0.82], [0.05, 0.84], [0.047, low - 0.17], [0.066, low - 0.14], [0.09, low - 0.1], [0.15, low - 0.06], [0.19, low - 0.04], [0.2, low - 0.025], [0.2, low], [0, low]]
+  metal(lathe(post, 24), 0.95, 'iron', rings([0.09, 0.27], [0.06, low - 0.07]))
+  for (let k = 0; k < 4; k++) metal(new THREE.SphereGeometry(0.016, 10, 8).translate(...polar((k / 4 + 0.125) * Math.PI * 2, 0.125, 0.298)), 1.3, 'steel')
+  // 撐住燈的彎鐵條
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2
+    metal(tube([polar(a, 0.05, low - 0.33), polar(a, 0.11, low - 0.27), polar(a, 0.15, low - 0.16), polar(a, 0.175, low - 0.04)], 0.011, { steps: 14 }))
+  }
+  // 燈：六根小柱子（上下有節）圍住火，中間一圈箍
+  const [tall, half] = [high - low, (high - low) / 2]
+  for (let k = 0; k < 6; k++) {
+    const p = polar((k / 6) * Math.PI * 2, r, 0)
+    const bar = [[0, 0], [0.02, 0], [0.02, 0.022], [0.0105, 0.045], [0.0105, half - 0.02], [0.0165, half], [0.0105, half + 0.02], [0.0105, tall - 0.045], [0.02, tall - 0.022], [0.02, tall], [0, tall]]
+    metal(lathe(bar, 10).translate(p.x, low, p.z), 1.05)
+  }
+  metal(new THREE.TorusGeometry(r + 0.004, 0.009, 8, 36).rotateX(Math.PI / 2).translate(0, low + half, 0), 1.1)
+  // 屋頂：外擴的簷、尖頂、一顆圓球；下面是空的（看得到裡面）
+  const roof = [[0.17, high + 0.012], [0.225, high - 0.012], [0.235, high], [0.22, high + 0.02], [0.17, high + 0.06], [0.11, high + 0.13], [0.06, high + 0.18], [0.036, high + 0.2], [0.036, high + 0.225], [0.016, high + 0.24], [0.026, high + 0.262], [0.03, high + 0.28], [0.02, high + 0.302], [0, high + 0.34]]
+  metal(lathe(roof, 24), 0.9)
+  metal(lathe([[0, high + 0.012], [0.172, high + 0.01]].reverse(), 24), 0.7) // 屋頂的底
+  parts.at(-1)[2] = rings([0.2, low - 0.04], [0.2, high], [0.22, high + 0.02], [0.03, high + 0.3]) // 物理：整個燈
+  // 裡面：淺淺的油盤，燒紅的炭與布芯
+  metal(lathe([[0, low + 0.005], [0.08, low + 0.005], [0.115, low + 0.025], [0.12, low + 0.045], [0.108, low + 0.045], [0.085, low + 0.025], [0, low + 0.02]], 20), 0.8)
+  for (let k = 0; k < 14; k++) {
+    const d = Math.sqrt(rng.next()) * 0.08
+    const a = rng.range(0, Math.PI * 2)
+    parts.push(['ember', coal(V(Math.cos(a) * d, low + 0.034 + (1 - d / 0.08) * 0.02, Math.sin(a) * d), rng.range(0.016, 0.027), rng, 1.05 - d * 5)])
+  }
+  return { parts, flame: V(0, low + 0.035, 0), radius: 0.34 }
+}
+
+/**
+ * 鐵燭台（目前沒有放在地圖上，留著之後用）：三隻捲腳、有節的長桿、上面一圈鐵環伸出 5 支彎臂，加上中間高一點的一支；每支一個滴蠟盤與融了一半的蠟燭
+ * 高約 1.55 m，原點在底部中央；wicks = 每根蠟燭燭芯頂端（火焰的位置，scale = 火焰大小），flame = 燈光的位置
+ */
+export function candelabraParts(rng) {
+  const parts = []
+  const metal = (g, tone = 1, key = 'iron', hull) => parts.push([key, solid(g, { tone: tone * rng.range(0.85, 1.15), isSmooth: true }), hull])
+  const polar = (a, r, y) => V(Math.cos(a) * r, y, Math.sin(a) * r)
+  // 腳：從桿子彎出來、尾端捲起
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI * 2
+    metal(tube([polar(a, 0.015, 0.34), polar(a, 0.09, 0.27), polar(a, 0.16, 0.12), polar(a, 0.26, 0.02), polar(a, 0.32, 0.05), polar(a, 0.29, 0.09)], t => 0.017 - 0.006 * t, { steps: 24 }))
+    metal(new THREE.SphereGeometry(0.02, 10, 8).translate(Math.cos(a) * 0.287, 0.09, Math.sin(a) * 0.287), 1.2)
+  }
+  metal(new THREE.TorusGeometry(0.15, 0.008, 6, 28).rotateX(Math.PI / 2).translate(0, 0.14, 0)) // 把三隻腳箍在一起
+  // 長桿：車出來的節
+  const pole = [[0, 0.2], [0.018, 0.22], [0.03, 0.3], [0.045, 0.34], [0.03, 0.38], [0.016, 0.42], [0.015, 0.7], [0.03, 0.73], [0.036, 0.76], [0.03, 0.79], [0.015, 0.82], [0.014, 1.08], [0.03, 1.11], [0.044, 1.15], [0.03, 1.19], [0.013, 1.22], [0.012, 1.38], [0, 1.38]]
+  metal(new THREE.LatheGeometry(pole.map(p => new THREE.Vector2(...p)), 14), 0.95, 'iron', rings([0.05, 0.02], [0.05, 1.38])) // 物理：桿子
+  const wicks = []
+  const candle = (x, y, z, height, r) => {
+    const dish = [[0, 0], [0.03, 0.002], [0.05, 0.012], [0.055, 0.024], [0.05, 0.024], [0.026, 0.01], [0, 0.01]]
+    metal(new THREE.LatheGeometry(dish.map(p => new THREE.Vector2(...p)), 16).translate(x, y, z), 1.05, 'steel')
+    // 蠟燭：上緣融得不平，旁邊流下幾道蠟
+    const lean = rng.range(0, 6)
+    const body = surface(14, 6, (u, v, p) => {
+      const a = u * Math.PI * 2
+      const wide = v > 0.99 ? 0.35 : 1
+      p.set(Math.sin(a) * r * wide, y + 0.01 + v * height + (v > 0.8 ? Math.sin(a + lean) * 0.006 : 0), Math.cos(a) * r * wide)
+      p.x += x
+      p.z += z
+    })
+    const wax = new THREE.Color(1.5, 1.32, 0.98)
+    parts.push(['bone', solid(body, { isSmooth: true, color: wax })])
+    for (let k = rng.int(2, 4); k > 0; k--) {
+      const a = rng.range(0, 6.28)
+      const low = y + 0.012 + height * rng.range(0, 0.55)
+      const [dx, dz] = [Math.sin(a) * r, Math.cos(a) * r]
+      parts.push(['bone', solid(tube([V(x + dx * 0.9, y + height, z + dz * 0.9), V(x + dx * 1.05, (y + height + low) / 2, z + dz * 1.05), V(x + dx * 1.05, low, z + dz * 1.05)], t => 0.003 + 0.003 * t, { segments: 6, steps: 6 }), { isSmooth: true, color: wax })])
+    }
+    parts.push(['timber', solid(new THREE.CylinderGeometry(0.0025, 0.0025, 0.022, 5).translate(x, y + height + 0.016, z), { tone: 0.1 })])
+    wicks.push(Object.assign(V(x, y + height + 0.018, z), { scale: rng.range(0.26, 0.34) }))
+  }
+  // 彎臂：從桿子往外、往上；外面一圈細鐵環接起來
+  const count = 5
+  for (let k = 0; k < count; k++) {
+    const a = (k / count) * Math.PI * 2 + 0.3
+    metal(tube([polar(a, 0.012, 1.15), polar(a, 0.09, 1.09), polar(a, 0.18, 1.12), polar(a, 0.215, 1.22), polar(a, 0.215, 1.3)], t => 0.011 - 0.003 * t, { steps: 20 }))
+    const p = polar(a, 0.215, 1.3)
+    candle(p.x, p.y, p.z, rng.range(0.09, 0.17), rng.range(0.017, 0.021))
+  }
+  metal(new THREE.TorusGeometry(0.2, 0.007, 6, 36).rotateX(Math.PI / 2).translate(0, 1.17, 0), 1.1, 'iron', rings([0.23, 1.14], [0.27, 1.3], [0.25, 1.42])) // 物理：上面整圈
+  candle(0, 1.38, 0, rng.range(0.13, 0.17), 0.024)
+  return { parts, wicks, flame: V(0, 1.5, 0), radius: 0.3 }
+}
+
 /** 地上的營火：一圈石頭、灰燼、交疊的木柴（中間燒黑）、燒紅的炭；原點在地板上 */
 /** 營火；isLit = false：沒有火，炭是黑的（玩家可以用燒著的火把點燃） */
 export function campfireParts(rng, isLit = true) {

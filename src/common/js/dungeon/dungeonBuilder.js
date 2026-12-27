@@ -13,6 +13,7 @@ const DOOR_HALF = DOOR_MAX + 0.3 // 洞口最寬的範圍（半寬；算看得�
  * DungeonBuilder：依 layout（layout.js）把每個圖塊產生出來、放到世界座標
  * - 每個圖塊的擺設用「地下城種子 + 圖塊編號」的亂數（同一個種子 = 同一個地下城）
  * - 碰撞依圖塊分開存，查詢時只看所在圖塊與周圍 8 塊
+ * - 一間一間產生：begin 之後用 buildRooms（載入時，顯示進度）或 work（遊戲中每個畫面做幾毫秒），還沒產生的房間 isBuilt = false
  */
 export class DungeonBuilder {
   constructor(options) {
@@ -42,8 +43,11 @@ export class DungeonBuilder {
     this.tiles = [] // 依圖塊編號：{ cell, group, colliders, spots: { kind, position }[]（世界座標）, solids（圖塊座標） }
     this.torches = [] // 全部火把（世界座標）：{ position, normal, cell }；牆上的另外有 prop、matrix、isTaken（被拿走了）
     this.features = [] // 任務用的東西（世界座標，見 tileBuilder.js 的 features）：{ kind, position, cell, matrix?, torches?, collider? }
-    this.taken = new Set() // 被拿走的火把（torches 的第幾個）：換畫質重建時還是拿走的
-    this.lit = new Set() // 玩家點燃的營火（torches 的第幾個）：換畫質重建時還是燒著的
+    this.taken = new Set() // 被拿走的火把（torch.key）：換畫質重建時還是拿走的
+    this.lit = new Set() // 玩家點燃的營火（torch.key）：換畫質重建時還是燒著的
+    this.waiting = new Map() // 還沒產生的房間 → 要產生的圖塊
+    this.job = null // 產生到一半的房間：{ room, cells, steps }
+    this.wall = this.tileBuilder.wall // 牆厚（產生隔牆的途中 tileBuilder.wall 會暫時變薄）
     this._near = []
 
     // 5. init
@@ -58,6 +62,12 @@ export class DungeonBuilder {
 
   /** 產生整個地下城（會先清掉舊的）；每隔一小段時間讓瀏覽器更新畫面，onProgress(0 ~ 1) 回報進度 */
   async build(layout, onProgress = () => {}) {
+    this.begin(layout)
+    await this.buildRooms([...this.waiting.keys()], onProgress)
+  }
+
+  /** 清掉舊的、規劃好新的（門、洞口），還沒有任何房間 */
+  begin(layout) {
     if (layout !== this.layout) {
       // 換畫質 = 同一個 layout
       this.taken.clear()
@@ -70,25 +80,81 @@ export class DungeonBuilder {
     this.tileBuilder.half = layout.tileSize / 2
     planQuests(layout) // 先決定房間的用途（沒有牆的門要避開特殊房），再算洞口
     this.tileBuilder.planOpenings(layout)
-    let last = performance.now()
-    let done = 0
     const empty = cell => ({ cell, group: new THREE.Group(), soil: [], map: [], colliders: [], spots: [], solids: { boxes: [], hulls: [] } })
     this.tiles = layout.cells.map(empty) // 依圖塊編號；空地、樓梯往上延伸的那一格（整條樓梯由入口那一格蓋）一直是空的，其他的產生好就換掉
-    // 一間一間產生：擺設整間一起規劃（tileBuilder.js 的 buildRoom），結果還是一塊一塊的
-    for (const room of layout.rooms) {
+    layout.rooms.forEach(room => {
       const cells = room.cells.filter(cell => !cell.isVoid && !cell.isStairsPart)
-      if (!cells.length) continue
+      if (!cells.length) return
       const start = cells.find(cell => cell.isStart)
       if (start) cells.unshift(...cells.splice(cells.indexOf(start), 1)) // 起點房：擺設的座標以起點那一塊為原點（崩塌的門在它南邊）
-      const results = this.tileBuilder.buildRoom(cells, cell => createRandom(mixSeed(layout.seed, cell.n)), createRandom(mixSeed(layout.seed, 70000 + room.id)))
-      results.forEach((result, k) => this._addTile(cells[k], result))
-      done += cells.length
-      onProgress(done / layout.cells.length)
-      if (performance.now() - last > 120) {
+      this.waiting.set(room, cells)
+    })
+  }
+
+  /** 全部房間都產生好了 */
+  get isComplete() {
+    return !!this.layout && !this.waiting.size
+  }
+
+  /** 這一塊的房間產生好了沒（空地 = 好了） */
+  isBuilt(cell) {
+    return !this.waiting.has(cell.room)
+  }
+
+  /** 載入時：產生這幾間，每隔一小段時間讓瀏覽器更新畫面 */
+  async buildRooms(rooms, onProgress = () => {}, onRoom) {
+    const list = rooms.filter(room => this.waiting.has(room))
+    const { layout } = this
+    for (let k = 0; k < list.length; k++) {
+      while (this.waiting.has(list[k])) {
+        this.work(80, () => list[k], onRoom)
+        onProgress((k + (this.waiting.has(list[k]) ? 0.5 : 1)) / list.length)
         await nextFrame()
-        last = performance.now()
+        if (this.layout !== layout) return // 途中換了一座
       }
     }
+  }
+
+  /**
+   * 產生房間，做到 ms 毫秒就停（一間可以分好幾次做）
+   * 整間擺設一起規劃（tileBuilder.js 的 roomSteps），結果還是一塊一塊的；先後順序不影響結果（每間有自己的亂數）
+   * @param {(waiting: Map) => object} pick 下一間要做哪一間
+   * @param {(cells: object[]) => void} onRoom 做好一間
+   */
+  work(ms, pick, onRoom) {
+    const end = performance.now() + ms
+    while (this.waiting.size && performance.now() < end) {
+      if (!this.job) {
+        const room = pick(this.waiting)
+        if (!this.waiting.has(room)) return // 指定的那一間做完了
+        this._startRoom(room)
+      }
+      const { done, value } = this.job.steps.next()
+      if (done) this._finishRoom(value, onRoom)
+    }
+  }
+
+  /** 馬上要用：這一間一次做完（做到一半的那一間先做完） */
+  finishRoom(room, onRoom) {
+    while (this.waiting.has(room)) {
+      if (!this.job) this._startRoom(room)
+      const { done, value } = this.job.steps.next()
+      if (done) this._finishRoom(value, onRoom)
+    }
+  }
+
+  _startRoom(room) {
+    const { seed } = this.layout
+    const cells = this.waiting.get(room)
+    this.job = { room, cells, steps: this.tileBuilder.roomSteps(cells, cell => createRandom(mixSeed(seed, cell.n)), createRandom(mixSeed(seed, 70000 + room.id))) }
+  }
+
+  _finishRoom(results, onRoom) {
+    const { room, cells } = this.job
+    this.job = null
+    results.forEach((result, k) => this._addTile(cells[k], result))
+    this.waiting.delete(room)
+    onRoom?.(cells)
   }
 
   /** 一塊產生好的圖塊：移到世界座標，碰撞、火把、任務的東西換成世界座標 */
@@ -98,10 +164,11 @@ export class DungeonBuilder {
     this.root.add(group)
     const world = colliders.map(c => (c.type === 'box' ? { ...c, minX: c.minX + cell.x, maxX: c.maxX + cell.x, minZ: c.minZ + cell.z, maxZ: c.maxZ + cell.z } : { ...c, x: c.x + cell.x, z: c.z + cell.z }))
     this.tiles[cell.n - 1] = { cell, group, soil, map, ceilingAt, colliders: world, spots: spots.map(s => ({ ...s, position: s.position.add(group.position) })), solids }
-    const made = torches.map(t => {
-      this.torches.push({ ...t, index: this.torches.length, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
-      if (this.taken.has(this.torches.length - 1)) this._hideTorch(this.torches.at(-1))
-      if (this.lit.has(this.torches.length - 1)) this.torches.at(-1).isLit = true
+    const made = torches.map((t, k) => {
+      const key = `${cell.n}_${k}` // 哪一塊的第幾支：換畫質重建也一樣
+      this.torches.push({ ...t, key, position: t.position.add(group.position), matrix: t.matrix?.premultiply(new THREE.Matrix4().makeTranslation(group.position)), cell })
+      if (this.taken.has(key)) this._hideTorch(this.torches.at(-1))
+      if (this.lit.has(key)) this.torches.at(-1).isLit = true
       return this.torches.at(-1)
     })
     const toWorld = new THREE.Matrix4().makeTranslation(group.position)
@@ -111,18 +178,18 @@ export class DungeonBuilder {
   /** 點燃沒有火的營火 */
   lightFire(torch) {
     torch.isLit = true
-    this.lit.add(this.torches.indexOf(torch))
+    this.lit.add(torch.key)
   }
 
   /** 篝火、火盆熄滅（陷阱）：可以再用火把點燃 */
   putOutFire(torch) {
     torch.isLit = false
-    this.lit.delete(this.torches.indexOf(torch))
+    this.lit.delete(torch.key)
   }
 
   /** 把牆上的火把拿走（托架留著） */
   takeTorch(torch) {
-    this.taken.add(this.torches.indexOf(torch))
+    this.taken.add(torch.key)
     this._hideTorch(torch)
   }
 
@@ -162,6 +229,8 @@ export class DungeonBuilder {
    */
   soundPath(from, to, toCell = this.getCell(to.x, to.z)) {
     const start = this.getCell(from.x, from.z)
+    // 聲源在那一間的哪一塊：用位置找最近的（出口樓梯頂的聲音記在下面那一塊，不換的話走到上面會以為要繞回下面，越近反而越遠）
+    if (toCell?.room) toCell = toCell.room.cells.reduce((a, b) => (Math.hypot(b.x - to.x, b.z - to.z) < Math.hypot(a.x - to.x, a.z - to.z) ? b : a), toCell)
     if (!start || !toCell || start === toCell || (toCell === this.getCell(to.x, to.z) && this.isLineOpen(from, to))) return { distance: from.distanceTo(to), toward: to, points: [to] }
     const { size } = this.layout
     const half = this.layout.tileSize / 2
@@ -243,7 +312,7 @@ export class DungeonBuilder {
   isLineOpen(from, to, walk = null) {
     const { size, tileSize: T, cells } = this.layout
     const half = T / 2
-    const wall = this.tileBuilder.wall
+    const { wall } = this
     const r = walk?.r ?? 0
     let cell = this.getCell(from.x, from.z)
     if (!cell || cell.isVoid) return false
@@ -414,6 +483,9 @@ export class DungeonBuilder {
 
   /** 清掉目前的地下城（材質共用，不清） */
   clear() {
+    this.job?.steps.return() // 做到一半的：收尾（tileBuilder 的暫時設定改回來）
+    this.job = null
+    this.waiting.clear()
     this.tiles.forEach(({ group }) => {
       group.traverse(obj => obj.geometry?.dispose())
       this.root.remove(group)

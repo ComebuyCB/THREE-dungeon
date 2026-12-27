@@ -24,13 +24,18 @@ export class Flames {
     this.torches = []
   }
 
-  /** 換一組火把：{ position, size, phase, flicker, isMoving? }[]；isMoving = 每個畫面都照 position 更新 */
+  /** 換一組火把：{ position, size, phase, flicker, isMoving?, wicks? }[]；wicks = 燭台每根蠟燭 { offset, scale }；isMoving = 每個畫面都照 position 更新 */
   set(torches) {
     this.torches = torches
     const flames = []
     const sparks = []
     torches.forEach((torch, index) => {
       const { position: p, size, phase } = torch
+      if (torch.wicks) {
+        // 燭台：每根蠟燭一朵小火，沒有火星
+        torch.wicks.forEach(({ offset, scale }, k) => flames.push({ index, base: [p.x + offset.x, p.y + offset.y, p.z + offset.z], seed: phase + k * 17.3, scale, blue: 0 }))
+        return
+      }
       const isBig = size > 1
       const count = isBig ? 5 : 2
       for (let k = 0; k < count; k++) {

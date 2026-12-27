@@ -56,8 +56,14 @@ export class Rain {
     this.drops = []
     this.splashes = []
     this.area = null
+    this.scan = null
     const tiles = [tile].flat().filter(Boolean) // 中央大廳（C4）的四塊：破洞跨過交界
     if (!tiles.length || !feature) return
+    this.scan = this._scan(tiles, feature)
+  }
+
+  /** 每一格雨會停在多高：全部的網格看過一遍約 0.1 秒，在 update 分好幾個畫面做，做完才開始下雨 */
+  *_scan(tiles, feature) {
     const { radius, top } = feature
     const reach = radius + 0.6
     const n = Math.ceil((reach * 2) / CELL)
@@ -65,20 +71,24 @@ export class Rain {
     const leaf = new Float32Array(n * n).fill(-Infinity)
     const center = feature.position.clone().setY(0) // 雨的中心（世界座標）
     const toLocal = new THREE.Matrix4().makeTranslation(-center.x, 0, -center.z)
-    tiles.forEach(({ group }) => {
+    for (const { group } of tiles) {
       group.updateMatrixWorld(true)
-      group.traverse(obj => {
-        if (!obj.isMesh || obj.name === 'drops' || obj.name === 'puddle' || obj.name === 'joint') return
+      for (const obj of group.children) {
+        if (!obj.isMesh || obj.name === 'drops' || obj.name === 'puddle' || obj.name === 'joint') continue
         const isLeaf = obj.name === 'canopy' || obj.name === 'vine'
-        rasterize(obj, new THREE.Matrix4().multiplyMatrices(toLocal, obj.matrixWorld), isLeaf ? leaf : solid, reach, n)
-      })
-    })
+        yield* rasterize(obj, new THREE.Matrix4().multiplyMatrices(toLocal, obj.matrixWorld), isLeaf ? leaf : solid, reach, n)
+      }
+    }
     this.area = { center, radius, top, reach, n, solid, leaf }
   }
 
   /** 每個畫面；player = 玩家的腳底與頭頂（打在身上也會濺起水花） */
   update(delta, player) {
     const dt = Math.min(delta, 0.05)
+    if (this.scan) {
+      const end = performance.now() + 2
+      while (this.scan && performance.now() < end) if (this.scan.next().done) this.scan = null
+    }
     const area = this.area
     if (area && this.isRaining) {
       this.carry += this.rate * dt
@@ -170,13 +180,14 @@ export class Rain {
 }
 
 /** 把一個網格的三角形由上往下畫進高度圖（每格留最高的那個高度）；範圍 = 圖塊中心 ± reach */
-function rasterize(mesh, matrix, map, reach, n) {
+function* rasterize(mesh, matrix, map, reach, n) {
   const pos = mesh.geometry.getAttribute('position')
   const index = mesh.geometry.index
   const count = index ? index.count : pos.count
   const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
   const at = k => (index ? index.getX(k) : k)
   for (let t = 0; t < count; t += 3) {
+    if (t % 6000 === 5997) yield
     a.fromBufferAttribute(pos, at(t)).applyMatrix4(matrix)
     b.fromBufferAttribute(pos, at(t + 1)).applyMatrix4(matrix)
     c.fromBufferAttribute(pos, at(t + 2)).applyMatrix4(matrix)

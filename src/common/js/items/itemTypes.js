@@ -1,7 +1,5 @@
 import * as THREE from 'three'
-import { torchParts } from '../dungeon/fires.js'
 import { PropPool } from '../dungeon/propPool.js'
-import { createRandom } from '../dungeon/random.js'
 
 const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
 
@@ -108,7 +106,7 @@ function bottle(content, isSoil = false) {
   }
 }
 
-/** 牆上拿下來的火把；模型跟牆上的同一支（fires.js 的 torchParts，原點移到中間） */
+/** 牆上拿下來的火把；模型跟牆上的同一支（propKinds.js 的 torch，原點移到中間） */
 function torch(isLit) {
   return {
     isTorch: true,
@@ -122,7 +120,7 @@ function torch(isLit) {
       dirt: new THREE.MeshStandardMaterial({ color: isLit ? 0xff8a30 : 0x7d6650, emissive: isLit ? 0xc04808 : 0, vertexColors: true }),
       ember: new THREE.MeshBasicMaterial({ vertexColors: true }),
     }),
-    build(materials, prop = torchPool.pick(isLit ? 'torch' : 'deadTorch', 1, createRandom(1), rng => torchParts(rng, isLit))) {
+    build(materials, prop = torchPool.get(isLit ? 'torch' : 'deadTorch', 0)) {
       const group = new THREE.Group()
       prop.geometries.forEach(([key, geometry]) => group.add(new THREE.Mesh(geometry.clone().translate(0, -TORCH_CENTER, 0), materials[key])))
       group.add(outline([[0, -0.33], [0.028, -0.33], [0.028, 0.02], [0.075, 0.08], [0.098, 0.285]]))
@@ -275,6 +273,14 @@ function ghost(mesh) {
 
 const BOTTLE = [[0, -0.077], [0.05, -0.077], [0.062, -0.065], [0.062, 0.018], [0.052, 0.04], [0.027, 0.056], [0.0235, 0.066], [0.0235, 0.1], [0.03, 0.103], [0.03, 0.112], [0.0225, 0.113]]
 const INSIDE = [[0, -0.071], [0.047, -0.071], [0.056, -0.061], [0.056, 0.016], [0.047, 0.036], [0.023, 0.052], [0.019, 0.066], [0.019, 0.1], [0, 0.1]] // 瓶子裡面
+
+/** 瓶子外面在高度 y（物件座標）的半徑：握住瓶子的手指貼著表面用（avatar.js） */
+export function bottleRadius(y) {
+  const k = BOTTLE.findIndex(([, top], n) => n > 1 && top >= y)
+  if (k < 0) return BOTTLE.at(-1)[0]
+  const [[r0, y0], [r1, y1]] = [BOTTLE[k - 1], BOTTLE[k]]
+  return THREE.MathUtils.lerp(r0, r1, THREE.MathUtils.clamp((y - y0) / Math.max(1e-6, y1 - y0), 0, 1))
+}
 
 function lathe(profile) {
   return new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), 28)

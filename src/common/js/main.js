@@ -33,7 +33,7 @@ import { createItemIcons } from './items/itemIcons.js'
 import { Physics } from './items/physics.js'
 import { QuestManager, GATE_RISE, QUESTS } from './quests/questManager.js'
 import { WallMarks } from './dungeon/wallMarks.js'
-import { DungeonNavigation } from './dungeon/navigation.js'
+import { DungeonNavigation, prepareRecast } from './dungeon/navigation.js'
 import { QUALITY } from './quality.js'
 
 const ESCAPE_TIME = 5
@@ -42,14 +42,18 @@ const ESCAPE_TIME = 5
 const AIM_RANGE = 60 // 左下角的準心距離最遠量幾公尺
 const SURFACE_NAMES = { stone: '石頭', wood: '木頭', metal: '金屬', soft: '泥土' } // 準心對到場景的什麼
 const SKILL_COOLDOWN = 10 // 技能用過之後幾秒才能再用
+const STREAM = { intro: 9, play: 6, seen: 12, menu: 14 } // 邊玩邊產生遠處的房間：每個畫面最多花幾毫秒（開場動畫、遊戲中、看得到還沒產生的房間、選單打開時）
+const TUTORIAL_BACK = 2.8 // 教學的逃生口選「繼續探索」：回到鐵柵欄前面幾公尺
 const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 0.5, early: 0.1 }
 
 /**
  * DungeonGame：第一人稱走在隨機拼接的地下城裡（規格見 SPEC.md）
- * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「重新開始」換一個新的
+ * - 開啟頁面先到標題畫面，按「開始遊戲」才產生地下城；等的時候在背景先準備（_prepare：貼圖、shader、擺設的樣板）
+ * - 產生：先做起點房與看得到的房間就開始玩（開場動畫），其他的由近到遠邊玩邊做（_stream）
+ * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；選單的「更換種子碼」換一個新的
  * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：E 互動（拿取、點火、任務），右鍵使用手上的物件（喝、熄滅、灑），左鍵攻擊（點一下揮擊、按住蓄力丟出），Q 丟出，Tab 背包，1 ~ 6 快捷鍵；I 切換碰撞線（除錯）
  * - 任務（quests/）：左邊的清單；打開出口的鐵柵欄、走上樓梯 = 逃生成功，看四周 5 秒後換一座新的地下城
- * - 每次開啟都先問要不要教學（ui/tutorial.js）：開一張小地圖，做完換成正式的地下城；選單也可以再玩一次
+ * - 教學（ui/tutorial.js）：選單的「遊戲教學」，開一張小地圖；做完、或走到逃生口：彈窗問要不要離開（showTutorialEnd）
  * - 從 1 號圖塊（西南角）的中央出發
  */
 class DungeonGame {
@@ -215,12 +219,17 @@ class DungeonGame {
     this.isPlaying = false // false = 顯示選單
     this.isPaused = false // 打開選單、詢問是否教學：火焰、物理、動作都停住
     this.isAsking = false // 正在問要不要教學
+    this.isTutorialEnd = false // 正在問要不要離開教學
     this.menuTime = 0 // 上次開關選單的時間（毫秒）
     this.isBagOpen = false // 背包視窗打開中（不暫停，可以走動）
     this.escapeTime = 0 // 逃生成功：還可以看四周幾秒（0 = 還沒逃出去）
     this.isMouseFree = false // Alt 放開滑鼠（不暫停，可以操作設定面板）
     this.clock = new THREE.Clock()
     this.currentSeed = null
+    this.titleSeed = null // 標題畫面上的種子（按「開始遊戲」用這個）
+    this.isTitle = false // 標題畫面：還沒產生地下城
+    this.stream = null // 邊玩邊產生：{ nav: 導航網格做到哪裡 }；null = 全部做完了
+    this.uploads = [] // 剛產生好、還沒傳到顯示卡的圖塊（一個畫面傳一塊）
     this.currentCell = null
     this.isLoading = true // 載入、重新生成中：不更新畫面
     this.loading = new LoadingScreen()
@@ -251,9 +260,10 @@ class DungeonGame {
 
     this.camera = new THREE.PerspectiveCamera(this.settings.fov, window.innerWidth / window.innerHeight, 0.05, 120)
 
-    await this.loading.show('雕刻石材')
-    const physics = Physics.load() // 跟畫貼圖同時下載
-    this.materials = await createDungeonMaterials(this.renderer, ratio => this.loading.set(ratio * 0.6))
+    await this.loading.show('載入程式')
+    const physics = Physics.load()
+    const { materials, draw } = createDungeonMaterials(this.renderer) // 貼圖還是空的（_prepare 才畫）
+    this.materials = materials
     this.baseColors = Object.fromEntries(Object.entries(this.materials).map(([k, m]) => [k, m.color.clone()])) // 亮度倍率的基準
     this.dungeon = new DungeonBuilder({ scene: this.scene, materials: this.materials })
     this.torchLights = new TorchLights({ scene: this.scene, flameUrl: this.flameUrl, visibleCells: (x, z, fog) => this.dungeon.visibleCells(x, z, fog) })
@@ -265,9 +275,9 @@ class DungeonGame {
     this.campfireSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.campfireSoundUrl, range: 9, refDistance: 1.5, maxCount: 3, volume: 0.35 }) // 共用聽者：音量設定一起調
     this.wallMarks = new WallMarks({ scene: this.scene, dungeon: this.dungeon }) // 按 F 在牆上、地上刻記號
     this.torchLights.applyTo({ mark: this.wallMarks.material })
-    // 雨聲：樹根周圍、樹冠周圍好幾個地方一起發聲（不是一個點很大聲）；出口外面的聲音：要走到出口的樓梯附近才聽得到
+    // 雨聲：樹根周圍、樹冠周圍好幾個地方一起發聲（不是一個點很大聲）；出口外面的聲音：上半段的樓梯都聽得到，越靠近洞口越大聲
     this.hallSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.hallSoundUrl, range: 24, refDistance: 2.5, maxCount: 8, volume: 1 }) // 音檔本身很小聲
-    this.exitSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.exitSoundUrl, range: 14, refDistance: 2.5, maxCount: 1, volume: 1.8 })
+    this.exitSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.exitSoundUrl, range: 15, refDistance: 2.5, maxCount: 1, volume: 1.8 })
     const paths = (from, to, cell) => this.dungeon.soundPath(from, to, cell) // 牆會擋住聲音：沿著能走的路、從洞口傳過來
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => (sounds.paths = paths))
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
@@ -310,7 +320,7 @@ class DungeonGame {
       },
       onFireOut: fire => {
         this.dungeon.putOutFire(fire)
-        this.torchLights.takeTorch(fire)
+        this.torchLights.putOutFire(fire) // 火焰慢慢縮小、炭變暗
         this.campfireSounds.removeSource(fire.position)
       },
       onTorchTaken: torch => {
@@ -370,7 +380,7 @@ class DungeonGame {
       itemManager: this.itemManager,
       sounds: this.itemSounds,
       onProgress: list => this.questPanel.render(list),
-      onEscape: () => this.escape(),
+      onEscape: () => (this.isTutorialMap ? this.showTutorialEnd(true) : this.escape()),
       onLearn: () => this.learn(),
     })
     this.quests.getExtraTargets = held => this.slimes.getTargets(held) // 拿著聖水瓶：對準史萊姆可以灑聖水
@@ -378,7 +388,7 @@ class DungeonGame {
     this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons: createItemIcons(), onAction: name => this.tutorial.complete(name) })
     this.tutorial = new Tutorial({
       player: this.player,
-      onComplete: () => this.regenerate(randomSeed()),
+      onComplete: () => this.showTutorialEnd(),
       onPage: title => {
         // 對抗：史萊姆固定出現在出口房、柵欄前面那一塊正中央（柵欄裡面，不是樓梯那邊）
         if (title !== '對抗' || this.slimes.list.length) return
@@ -396,13 +406,12 @@ class DungeonGame {
     this._applyQuality()
     this.bindEvents()
     const urlSeed = Number(new URLSearchParams(location.search).get('seed'))
-    await this._generate(this.seed ?? (urlSeed || randomSeed()), 0.6)
-    this.settingsPanel = new SettingsPanel({ game: this })
-    this.settingsPanel.setSeed(this.currentSeed)
     this.menuSettings = new MenuSettings({ game: this })
     this.renderer.setAnimationLoop(() => this._tick())
+    this.ready = this._prepare(draw) // 不用等：玩家看標題畫面的時候在背景做
+    this.ready.catch(() => {}) // 失敗的話，按開始時再顯示
+    this.showTitle(this.seed ?? (urlSeed || randomSeed()))
     this._finishLoading()
-    this.play() // 一開始直接進遊戲（不問要不要教學）：點畫面鎖定滑鼠
   }
 
   bindEvents() {
@@ -414,14 +423,21 @@ class DungeonGame {
     window.addEventListener('resize', resize)
     resize() // 載入途中可能改過視窗大小
     this.startButtonEl.addEventListener('click', () => {
+      if (this.isTitle) return this.restart(false, this.titleSeed) // 開始遊戲
       this.play()
       this.player.lock()
     })
     this.restartButtonEl.addEventListener('click', () => this.restart(false, this.currentSeed)) // 重新開始 = 同一張地圖
-    document.querySelector('.js-new-map').addEventListener('click', () => this.restart()) // 換張地圖 = 新的種子
-    // 逃生成功的結算：重新再來（同一張地圖）、換張地圖
+    document.querySelector('.js-new-map').addEventListener('click', () => {
+      if (this.isTitle) this.showTitle(randomSeed()) // 標題畫面：只換號碼，按「開始遊戲」才產生
+      else this.restart()
+    })
+    // 逃生成功的結算：重新再來（同一張地圖）、更換種子碼
     document.querySelector('.js-result-again').addEventListener('click', () => this.restart(false, this.currentSeed))
     document.querySelector('.js-result-new').addEventListener('click', () => this.restart())
+    // 教學做完、走到教學的逃生口：開始遊戲（正式的地下城）、繼續探索（留在教學）
+    document.querySelector('.js-finish-start').addEventListener('click', () => this.restart())
+    document.querySelector('.js-finish-stay').addEventListener('click', () => this._stayInTutorial())
     document.querySelector(this.tutorialButtonEl).addEventListener('click', () => this.ask())
     this.askYesEl.addEventListener('click', () => this.restart(true))
     this.askNoEl.addEventListener('click', () => {
@@ -571,10 +587,27 @@ class DungeonGame {
     this._updateSound()
   }
 
-  /** 選單的「重新開始」（seed = 同一張）、「換張地圖」、教學、結算的按鈕：生成地下城，直接進入遊戲（滑鼠要在點按鈕的當下鎖定，等生成完就來不及了） */
+  /** 標題畫面（剛開啟頁面）：還沒產生地下城，按「開始遊戲」才用 seed 產生 */
+  showTitle(seed) {
+    this.isTitle = true
+    this.titleSeed = seed
+    document.body.classList.add('is_title')
+    this.startButtonEl.textContent = '開始遊戲'
+    document.querySelector('.js-seed').textContent = `種子碼 ${seed}`
+    this._updateMode()
+  }
+
+  _closeTitle() {
+    this.isTitle = false
+    document.body.classList.remove('is_title')
+    this.startButtonEl.textContent = '繼續'
+  }
+
+  /** 選單的「重新開始」（seed = 同一張）、「更換種子碼」、教學、結算的按鈕：生成地下城，直接進入遊戲（滑鼠要在點按鈕的當下鎖定，等生成完就來不及了） */
   async restart(isTutorial = false, seed = randomSeed()) {
     if (this.isLoading) return
     this._closeResult()
+    this._closeTutorialEnd()
     this.player.lock()
     await this.regenerate(seed, isTutorial)
     this.play()
@@ -841,7 +874,7 @@ class DungeonGame {
     this.footsteps.step({ mode: 'walk', surface: this.dungeon.surfaceAt(player.position.x, player.position.z) }) // 站定：踩一下腳步
   }
 
-  /** 逃生成功、看完四周之後：結算視窗（花了多久、剩多少時間、喝了幾瓶藥水、種子…），下面選重新再來或換張地圖 */
+  /** 逃生成功、看完四周之後：結算視窗（花了多久、剩多少時間、喝了幾瓶藥水、種子…），下面選重新再來或更換種子碼 */
   showResult() {
     this.isResult = true
     this.isPlaying = false
@@ -870,6 +903,34 @@ class DungeonGame {
   _closeResult() {
     this.isResult = false
     this.startScreenEl.classList.remove('is_result')
+  }
+
+  /** 問要不要離開教學：教學全部做完（isAtExit = false）、走到教學的逃生口（true：標題依有沒有做完而定） */
+  showTutorialEnd(isAtExit = false) {
+    this.isTutorialEnd = true
+    this.isAtTutorialExit = isAtExit
+    document.querySelector('.js-finish-title').textContent = this.tutorial.isDone ? '完成教學！' : '找到逃生口！'
+    this.startScreenEl.classList.add('is_finish')
+    this.openMenu()
+  }
+
+  _closeTutorialEnd() {
+    this.isTutorialEnd = false
+    this.startScreenEl.classList.remove('is_finish')
+  }
+
+  /** 繼續探索教學的地圖；從逃生口來的：回到鐵柵欄前面（房間裡、面向房間），下次走上去再問 */
+  _stayInTutorial() {
+    if (this.isAtTutorialExit) {
+      const { matrix } = this.quests.gate.feature
+      const at = new THREE.Vector3(0, 0, -TUTORIAL_BACK).applyMatrix4(matrix)
+      const way = new THREE.Vector3(0, 0, -1).transformDirection(matrix)
+      this.player.setPose(at.x, at.z, Math.atan2(-way.x, -way.z), 0)
+      this.quests.isEscaped = false
+    }
+    this._closeTutorialEnd()
+    this.play()
+    this.player.lock()
   }
 
   openMenu() {
@@ -903,11 +964,11 @@ class DungeonGame {
 
   /** Esc：開關選單（滑鼠鎖定時按 Esc 由瀏覽器解除鎖定 → onLockChange 打開選單，同一次按鍵不要又關掉） */
   toggleMenu() {
-    if (this.isLoading || this.isResult || performance.now() - this.menuTime < 150) return // 結算視窗：要選重新再來或換張地圖
+    if (this.isLoading || this.isResult || this.isTutorialEnd || performance.now() - this.menuTime < 150) return // 結算、離開教學的視窗：要選一個按鈕
     if (this.isPlaying) this.openMenu()
     else if (this.isAsking) this._closeAsk()
     else if (this.menuSettings.isOpen) this.menuSettings.toggle(false) // 設定頁 → 回到選單
-    else this.play()
+    else if (!this.isTitle) this.play()
   }
 
   /** 畫質（quality.js）：石塊、藤蔓的細緻程度要重建地下城，但位置都一樣，玩家與物件留在原地 */
@@ -917,10 +978,14 @@ class DungeonGame {
     SettingsPanel.save(this.settings, this.defaults)
     this._applyQuality()
     this.applySettings() // 低畫質沒有影子、環境遮蔽
+    if (this.isTitle) return // 還沒有地下城
     this.isLoading = true
     try {
       await this.loading.show('調整畫質')
-      await this.dungeon.build(this.dungeon.layout, ratio => this.loading.set(ratio * 0.8))
+      // 還沒產生完的房間先做完（任務、物件都放好），再整座重做
+      await this.dungeon.buildRooms([...this.dungeon.waiting.keys()], ratio => this.loading.set(ratio * 0.3), cells => this._addRoom(cells, true))
+      this.uploads = []
+      await this.dungeon.build(this.dungeon.layout, ratio => this.loading.set(0.3 + ratio * 0.5))
       this.torchLights.setTorches(this.dungeon.torches, this.dungeon.layout)
       this.itemManager.refreshStatics()
       this.quests.refresh()
@@ -1006,9 +1071,20 @@ class DungeonGame {
     this.toggleFly(false)
     if (this.isLoading) return
     this.isLoading = true
+    this._closeTitle()
     try {
-      await this.loading.show('堆砌石牆')
-      await this._generate(seed, 0, isTutorial)
+      // 剛開啟頁面就按開始：背景的準備還沒做完，先等它
+      const wait = this.prepared < 1 ? 0.7 : 0
+      await this.loading.show(wait ? '雕刻石材' : '堆砌石牆')
+      this.onPrepare = ratio => this.loading.set(ratio * wait)
+      if (wait) this.onPrepare(this.prepared)
+      await this.ready
+      this.onPrepare = null
+      await this._generate(seed, wait, isTutorial)
+      if (!this.settingsPanel) {
+        this.settingsPanel = new SettingsPanel({ game: this })
+        this.settingsPanel.setSeed(this.currentSeed)
+      }
       if (isTutorial) this.tutorial.start()
       else this.tutorial.stop()
       this._finishLoading()
@@ -1048,7 +1124,7 @@ class DungeonGame {
     }
     const isFree = this.isMouseFree || this.isBagOpen
     document.body.classList.toggle('is_playing', this.isPlaying && !isFree)
-    document.body.classList.toggle('is_menu', !this.isPlaying && !this.isAsking && !this.isResult) // 左下角的操作說明只在選單顯示
+    document.body.classList.toggle('is_menu', !this.isPlaying && !this.isAsking && !this.isResult && !this.isTutorialEnd) // 左下角的操作說明只在選單顯示
     this.player.setEnabled(this.isPlaying, !isFree)
   }
 
@@ -1060,25 +1136,70 @@ class DungeonGame {
     this.qualityEl.querySelectorAll('input').forEach(input => (input.checked = input.value === this.settings.quality))
   }
 
-  /** 產生地下城；進度條從 from（0 ~ 1）走到 1 */
+  /**
+   * 背景準備（看標題畫面的時候做，跟哪一張地圖無關）：編譯 shader、畫貼圖、做好每一種擺設的樣板、下載導航用的程式
+   * shader 最久（約 10 秒），由瀏覽器在別的執行緒編譯，所以先送出去，同時畫貼圖、做樣板
+   * 還沒出現的東西（裝了土的瓶子、灑出去的水與土、史萊姆、外框、牆上的記號…）也各放一個樣本：第一次出現才編譯會卡 2 秒
+   * 新增會動態出現的東西（新的材質）時，記得加進 createSamples；樣本的材質不要 dispose（shader 會跟著丟掉）
+   */
+  async _prepare(draw) {
+    const part = { shader: 0, draw: 0, props: 0 }
+    const report = () => {
+      this.prepared = Math.min(0.99, part.shader * 0.6 + part.draw * 0.25 + part.props * 0.15)
+      this.onPrepare?.(this.prepared)
+    }
+    report()
+    this.recast = prepareRecast()
+    const samples = new THREE.Group()
+    samples.add(...this.dungeon.tileBuilder.createSamples(), ...this.itemManager.createSamples(), ...this.slimes.createSamples(), ...this.quests.createSamples(), new THREE.Mesh(this.wallMarks.geometry, this.wallMarks.material), new THREE.Sprite(this.castHand.glow.material), ...this.torchLights.createSamples())
+    this.scene.add(samples)
+    const compiled = this.renderer.compileAsync(this.scene, this.camera)
+    const timer = setInterval(() => {
+      const { programs } = this.renderer.info
+      part.shader = programs.filter(p => p.isReady()).length / programs.length
+      report()
+    }, 200)
+    await draw(ratio => {
+      part.draw = ratio
+      report()
+    })
+    let last = performance.now()
+    for (const ratio of this.dungeon.tileBuilder.props.steps()) {
+      part.props = ratio
+      if (performance.now() - last < 12) continue
+      report()
+      await nextFrame()
+      last = performance.now()
+    }
+    await compiled
+    clearInterval(timer)
+    // 畫一次（馬上清掉，看不到）：shader 第一次真的用到還要再花一點時間
+    const hidden = []
+    this.scene.traverse(obj => {
+      if (!obj.visible) hidden.push(obj)
+      obj.visible = true
+    })
+    this._renderAll()
+    this.renderer.clear()
+    hidden.forEach(obj => (obj.visible = false))
+    this.scene.remove(samples)
+    this.prepared = 1
+    this.onPrepare?.(1)
+  }
+
+  /** 產生地下城：起點房、從起點看得到的房間（教學 = 全部）；其他的開始玩之後才做（_stream）。進度條從 from（0 ~ 1）走到 1 */
   async _generate(seed, from = 0, isTutorial = false) {
-    const progress = ratio => this.loading.set(from + (1 - from) * ratio, '堆砌石牆')
+    const progress = (ratio, text = '堆砌石牆') => this.loading.set(from + (1 - from) * ratio, text)
+    this.stream?.nav?.return()
+    this.stream = null
+    this.uploads = []
     this.currentSeed = seed
     const { items, bag } = isTutorial ? this.tutorialMap : { items: this.items, bag: this.bag }
     const layout = isTutorial ? generateTutorialLayout({ ...this.layout, seed }) : generateLayout({ ...this.layout, seed })
-    await this.dungeon.build(layout, ratio => progress(ratio * 0.8))
-    this.loading.set(from + (1 - from) * 0.8, '規劃史萊姆的路線')
-    await nextFrame()
-    await this.navigation.build(this.dungeon) // 失敗也沒關係：史萊姆改用 dungeon.soundPath 沿著洞口走
-    this.torchLights.setTorches(this.dungeon.torches, layout)
-    this.torchSounds.setSources(this.dungeon.torches.filter(t => t.isLit !== false && !t.isTaken && !t.name).map(t => ({ position: t.position, cell: t.cell }))) // 牆上點著的火把（有 name 的是篝火、火盆）
-    this.campfireSounds.setSources(this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && t.isLit !== false).map(t => ({ position: t.position, cell: t.cell })))
-    this._setWeatherSounds()
-    this.exitSounds.setSources(this.dungeon.features.filter(f => f.kind === 'moonlight').map(f => ({ position: f.position, cell: f.cell })))
-    const hall = this.dungeon.tiles.filter(t => t.cell.isCenter)
-    this.rain.setArea(hall, this.dungeon.features.find(f => f.kind === 'rain'))
-    this.minimap.setLayout(layout, this.dungeon.tiles)
     const { start } = layout
+    this.navigation.clear()
+    this.dungeon.begin(layout)
+    await this.dungeon.buildRooms(isTutorial ? layout.rooms : [start.room], ratio => progress(ratio * (isTutorial ? 0.8 : 0.2)))
     const dir = DIRS.find(d => start.mask & d.bit)
     const { door } = start.openings[dir.key]
     const half = layout.tileSize / 2
@@ -1100,6 +1221,15 @@ class DungeonGame {
       this.player.isFrozen = true
       this.intro = { time: 0, from: along, to: toCenter, isDrawn: false }
     }
+    // 站在起點看得到的房間（看得到夜空的話，遠處也不用霧剔除：跟 _tick 一樣）
+    const { x, z } = this.player.position
+    let seen = [...this.dungeon.visibleCells(x, z, this.settings.fogDensity)]
+    if (seen.some(cell => cell.isCenter || cell.isExit)) seen = [...this.dungeon.visibleCells(x, z, 0)]
+    await this.dungeon.buildRooms([...new Set(seen.map(cell => cell.room))], ratio => progress(0.2 + ratio * 0.6))
+    this.torchLights.setTorches(this.dungeon.torches, layout)
+    ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => sounds.setSources([]))
+    this.rain.setArea([])
+    this.minimap.setLayout(layout, this.dungeon.tiles)
     if (this.isBagOpen) this.toggleBag(false)
     this.escapeTime = 0
     document.body.classList.remove('is_escaped')
@@ -1130,6 +1260,7 @@ class DungeonGame {
     }
     this._placeMoon()
     this.quests.setup()
+    this._addRoom(layout.cells.filter(cell => this.dungeon.isBuilt(cell)))
     this.wallMarks.clear()
     if (!isTutorial) {
       // 教學的地圖不留在網址上
@@ -1139,16 +1270,106 @@ class DungeonGame {
       this.settingsPanel?.setSeed(seed)
     }
     this.currentCell = null // 左上角的種子、圖塊要重寫
-    this.loading.set(from + (1 - from) * 0.8, '點燃火把')
+    progress(0.85, '點燃火把')
     await nextFrame()
     await this._warmUp()
+    this.stream = { nav: null }
+    if (this.dungeon.isComplete) await this.navigation.build(this.dungeon) // 教學的小地圖：全部做好了
     this.loading.set(1)
   }
 
-  /** 先編譯 shader、把全部幾何與貼圖傳到顯示卡：之後走到新的圖塊、轉頭時不會頓一下 */
+  /** 一間房間產生好了：那裡的火、聲音、任務、物件；isLate = 遊戲中才產生的（火慢慢亮起來，幾何排隊傳到顯示卡） */
+  _addRoom(cells, isLate = false) {
+    const own = new Set(cells)
+    const torches = this.dungeon.torches.filter(t => own.has(t.cell))
+    const features = this.dungeon.features.filter(f => own.has(f.cell))
+    const source = ({ position, cell }) => ({ position, cell })
+    if (isLate) {
+      this.torchLights.addTorches(torches)
+      this.uploads.push(...cells.map(cell => this.dungeon.tiles[cell.n - 1]))
+      cells.forEach(cell => this.itemManager.physics.dropTile(cell.n))
+    }
+    const lit = torches.filter(t => t.isLit !== false && !t.isTaken)
+    this.torchSounds.sources.push(...lit.filter(t => !t.name).map(source)) // 牆上點著的火把（有 name 的是篝火、火盆）
+    this.campfireSounds.sources.push(...lit.filter(t => t.name === '篝火' || t.name === '火盆').map(source))
+    if (features.some(f => f.kind === 'hallSound')) this._setWeatherSounds()
+    this.exitSounds.sources.push(...features.filter(f => f.kind === 'moonlight').map(source))
+    if (features.some(f => f.kind === 'moonlight')) this._placeMoon()
+    const rain = features.find(f => f.kind === 'rain')
+    if (rain) this.rain.setArea(this.dungeon.tiles.filter(t => t.cell.isCenter), rain)
+    this.itemManager.placeWaiting()
+    this.quests.addFeatures(features)
+  }
+
+  /**
+   * 邊玩邊產生：每個畫面花幾毫秒，先做看得到的，再沿著洞口由近到遠；全部做好之後做史萊姆的導航網格
+   * 玩家走得比產生還快（快走進還沒好的房間）：那一間馬上做完，寧可頓一下也不要走進空的地方
+   */
+  _stream() {
+    if (!this.stream) return
+    const { dungeon, player } = this
+    const onRoom = cells => this._addRoom(cells, true)
+    if (!dungeon.isComplete) {
+      const near = this.itemManager.physics.ahead
+      ;[[0, 0], [near, 0], [-near, 0], [0, near], [0, -near]].forEach(([dx, dz]) => {
+        const cell = dungeon.getCell(player.position.x + dx, player.position.z + dz)
+        if (cell && !dungeon.isBuilt(cell)) dungeon.finishRoom(cell.room, onRoom)
+      })
+      const budget = !this.isPlaying ? STREAM.menu : this.stream.isSeen ? STREAM.seen : this.intro ? STREAM.intro : STREAM.play
+      dungeon.work(budget, waiting => this._nextRoom(waiting), onRoom)
+      return
+    }
+    // 導航網格：下載好了才做；沒有也沒關係（史萊姆改用 dungeon.soundPath 沿著洞口走）
+    if (!this.stream.nav) {
+      const { stream } = this
+      stream.nav = [][Symbol.iterator]()
+      this.recast.then(recast => {
+        if (recast && this.stream === stream) stream.nav = this.navigation.steps(dungeon, recast)
+        else if (this.stream === stream) this.stream = null
+      })
+      return
+    }
+    const end = performance.now() + 4
+    while (performance.now() < end) {
+      if (!this.stream.nav.next().done) continue
+      if (this.navigation.isReady) this.stream = null
+      return
+    }
+  }
+
+  /** 下一間要產生哪一間：看得到的先（近的優先），再從玩家站的地方沿著洞口一塊一塊往外找 */
+  _nextRoom(waiting) {
+    const { dungeon } = this
+    const { x, z } = this.player.position
+    const far = cell => Math.hypot(cell.x - x, cell.z - z)
+    const [seen] = [...dungeon.visibleCells(x, z, this.settings.fogDensity)].filter(cell => waiting.has(cell.room)).sort((a, b) => far(a) - far(b))
+    this.stream.isSeen = !!seen
+    if (seen) return seen.room
+    const { cells, size, start } = dungeon.layout
+    const queue = [dungeon.getCell(x, z) ?? start]
+    const done = new Set(queue)
+    for (const cell of queue) {
+      if (waiting.has(cell.room)) return cell.room
+      DIRS.filter(d => cell.mask & d.bit).forEach(d => {
+        const next = cells[(cell.j + d.dj) * size + cell.i + d.di]
+        if (!next || done.has(next)) return
+        done.add(next)
+        queue.push(next)
+      })
+    }
+    return waiting.keys().next().value
+  }
+
+  /** 把目前產生好的幾何傳到顯示卡：開始玩、轉頭時不會頓一下（之後產生的由 _tick 一個畫面傳一塊） */
   async _warmUp() {
     this.dungeon.tiles.forEach(({ group }) => (group.visible = true)) // 看不到的圖塊也要傳
     await this.renderer.compileAsync(this.scene, this.camera)
+    this._renderAll()
+    this.itemManager.physics.ensure(this.player.position.x, this.player.position.z, this.itemManager.physics.ahead) // 出發點附近的物理形狀
+  }
+
+  /** 畫一次，不管在不在鏡頭裡 */
+  _renderAll() {
     const culled = []
     this.scene.traverse(obj => {
       if (!obj.frustumCulled) return
@@ -1190,7 +1411,7 @@ class DungeonGame {
       items: onGround.filter(item => QUEST_ITEMS.includes(item.type)).map(at),
       quests: [...slots.filter(s => !s.item).map(s => s.position), ...sources.filter(s => !s.isUsed).map(s => s.position), ...(gate && !gate.isOpen ? [gate.feature.position] : [])],
       marks: this.wallMarks.marks.map(m => m.position),
-      fires: this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
+      fires: this.dungeon.torches.filter(t => ['篝火', '火盆', '燈座'].includes(t.name) && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
       slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z })) : [],
     }
   }
@@ -1213,11 +1434,12 @@ class DungeonGame {
   }
 
   _tick() {
-    if (this.isLoading) return
+    if (this.isLoading || this.isTitle) return
     const elapsed = this.clock.getDelta() // 暫停時也要讀，回來才不會跳一大段
     const delta = this.isPaused ? 0 : Math.min(elapsed, 0.05)
     this.player.update(delta)
     if (this.intro) this._updateIntro(delta)
+    this._stream()
     const isFlying = this.player.isNoclip
     this.itemManager.update(delta, this.isPlaying && !this.isMouseFree && !this.isBagOpen && !this.escapeTime && !isFlying && !this.intro)
     // 夜空只在看得到外面的地方畫（中央大廳、出口、自由視角）：其他地方遠處被霧遮住的圖塊不畫，後面要是霧的顏色，不能露出夜空
@@ -1227,7 +1449,7 @@ class DungeonGame {
     const isThird = this.avatar?.isOn && !isFlying
     if (isThird) this.avatar.updateView(this.isPaused ? 0 : delta)
     const { x: cx, z: cz } = isThird ? this.avatar.view.position : this.camera.position
-    const isOutside = isFlying || [...this.dungeon.visibleCells(cx, cz, 0)].some(cell => cell.isCenter || cell.isExit)
+    const isOutside = isFlying || [...this.dungeon.visibleCells(cx, cz, 0)].some(cell => (cell.isCenter || cell.isExit) && this.dungeon.isBuilt(cell))
     this.sky.visible = isOutside
     const isVisible = isFlying ? this.dungeon.updateVisibility(Infinity, Infinity) : this.dungeon.updateVisibility(cx, cz, isOutside ? 0 : this.scene.fog.density) // 自由視角：全部都畫
     this.torchLights.update(delta, isVisible)
@@ -1269,7 +1491,14 @@ class DungeonGame {
       this.camera.quaternion.copy(this.avatar.view.quaternion)
       this.camera.updateMatrixWorld()
     }
+    // 剛產生好的圖塊：一個畫面傳一塊到顯示卡（畫一次就傳了；在牆後面，看不到）
+    const upload = this.uploads.shift()?.group
+    if (upload) {
+      upload.visible = true
+      upload.children.forEach(mesh => (mesh.frustumCulled = false))
+    }
     this.renderer.render(this.scene, this.camera)
+    upload?.children.forEach(mesh => (mesh.frustumCulled = mesh.name !== 'drops'))
     if (isThird) {
       this.camera.position.copy(this._eye.position)
       this.camera.quaternion.copy(this._eye.quaternion)

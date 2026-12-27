@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { DIRS } from '../dungeon/layout.js'
 import { onSlope, onRect } from '../player/firstPersonController.js'
 import { slimeOutline } from '../items/targetOutline.js'
+import { SoilSpill } from '../items/soilSpill.js'
 
 /**
  * 生怪的規則（main.js 的倒數計時剩 startAt 秒以下才開始）
@@ -17,7 +18,7 @@ const SIZE = { r: 0.48, h: 0.62 } // 史萊姆：跟寶箱差不多大（寬約 
 const SPLASH = { speed: 7.5, pass: 4, spread: 1, gravity: 9.8, fade: 0.8, hit: 0.5 } // speed = 跟丟瓶子（最小力道）一樣；pass = 水經過準心線上多遠的那一點；spread = 散開的倍數
 const POUR = {
   holyWater: { count: 230, color: 0x9fd8ff, size: 0.055, isHoly: true },
-  lifeSoil: { count: 200, color: 0x4a3524, size: 0.07, isHoly: false },
+  lifeSoil: { count: 110, isSoil: true, time: 0.5, spread: 1.7 }, // 一粒一粒的土（soilSpill.js，每一條拋物線好幾粒），比水散、倒得久一點
 }
 const HOP = 0.62 // 跳一下幾秒（壓扁 → 彈起來）
 const NEAR = 1.6 // 離玩家這麼近就停下來（公尺）
@@ -74,7 +75,8 @@ export class Slimes {
       shine: new THREE.MeshBasicMaterial({ color: 0xffffff }),
       blush: new THREE.MeshBasicMaterial({ color: 0xff8fa8, transparent: true, opacity: 0.55 }),
     }
-    this.applyLight?.(this.materials)
+    this.soilMaterial = SoilSpill.createMaterial()
+    this.applyLight?.({ ...this.materials, soil: this.soilMaterial })
     this.geometries = createGeometries()
     this.splashes = [] // 灑聖水的水滴：{ points, drops: { from, to, delay, vel }[], time, slime }
     this.dropMaterial = new THREE.PointsMaterial({ color: 0x9fd8ff, size: 0.055, map: dropTexture(), transparent: true, opacity: 0.9, depthWrite: false }) // 圓的水滴（不是方塊）
@@ -94,7 +96,10 @@ export class Slimes {
       slime.body.geometry.dispose()
     })
     this.list = []
-    this.splashes?.forEach(s => this.group.remove(s.points))
+    this.splashes?.forEach(s => {
+      this.group.remove(s.points)
+      s.dispose?.()
+    })
     this.splashes = []
     this.cooldown = 0
     this.searchTime = 0
@@ -118,7 +123,7 @@ export class Slimes {
       slime.mesh.scale.multiplyScalar(slime.size) // 動畫的伸縮 × 消化後變大的倍數
       return isAlive
     })
-    this.splashes = this.splashes.filter(splash => this._updateSplash(splash, delta))
+    this.splashes = this.splashes.filter(splash => splash instanceof SoilSpill ? this._updateSoil(splash, delta) : this._updateSplash(splash, delta))
     if (!canSpawn) {
       this.status = '這張地圖不生怪'
       return
@@ -127,6 +132,7 @@ export class Slimes {
       this.status = `剩 ${clock(SPAWN.startAt)} 以下開始`
       return
     }
+    if (!this.dungeon.isComplete) return // 遠處的房間還在產生
     const { size, tileSize } = this.dungeon.layout
     const most = Math.round((size * tileSize) / 10) // 整張地圖最多幾隻：地圖一邊每 10 m 一隻（120 m = 12 隻）
     if (this.list.length >= most) {
@@ -157,6 +163,14 @@ export class Slimes {
     const slime = this._spawn(x, z)
     slime.isForced = true
     return slime
+  }
+
+  /** 載入時先編譯 shader 用（main.js 的 _warmUp）：史萊姆、灑出去的水滴與土 */
+  createSamples() {
+    const at = new THREE.Vector3()
+    const soil = new SoilSpill(this.soilMaterial, [{ at, vel: new THREE.Vector3(1, 0, 0), time: 0, start: at, wall: 1 }], null)
+    const drops = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3)), this.dropMaterial)
+    return [createSlime(this.geometries, this.materials), soil.points, drops]
   }
 
   /** 測試用：在玩家前方 distance 公尺（找不到空的地板就近一點、偏一點）生一隻，不管亮度、距離、冷卻；回傳有沒有生出來 */
@@ -219,13 +233,19 @@ export class Slimes {
     const side = new THREE.Vector3(-toward.z, 0, toward.x).normalize()
     const up = new THREE.Vector3().crossVectors(side, toward)
     const drops = Array.from({ length: kind.count }, () => {
-      const spread = () => (Math.random() + Math.random() - 1) * SPLASH.spread // 中間多、旁邊少
+      const spread = () => (Math.random() + Math.random() - 1) * SPLASH.spread * (kind.spread ?? 1) // 中間多、旁邊少
       const vel = toward.clone().addScaledVector(side, spread() * 0.22).addScaledVector(up, spread() * 0.12).normalize()
       vel.multiplyScalar(SPLASH.speed * (0.8 + Math.random() * 0.4))
       const flat = new THREE.Vector3(vel.x, 0, vel.z).normalize()
       const wall = this.rayDistance ? this.rayDistance(from, flat, 12) - 0.08 : Infinity // 這一滴往前多遠會碰到牆
-      return { at: from.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.06, (Math.random() - 0.5) * 0.06, (Math.random() - 0.5) * 0.06)), vel, delay: Math.random() * 0.3, landed: -1, start: from.clone(), wall }
+      return { at: from.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.06, (Math.random() - 0.5) * 0.06, (Math.random() - 0.5) * 0.06)), vel, delay: Math.random() * 0.3, time: kind.time, landed: -1, start: from.clone(), wall }
     })
+    if (kind.isSoil) {
+      const soil = new SoilSpill(this.soilMaterial, drops, this.rayDistance)
+      this.group.add(soil.points)
+      this.splashes.push(soil)
+      return
+    }
     const material = this.dropMaterial.clone()
     material.color.set(kind.color)
     material.size = kind.size
@@ -464,7 +484,14 @@ export class Slimes {
     slime.stomach = []
   }
 
-  /** 灑出去的水滴、土：拋物線往前飛，掉到地上停住；全部落地後淡掉。聖水碰到史萊姆附近就有效 */
+  _updateSoil(soil, delta) {
+    if (soil.update(delta)) return true
+    this.group.remove(soil.points)
+    soil.dispose()
+    return false
+  }
+
+  /** 灑出去的水滴：拋物線往前飛，掉到地上停住；全部落地後淡掉。聖水碰到史萊姆附近就有效 */
   _updateSplash(splash, delta) {
     splash.time += delta
     const pos = splash.points.geometry.attributes.position
