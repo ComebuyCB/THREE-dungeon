@@ -1,10 +1,11 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { gateParts, lecternGlow, LECTERN_SLOTS } from '../dungeon/shrines.js'
+import { gateParts, lecternGlow, LECTERN_SLOTS, BOOK_POSE } from '../dungeon/shrines.js'
 import { createRandom } from '../dungeon/random.js'
 import { chestInside, chestLid, CHEST_SCALE, CHEST_KINDS } from '../dungeon/chest.js'
 import { SHRINE_FRONT } from '../dungeon/monuments.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { chestOutline, poolOutline, soilOutline, bookOutline, meshOutline } from '../items/targetOutline.js'
 import { surfaceOf } from '../items/physics.js'
 import { createMotes } from './motes.js'
 import { EXIT_LINTEL } from '../dungeon/openings.js'
@@ -117,7 +118,7 @@ export class QuestManager {
   /** 可以互動的地方（itemManager.js 用，跟物件一起找對準的是哪一個）；held = 手上物件的種類 */
   getTargets(held) {
     const slots = this.slots.filter(s => !s.item && (s.accepts ?? [s.type]).includes(held))
-    slots.forEach(s => s.accepts && (s.name = `放上${ITEM_TYPES[held].name}`))
+    slots.forEach(s => s.accepts && (s.name = ITEM_TYPES[held].name))
     const sources = this.sources.filter(s => !s.isUsed)
     sources.forEach(s => {
       s.use = held === 'emptyBottle' ? s.fill : null
@@ -173,9 +174,10 @@ export class QuestManager {
     return motes
   }
 
-  _addSource({ position, cell }, { type, name, motes }) {
+  _addSource({ position, cell, matrix }, { type, name, motes }) {
     const source = { type, title: name, name, position, cell, isUsed: false, fills: 0, aim: 0.55, cover: 0.7, motes: this._addMotes(motes, position, cell) }
     const isWater = type === 'holyWater'
+    source.getOutline = () => (isWater ? poolOutline(matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, SHRINE_FRONT))) : soilOutline(position))
     source.fill = {
       name: isWater ? '裝聖水' : '裝土壤',
       time: FILL_TIME,
@@ -216,8 +218,8 @@ export class QuestManager {
       const pose = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(at.x, at.y + 0.008 + ITEM_TYPES[type].bottom, at.z + SHRINE_FRONT))
       return this._addSlot({ kind: 'scholar', type, accepts: FILLED, matrix: pose, cell, name: `放上${ITEM_TYPES[type].name}`, aim: 0.3, cover: 0.35 })
     })
-    // 書本：土壤瓶、聖水瓶都放上去之後，按 E 讀條 LEARN_TIME 秒學會技能（暫時：體力無限、X 彈指點亮火把）
-    const book = { name: '書本', position: position.clone(), cell, aim: 0.35, cover: 0.4 }
+    // 書本：土壤瓶、聖水瓶都放上去之後，按 E 讀條 LEARN_TIME 秒學會技能（暫時：體力無限、X 點亮火把）
+    const book = { name: '書本', position: position.clone(), cell, aim: 0.35, cover: 0.4, getOutline: () => bookOutline(matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, SHRINE_FRONT)), BOOK_POSE) }
     const lectern = { slots, book, glow, motes, isRead: false }
     book.use = {
       name: '學習技能',
@@ -266,7 +268,7 @@ export class QuestManager {
       if (delay >= 0) this.sounds?.gate(length, place)
       else setTimeout(() => this.sounds?.gate(length, place), -delay * 1000) // 延遲 < 0：柵欄先動，聲音晚一點才響
     }
-    gate.target = { name: '鐵柵欄', position: feature.position, aim: 1.7, cover: 2, range: 3.2, use: { name: '打開', time: GATE_TIME, run: open } }
+    gate.target = { name: '鐵柵欄', position: feature.position, aim: 1.7, cover: 2, range: 3.2, getOutline: () => meshOutline(mesh), use: { name: '打開', time: GATE_TIME, run: open } }
     gate.open = open
     this.gate = gate
   }
@@ -327,6 +329,7 @@ export class QuestManager {
       aim: 0.55 * CHEST_SCALE * 0.8 * CHEST_KINDS[kind].stretch[0],
       cover: 0.6 * CHEST_SCALE * CHEST_KINDS[kind].stretch[0],
       range: 3.5,
+      getOutline: () => chestOutline(kind, feature.matrix),
       use: {
         name: '打開寶箱',
         time: CHEST_TIME,

@@ -1,6 +1,8 @@
 import * as THREE from 'three'
 import { getCaveReverb } from '../audio/caveReverb.js'
 
+const SYNTH = ['pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
+
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
  * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）、寶箱開鎖與打開（unlock、chest）、裝水與裝土（fillWater、fillSoil）、灑出去（pourWater、pourSoil）、點火與熄滅（ignite、extinguish）、
@@ -11,6 +13,17 @@ export class ItemSounds {
     this.ctx = THREE.AudioContext.getContext() // 跟腳步聲、火聲共用
     this.master = this.ctx.createGain()
     this.master.connect(getCaveReverb().input) // 經過洞穴的回音
+    this.levels = {} // 名字 → 這個聲音自己的音量（GainNode）；名字 = 音檔的名字、或 SYNTH
+    this.out = this.master // 合成的聲音現在接到哪裡
+    SYNTH.forEach(name => {
+      const play = this[name]
+      this[name] = (...args) => {
+        const before = this.out
+        this.out = this._level(name)
+        play.apply(this, args)
+        this.out = before
+      }
+    })
     this.buffers = {}
     this.placed = [] // 有位置的聲音（柵欄）：{ panner, position, cell, end }，每個畫面依聽者更新（牆會擋住，沿著能走的路傳過來）
     const loader = new THREE.AudioLoader()
@@ -21,6 +34,11 @@ export class ItemSounds {
 
   setVolume(volume) {
     this.master.gain.value = volume
+  }
+
+  /** 一個聲音自己的音量倍率（設定面板） */
+  setLevel(level, name) {
+    this._level(name).gain.value = level
   }
 
   /** 拔開軟木塞：「啵」 */
@@ -37,7 +55,7 @@ export class ItemSounds {
 
   /**
    * 點著火：「呼」的一聲燒起來，從那個火的位置發出來；音檔還沒載入好就用合成的（呼 + 劈啪幾下）
-   * places = [{ position, cell }]：哪些火（彈指一次點亮好幾個：離聽者最近的 3 個各響一聲，越多個每聲越小）
+   * places = [{ position, cell }]：哪些火（施法一次點亮好幾個：離聽者最近的 3 個各響一聲，越多個每聲越小）
    */
   ignite(places = []) {
     if (this._placed('ignite', 0.7, places)) return
@@ -88,27 +106,30 @@ export class ItemSounds {
    */
   hit(surface, power, isWeapon) {
     if (!this._varied(surface, 0.6 + power * 0.4)) this.knock(power)
-    if (isWeapon && surface !== 'soft') this._varied('blade', 0.2 + power * 0.25)
+    if (isWeapon && surface !== 'soft') this.blade(power)
+  }
+
+  /** 鐵劍打到東西時多的那一聲鐵器聲 */
+  blade(power) {
+    this._varied('blade', 0.2 + power * 0.25)
   }
 
   /**
    * 東西掉到地上、撞到牆：kind = bottle（空瓶）、bottleFull（裝了東西的瓶子）、sword（鐵器聲）、wood（火把、書）
-   * power 0 ~ 1 = 撞得多用力；surface = 撞到什麼（土上 = soft，悶一點）；place = { position, cell }
+   * power 0 ~ 1 = 撞得多用力；surface = 撞到什麼（土上 = soft，悶一點）；place = { position, cell }；scale = 音量再乘多少（輕輕放下的）
    */
-  drop(kind, power, surface, place) {
+  drop(kind, power, surface, place, scale = 1) {
     const isSoft = surface === 'soft'
-    const gain = (0.12 + power * 0.88) * (isSoft ? 0.35 : 1)
+    const gain = (0.12 + power * 0.88) * (isSoft ? 0.35 : 1) * scale
     const play = (name, volume, options) => this._file(name, gain * volume, { place, rate: (0.94 + Math.random() * 0.12) * (isSoft ? 0.9 : 1), ...options })
-    if (kind === 'sword') play('blade', 0.5)
-    else if (kind === 'wood') play('wood', 0.6)
+    if (kind === 'sword') play('blade', 0.5, { level: 'dropSword' })
+    else if (kind === 'wood') play('wood', 0.6, { level: 'dropWood' })
     else play(kind, 0.6, power < 0.4 ? { stopAt: 0.1, fade: 0.05 } : {}) // 輕輕碰到：只留第一下，後面的反彈不要
   }
 
-  /** 彈指：很短很亮的「啪」（皮膚擦過去 + 拍到掌心） */
-  snap() {
-    this._noise({ type: 'bandpass', from: 2600, to: 1800, q: 1.4, length: 0.035, gain: 0.9, attack: 0.05 })
-    this._noise({ type: 'highpass', from: 4500, q: 0.7, length: 0.02, gain: 0.35, attack: 0.1 })
-    this._tone({ from: 1500, to: 900, length: 0.03, gain: 0.08, attack: 0.05 })
+  /** 施法念咒語（約 1 秒）；還沒載入好 = 沒有聲音 */
+  cast() {
+    this._file('cast', 1)
   }
 
   /** 史萊姆跳一下落地：像水滴的「啵」（往上滑的高音）；volume 0 ~ 1（離越遠越小） */
@@ -202,7 +223,20 @@ export class ItemSounds {
     ;[392, 494, 587, 784].forEach((hz, n) => [1, 2].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 1.8, gain: 0.13 / (m * 2 + 1), delay: n * 0.2, attack: 0.04 })))
   }
 
+  /** 試聽有位置的聲音用：聽者旁邊（跟在遊戲裡走到旁邊聽到的一樣大） */
+  nearby() {
+    return this.listener ? { position: this.listener.clone().add(new THREE.Vector3(0, 1, -1)) } : null
+  }
+
   // internal
+
+  _level(name) {
+    if (!this.levels[name]) {
+      this.levels[name] = this.ctx.createGain()
+      this.levels[name].connect(this.master)
+    }
+    return this.levels[name]
+  }
 
   /** 同一個音檔從好幾個地方發出來（最近的 3 個，音量 ÷ √個數）；沒有地方 = 直接播；還沒載入好 = false */
   _placed(name, gain, places) {
@@ -219,8 +253,8 @@ export class ItemSounds {
     return this._file(name, gain, { rate: 0.94 + Math.random() * 0.12 })
   }
 
-  /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的。stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住） */
-  _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null, rate = 1 } = {}) {
+  /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的。stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住）；level = 用哪個聲音的音量倍率（不填 = 音檔的名字） */
+  _file(name, gain = 1, { stopAt = null, fade = 0.4, place = null, rate = 1, level = name } = {}) {
     const buffer = this.buffers[name]
     if (!buffer) return false
     const source = this.ctx.createBufferSource()
@@ -233,9 +267,9 @@ export class ItemSounds {
       const panner = this.ctx.createPanner()
       Object.assign(panner, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 4, rolloffFactor: 1.2, maxDistance: 200 })
       ;['X', 'Y', 'Z'].forEach(k => (panner[`position${k}`].value = place.position[k.toLowerCase()]))
-      source.connect(volume).connect(panner).connect(this.master)
+      source.connect(volume).connect(panner).connect(this._level(level))
       this.placed.push({ panner, position: place.position, cell: place.cell, end: t + buffer.duration + 0.1 })
-    } else source.connect(volume).connect(this.master)
+    } else source.connect(volume).connect(this._level(level))
     source.start(t)
     if (stopAt !== null) {
       volume.gain.setValueAtTime(gain, t + stopAt)
@@ -267,7 +301,7 @@ export class ItemSounds {
     env.gain.setValueAtTime(0.0001, t)
     env.gain.exponentialRampToValueAtTime(gain, t + Math.max(0.003, length * attack))
     env.gain.exponentialRampToValueAtTime(0.0001, t + length)
-    source.connect(filter).connect(env).connect(this.master)
+    source.connect(filter).connect(env).connect(this.out)
     source.start(t, Math.random() * 1.5)
     source.stop(t + length + 0.02)
   }
@@ -282,7 +316,7 @@ export class ItemSounds {
     env.gain.setValueAtTime(0.0001, t)
     env.gain.exponentialRampToValueAtTime(gain, t + Math.max(0.003, length * attack))
     env.gain.exponentialRampToValueAtTime(0.0001, t + length * 1.4)
-    osc.connect(env).connect(this.master)
+    osc.connect(env).connect(this.out)
     osc.start(t)
     osc.stop(t + length * 1.5)
   }

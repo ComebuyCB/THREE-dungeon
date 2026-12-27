@@ -31,7 +31,7 @@ const HALL = 4 // 中央大廳一邊幾塊
 const CORRIDOR_MAX = 4 // 一段走廊（連在一起的走廊格子）最多幾格：房間之間不會繞很遠的路，死路也不會太長
 const ZONE_LONGER = 4 // 「田」字通路（linkZones）開的走廊可以比 CORRIDOR_MAX 多長幾格
 
-/** 這一塊所在房間的全部圖塊（彈指點亮整間房間；走廊 = 自己一塊） */
+/** 這一塊所在房間的全部圖塊（X 點亮整間房間；走廊 = 自己一塊） */
 export function roomOf(cell) {
   return cell.room?.cells ?? [cell]
 }

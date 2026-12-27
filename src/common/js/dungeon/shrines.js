@@ -13,6 +13,9 @@ const TABLE_TOP = 0.96 // 書台桌的桌面高度
 /** 書台桌上放瓶子的位置（離桌子中央；x 負 = 生命土壤、正 = 聖水） */
 export const LECTERN_SLOTS = { lifeSoil: V(-0.52, TABLE_TOP, 0.02), holyWater: V(0.52, TABLE_TOP, 0.02) }
 
+/** 書台桌上的書擺在哪裡（書台桌的座標） */
+export const BOOK_POSE = makeMatrix(V(0, TABLE_TOP + 0.137, -0.005), { x: 0.55 })
+
 /** 打開的書：封面、左右兩疊微微拱起的書頁；書頁朝上（+y），寬 w（x）、高 h（z） */
 export function openBook(w, h) {
   const cover = new THREE.BoxGeometry(w, 0.012, h)

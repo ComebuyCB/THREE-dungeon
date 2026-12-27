@@ -10,6 +10,7 @@ import * as THREE from 'three'
  */
 
 const UV_SCALE = 1 / 3 // 貼圖每 3 公尺重複一次
+const SEAL = 0.045 // 物理的外框每塊放大多少（公尺）：補滿石縫（畫面上的縫 0.02 ~ 0.045），小東西才不會卡進去；只往旁邊放大，石面的位置不變
 const JOINT_DARK = 0.13 // 側面離正面這麼深就幾乎全黑（沒有影子，不壓暗的話火光會照進石縫變成亮線）
 
 export class StoneBatch {
@@ -42,7 +43,7 @@ export class StoneBatch {
    *   wear = 角被磕掉的機率；jointDark = 側面離正面多深就全黑（小 = 石縫比較黑）
    */
   block(matrix, w, h, d, rng, { hasBack = false, open = [], tint = null, moss = null, relief = 1, grid = 0.36, jointDark = JOINT_DARK, wear = 0.4 } = {}) {
-    this.boxes.push({ matrix, w, h, d })
+    this.boxes.push({ matrix, w: w + SEAL, h: h + SEAL, d })
     rng = rng.fork()
     grid *= this.detail
     const r = Math.min(rng.range(0.025, 0.06), w * 0.2, h * 0.2, d * 0.2)

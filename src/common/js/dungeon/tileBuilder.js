@@ -1930,7 +1930,9 @@ export class TileBuilder {
         tries++
         const yaw = rng.range(0, Math.PI * 2)
         if (!place({ ...fire, circles: [{ x: 0, z: 0, r: fire.radius, top: fire.top }] }, x, z, yaw)) return false
-        torches.push({ position: fire.flame.clone().applyMatrix4(makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })), normal: new THREE.Vector3(0, 1, 0), size: 1.9, power: 2, name: isCampfire ? '篝火' : '火盆', isLit: !isCold })
+        const matrix = makeMatrix(new THREE.Vector3(x, 0, z), { y: yaw })
+        torches.push({ shape: { geometries: fire.geometries, flame: fire.flame, yaw }, // 對準時的外框（targetOutline.js）
+          position: fire.flame.clone().applyMatrix4(matrix), normal: new THREE.Vector3(0, 1, 0), size: 1.9, power: 2, name: isCampfire ? '篝火' : '火盆', isLit: !isCold })
         return true
       })
     })

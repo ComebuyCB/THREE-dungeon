@@ -6,6 +6,7 @@ import { Rain } from './dungeon/rain.js'
 import { DungeonBuilder } from './dungeon/dungeonBuilder.js'
 import { createNightSky } from './dungeon/nightSky.js'
 import { getCaveReverb } from './audio/caveReverb.js'
+import { SOUND_LEVELS, levelKey, levelDefaults } from './audio/soundLevels.js'
 import { TorchLights } from './dungeon/torchLights.js'
 import { lightLevelAt } from './dungeon/torchLighting.js'
 import { Slimes, SPAWN } from './monsters/slimes.js'
@@ -13,11 +14,13 @@ import { TorchSounds } from './dungeon/torchSounds.js'
 import { Footsteps } from './player/footsteps.js'
 import { FirstPersonController, onSlope, onRect } from './player/firstPersonController.js'
 import { Minimap } from './ui/minimap.js'
+import { ActionPrompt } from './ui/actionPrompt.js'
+import { SoundMeter } from './ui/soundMeter.js'
 import { SettingsPanel } from './ui/settingsPanel.js'
 import { MenuSettings } from './ui/menuSettings.js'
 import { LoadingScreen, nextFrame } from './ui/loadingScreen.js'
 import { Tutorial } from './ui/tutorial.js'
-import { SnapHand } from './skills/snapHand.js'
+import { CastHand } from './skills/castHand.js'
 import { ColliderDebug } from './debug/colliderDebug.js'
 import { Avatar } from './character/avatar.js'
 import { BagWindow } from './ui/bagWindow.js'
@@ -25,6 +28,7 @@ import { QuestPanel } from './ui/questPanel.js'
 import { ItemManager } from './items/itemManager.js'
 import { Inventory } from './items/inventory.js'
 import { ItemSounds } from './items/itemSounds.js'
+import { ITEM_TYPES } from './items/itemTypes.js'
 import { createItemIcons } from './items/itemIcons.js'
 import { Physics } from './items/physics.js'
 import { QuestManager, GATE_RISE, QUESTS } from './quests/questManager.js'
@@ -35,6 +39,8 @@ import { QUALITY } from './quality.js'
 const ESCAPE_TIME = 5
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
 // 快抬到平視時（turn 之後）轉向房間正中央；拿出 1 號火把花 drawTime 秒，剛好在可以動的那一刻（定點前 early 秒）拿好；開場時快捷列沒有選任何一格
+const AIM_RANGE = 60 // 左下角的準心距離最遠量幾公尺
+const SURFACE_NAMES = { stone: '石頭', wood: '木頭', metal: '金屬', soft: '泥土' } // 準心對到場景的什麼
 const SKILL_COOLDOWN = 10 // 技能用過之後幾秒才能再用
 const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 0.5, early: 0.1 }
 
@@ -59,7 +65,7 @@ class DungeonGame {
       minimapEl: '#minimap',
       infoEl: '.js-hud-info',
       promptEl: '.js-prompt',
-      holdEl: '.js-hold', // 按住滑鼠的讀條
+      ringEl: '.js-ring', // 準心周圍的圓圈讀條
       aimEl: '.js-aim',
       staminaEl: '.js-stamina',
       timerEl: '.js-timer',
@@ -77,6 +83,7 @@ class DungeonGame {
       bottleSoundUrls: { fillWater: './src/sound/item/water_fill.wav', fillSoil: './src/sound/item/soil_fill.wav', pourWater: './src/sound/item/water_pour.wav', pourSoil: './src/sound/item/soil_pour.wav' },
       dropSoundUrls: { bottle: './src/sound/hit/bottle.wav', bottleFull: './src/sound/hit/bottle_full.wav' }, // 空瓶、裝了東西的瓶子掉到地上（劍、火把、書用 hitSoundUrls 的）
       torchSoundUrls: { ignite: './src/sound/item/torch_ignite.wav', extinguish: './src/sound/item/torch_extinguish.wav' }, // 點燃、熄滅（火把、篝火；null = 用合成的）
+      castSoundUrl: './src/sound/item/spell_cast.wav', // 施法（X 點亮）念咒語的聲音（null = 沒有）
       // 揮擊打到石頭、木頭、金屬（每次音高微微不同）；blade = 劍打到東西時再加上的鐵器聲
       hitSoundUrls: Object.fromEntries(['stone', 'wood', 'metal', 'blade'].map(name => [name, `./src/sound/hit/${name}_1.wav`])),
       hallSoundUrl: './src/sound/ambient/rainfall.mp3', // 中央大廳（大樹）的雨聲，從破洞傳下來（下雨天才有；null = 沒有）
@@ -109,13 +116,13 @@ class DungeonGame {
         quality: 'high', // 畫質：low / mid / high（選單「設定」裡切換，見 quality.js）
         exposure: 1.4, // 整體亮度（tone mapping 曝光）
         surfaceBrightness: 1.5, // 牆、地板、石頭的顏色亮度倍率
-        fov: 75, // 視野角度
+        fov: 70, // 視野角度
         mossAmount: 0.9, // 青苔多寡（0 = 沒有）
         mossColor: '#263a16',
-        grimeAmount: 0.8, // 髒污、水痕多寡（0 = 沒有）
+        grimeAmount: 0.6, // 髒污、水痕多寡（0 = 沒有）
         showMinimap: true,
         showBody: true, // 第一人稱看得到自己的身體（手、腳）
-        ambientIntensity: 1.2, // 環境光：沒有火把的地方也看得到輪廓
+        ambientIntensity: 1.4, // 環境光：沒有火把的地方也看得到輪廓
         timeLimit: 10, // 倒數計時：每座地下城幾分鐘（正上方；最後 3 分鐘變色、最後 1 分鐘閃爍；設定面板「倒數計時」可以直接跳到某個時間）
         moonIntensity: 30, // 出口洞口照進來的月光（淡藍色；0 = 沒有）
         brightness: 1, // 選單「設定」的亮度（0.5 ~ 2）：環境光、整體亮度、牆面亮度一起調（見 applySettings）
@@ -129,7 +136,9 @@ class DungeonGame {
         torchColor: '#ffa25a',
         flameScale: 1,
         volume: 1, // 總音量（選單「設定」的音量，0 ~ 1），乘在全部聲音上
-        fireVolume: 1, // 火聲音量倍率（0 = 靜音）
+        soundBoost: 6, // 整體放大（dB）：全部的聲音一起，太大聲的瞬間會自動壓低，不會破音（masterOutput.js）
+        ...levelDefaults(), // 每個聲音各自的音量倍率：sound_torch、sound_chest…（預設值在 soundLevels.js）
+        showSoundMeter: true, // 右下角的音量計（除錯：調整各個聲音的大小時看）
         reverb: 0.35, // 回音強度（0 = 沒有回音）：洞穴的回音，全部的聲音（腳步、物件、火）一起套用
         // 移動：走路 / 跑步（Shift）/ 蹲走（C）各自的速度、每秒步數、腳步音量
         walkSpeed: 3.5,
@@ -137,23 +146,23 @@ class DungeonGame {
         walkStepVolume: 1,
         runSpeed: 7,
         runStepRate: 3.5,
-        runStepVolume: 1.25,
+        runStepVolume: 1.45, // 跑步的悶響比較少（stepThumpRun），要調高才會比走路大聲
         crouchSpeedScale: 0.55, // 走路速度的倍率
         crouchStepRate: 1.5,
-        crouchStepVolume: 0.5,
+        crouchStepVolume: 0.6,
         eyeHeight: 1.8,
         crouchEyeHeight: 1.4, // 蹲著慢走（C）時的眼睛高度（公尺）
         stepHeight: 1, // 可以走上去的石頭高度（公尺）；更高的會擋住
         mouseSpeed: 1, // 滑鼠靈敏度倍率（選單「設定」）
         bobAmount: 0.03, // 走路時鏡頭上下晃的幅度（公尺）
         swayAmount: 0.01, // 走路時鏡頭左右擺的幅度（公尺）
-        stepVolume: 0.75, // 腳步聲總音量（0 = 靜音）
+        stepVolume: 1.39, // 腳步聲總音量（0 = 靜音）
         gateRiseTime: 3.6, // 出口鐵柵欄：拉上去花幾秒
         gateHeight: 3.6, // 出口鐵柵欄：升多高（m）
         gateDelay: 0, // 出口鐵柵欄：開門聲先響，過幾秒柵欄才開始動（負的 = 柵欄先動，聲音晚響）
         // 腳步聲微調（footsteps.js 的 STEP_TUNE）：石板、土
-        stepStoneThump: 0.6,
-        stepStoneBody: 0.16,
+        stepStoneThump: 0.35,
+        stepStoneBody: 0.06, // 低音「咚」：太大會震，咚咚咚的
         stepStonePitch: 70,
         stepStoneTail: 1.5,
         stepSoilThump: 0.5,
@@ -196,8 +205,7 @@ class DungeonGame {
     this.timerEl = document.querySelector(def.timerEl)
     this.timeLeft = 0
     this.infoEl = document.querySelector(def.infoEl)
-    this.promptEl = document.querySelector(def.promptEl)
-    this.holdEl = document.querySelector(def.holdEl)
+    this.prompt = new ActionPrompt({ promptEl: document.querySelector(def.promptEl), ringEl: document.querySelector(def.ringEl), aimEl: this.aimEl })
     this.qualityEl = document.querySelector(def.qualityEl)
 
     // 4. setup runtime state
@@ -226,7 +234,7 @@ class DungeonGame {
   }
 
   async init() {
-    this.renderer = new THREE.WebGLRenderer({ antialias: this.settings.quality !== 'low' }) // 反鋸齒只能在建立時決定
+    this.renderer = new THREE.WebGLRenderer({ antialias: this.settings.quality !== 'low', stencil: true }) // 反鋸齒只能在建立時決定；stencil = 互動的外框用（targetOutline.js）
     this.renderer.setSize(window.innerWidth, window.innerHeight)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.stageEl.appendChild(this.renderer.domElement)
@@ -258,13 +266,14 @@ class DungeonGame {
     this.wallMarks = new WallMarks({ scene: this.scene, dungeon: this.dungeon }) // 按 F 在牆上、地上刻記號
     this.torchLights.applyTo({ mark: this.wallMarks.material })
     // 雨聲：樹根周圍、樹冠周圍好幾個地方一起發聲（不是一個點很大聲）；出口外面的聲音：要走到出口的樓梯附近才聽得到
-    this.hallSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.hallSoundUrl, range: 24, refDistance: 2.5, maxCount: 8, volume: 0.2 })
-    this.exitSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.exitSoundUrl, range: 14, refDistance: 2.5, maxCount: 1, volume: 0.6 })
+    this.hallSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.hallSoundUrl, range: 24, refDistance: 2.5, maxCount: 8, volume: 1 }) // 音檔本身很小聲
+    this.exitSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.exitSoundUrl, range: 14, refDistance: 2.5, maxCount: 1, volume: 1.8 })
     const paths = (from, to, cell) => this.dungeon.soundPath(from, to, cell) // 牆會擋住聲音：沿著能走的路、從洞口傳過來
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => (sounds.paths = paths))
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
+    this.soundMeter = new SoundMeter(document.querySelector('.js-sound'))
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls, ...this.dropSoundUrls } })
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, cast: this.castSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls, ...this.dropSoundUrls } })
     this.itemSounds.rustle = () => this.footsteps.rustle() // 裝土壤：跟走在土上一樣的沙沙聲
     this.player = new FirstPersonController({
       onStep: step => this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) }), // 踩在土上：沙沙聲
@@ -309,22 +318,13 @@ class DungeonGame {
         this.torchSounds.removeSource(torch.position)
       },
       onChange: () => this.bagWindow?.render(),
-      onTarget: (name, isUsable) => {
-        if (name) this.promptEl.textContent = name
-        this.promptEl.classList.toggle('is_hide', !name)
-        this.promptEl.classList.toggle('is_dim', !isUsable) // 現在不能互動：淡一點
-      },
+      onNoise: (item, isLoud) => this.slimes.hear(item, isLoud), // 丟東西的聲音引開史萊姆
+      onTarget: (name, actions) => this.prompt.setTarget(name, actions),
       onNear: near => {
         this.aimEl.classList.toggle('is_near', near === 'near')
         this.aimEl.classList.toggle('is_seen', near === 'seen')
       },
-      onHold: (ratio, name, mark = 0) => {
-        this.holdEl.classList.toggle('is_on', !!name)
-        if (name) this.holdEl.firstElementChild.textContent = name
-        this.holdEl.lastElementChild.style.setProperty('--ratio', ratio)
-        this.holdEl.lastElementChild.style.setProperty('--mark', mark)
-        this.holdEl.classList.toggle('is_ready', mark > 0 && ratio >= mark)
-      },
+      onHold: (ratio, name, key) => this.prompt.setHold(ratio, name, key),
       onAction: name => {
         this.tutorial.complete(name === 'swap' ? 'pick' : name) // 背包滿了、跟手上的交換也算撿起來
         if (name === 'drink' && this.stats) this.stats.drinks++ // 結算：喝了幾瓶
@@ -332,13 +332,12 @@ class DungeonGame {
     })
     this.questPanel = new QuestPanel()
     // 史萊姆（monsters/slimes.js）：倒數剩 7:00 以下，在夠暗、離玩家 20 m 以外的地方從地板竄出來
-    // 彈指（讀過書台桌上的書才會）：左手彈一下，點亮這一塊所有的火把
-    this.snapHand = new SnapHand({
+    // 點亮（X；讀過書台桌上的書才會）：舉高右手念咒語，1 秒後點亮這一間所有的火把
+    this.castHand = new CastHand({
       scene: this.scene,
       camera: this.camera,
-      applyLight: materials => this.torchLights.applyTo(materials),
-      onSnap: () => {
-        this.itemSounds.snap()
+      itemManager: this.itemManager,
+      onCast: () => {
         const cell = this.dungeon.getCell(this.player.position.x, this.player.position.z)
         if (cell) this.itemManager.igniteCell(cell)
       },
@@ -360,7 +359,7 @@ class DungeonGame {
       onCleanse: () => this.tutorial.complete('cleanse'),
     })
     // 第三人稱的人物（V 切換）：程式做的探險修士
-    this.avatar = new Avatar({ scene: this.scene, camera: this.camera, player: this.player, itemManager: this.itemManager, snapHand: this.snapHand, applyLight: materials => this.torchLights.applyTo(materials), rayDistance: (from, direction, max) => this.itemManager.physics.distance(from, direction, max) })
+    this.avatar = new Avatar({ scene: this.scene, camera: this.camera, player: this.player, itemManager: this.itemManager, castHand: this.castHand, applyLight: materials => this.torchLights.applyTo(materials), rayDistance: (from, direction, max) => this.itemManager.physics.distance(from, direction, max) })
     this.itemManager.avatar = this.avatar
     // 除錯：碰撞框（設定面板「碰撞框（除錯）」開關）
     this.colliderDebug = new ColliderDebug({ scene: this.scene, dungeon: this.dungeon, player: this.player, slimes: this.slimes, physics: () => this.itemManager.physics })
@@ -383,7 +382,7 @@ class DungeonGame {
       onPage: title => {
         // 對抗：史萊姆固定出現在出口房、柵欄前面那一塊正中央（柵欄裡面，不是樓梯那邊）
         if (title !== '對抗' || this.slimes.list.length) return
-        if (!this.inventory.slots.some(item => item?.type === 'holyWater')) this.itemManager.giveItem('holyWater') // 不用再去裝一次聖水
+        if (![...this.inventory.slots, this.inventory.left].some(item => item?.type === 'holyWater')) this.itemManager.giveItem('holyWater') // 不用再去裝一次聖水
         const { exit, cells } = this.dungeon.layout
         const next = d => cells.find(c => c.i === exit.i + d.di && c.j === exit.j + d.dj)
         const room = DIRS.filter(d => exit.mask & d.bit).map(next).find(c => c?.room?.kind === 'exit')
@@ -437,14 +436,19 @@ class DungeonGame {
     })
     // 遊戲中點畫面：還沒鎖定滑鼠就鎖定；已經鎖定 = 右鍵使用手上的物件；左鍵攻擊（點一下揮擊、按住蓄力丟出）
     this.renderer.domElement.addEventListener('mousedown', e => {
+      if (e.button === 1) e.preventDefault() // 中鍵：不要變成瀏覽器的自動捲動
       if (!this.isPlaying) return
       if (!this.player.isLocked) {
         if (e.button === 0) this.player.lock()
       } else if (this.escapeTime || this.intro) return // 逃生後、開場動畫：不能用手上的東西
-      else if (e.button === 0) this.itemManager.startThrow()
+      else if (e.button === 0) {
+        this._showAim(true)
+        this.itemManager.startThrow()
+      } else if (e.button === 1) this.itemManager.switchHands()
       else if (e.button === 2) this.itemManager.press()
     })
     document.addEventListener('mouseup', e => {
+      if (e.button === 0) this._showAim(false)
       if (e.button === 0 || e.button === 2) this.itemManager.letGo(e.button === 0)
     })
     // 滾輪：切換手上的物件（觸控板的捲動量很小，累積夠了才算一格）
@@ -499,7 +503,7 @@ class DungeonGame {
       if (e.code === 'KeyQ') this.itemManager.release(true)
       if (e.code === 'KeyE') this.itemManager.interact()
       if (e.code === 'KeyF' && this.wallMarks.carve(this.camera)) this.itemSounds.scratch()
-      if (e.code === 'KeyX') this._useSkill('snap')
+      if (e.code === 'KeyX') this._useSkill('light')
       if (e.code === 'KeyV' && !e.repeat) this.toggleView()
       if (hotkey >= 0) this.itemManager.select(hotkey)
     })
@@ -589,22 +593,84 @@ class DungeonGame {
     const { total, count, nearest } = this._lightInfo(point)
     this.lightLevel = total
     const live = this.slimes.list.filter(s => s.state === 'live').length
-    el.textContent = isFlying ? '' : `亮度 ${total.toFixed(2)}（火 ${count} 支${count ? `，最近 ${nearest.toFixed(1)} m` : ''}）　環境光 ${this.ambientLight.intensity.toFixed(2)}\n史萊姆 ${live} 隻：${this.slimes.status}`
+    el.textContent = `${this._aimText()}\n` + (isFlying ? '' : `亮度 ${total.toFixed(2)}（火 ${count} 支${count ? `，最近 ${nearest.toFixed(1)} m` : ''}）　環境光 ${this.ambientLight.intensity.toFixed(2)}\n史萊姆 ${live} 隻：${this.slimes.status}`)
   }
 
-  /** 讀了書台桌上的書：學會技能（暫時的內容）：體力無限、X 彈指點亮這一塊所有的火把 */
+  /** 除錯：從眼睛沿著準心直直打出去（像雷射測距），碰到的第一個東西有多遠、是什麼（場景的 = 材質） */
+  _aimText() {
+    const { camera, itemManager } = this
+    const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion)
+    let distance = AIM_RANGE
+    let name = ''
+    const scene = itemManager.physics.probe(camera.position, direction, distance)
+    if (scene === undefined) return this._aimLast ?? '準心距離 …' // 遠處的形狀還沒建好：先留著上次的
+    if (scene) {
+      const item = scene.body && itemManager.items.find(item => item.body === scene.body)
+      distance = scene.distance
+      name = item ? ITEM_TYPES[item.type].name : SURFACE_NAMES[scene.surface] ?? '石頭'
+    }
+    const moving = this.quests.hitMoving(camera.position, direction, distance) // 鐵柵欄、寶箱蓋子
+    if (moving) {
+      distance = moving.distance
+      name = SURFACE_NAMES[moving.surface] ?? '石頭'
+    }
+    const ray = new THREE.Raycaster(camera.position, direction, 0, distance)
+    this.slimes.list.forEach(({ body }) => {
+      const hit = ray.intersectObject(body, false)[0]
+      if (!hit || hit.distance >= distance) return
+      distance = hit.distance
+      name = '史萊姆'
+    })
+    // 沒有物理形狀的：牆上的火把、插著 / 放在雕像手上 / 史萊姆肚子裡的物件：直接對模型量
+    const isAimed = position => ray.ray.distanceSqToPoint(position) < 0.7 ** 2 && position.distanceTo(camera.position) < distance + 0.7
+    const aimMesh = (mesh, label) => {
+      const hit = ray.intersectObject(mesh, true).find(hit => hit.object.name !== 'outline' && hit.object.visible)
+      if (!hit || hit.distance >= distance) return
+      distance = hit.distance
+      name = label
+    }
+    itemManager.items.filter(item => !item.body && item.object.parent && !itemManager.isInHand(item) && isAimed(item.object.position)).forEach(item => aimMesh(item.object, ITEM_TYPES[item.type].name))
+    this.dungeon.torches.filter(torch => torch.prop && !torch.isTaken && isAimed(torch.position)).forEach(torch => {
+      torch.prop.geometries.forEach(([, geometry]) => {
+        this._aimMesh ??= new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }))
+        this._aimMesh.geometry = geometry
+        this._aimMesh.matrixWorld.copy(torch.matrix)
+        aimMesh(this._aimMesh, torch.isLit ? '火把' : '火把（熄滅）')
+      })
+    })
+    // 火焰沒有實體，但對著火看也算對到它（當成一根直立的柱子）
+    this.dungeon.torches.filter(torch => torch.isLit && !torch.isTaken).forEach(torch => {
+      const size = torch.size ?? 1
+      const near = new THREE.Vector3()
+      if (ray.ray.distanceSqToSegment(torch.position, torch.position.clone().setY(torch.position.y + 0.4 * size), near) > (0.08 * size) ** 2) return
+      const away = near.distanceTo(camera.position)
+      if (away >= distance) return
+      distance = away
+      name = torch.name ?? '火把'
+    })
+    // 場景裡可以互動的（篝火、火盆、寶箱、柵欄、水池…）：打到的點在它附近，就寫它的名字
+    if (Object.values(SURFACE_NAMES).includes(name)) {
+      const at = ray.ray.at(distance, new THREE.Vector3())
+      const { gate } = this.quests
+      const places = [...this.dungeon.torches.filter(torch => !torch.prop), ...this.quests.getTargets(itemManager.held?.type).filter(target => !target.ghost && !target.isCreature)]
+      name = places.find(({ position, name }) => name && Math.hypot(position.x - at.x, position.z - at.z) < (position === gate?.target.position ? 1.6 : 0.7) && Math.abs(position.y - at.y) < 1.2 && at.y > 0.04)?.name ?? name
+    }
+    return (this._aimLast = name ? `準心距離 ${distance.toFixed(2)} m（${name}）` : `準心距離 超過 ${AIM_RANGE} m`)
+  }
+
+  /** 讀了書台桌上的書：學會技能（暫時的內容）：體力無限、X 點亮這一間所有的火把 */
   learn() {
-    this.learnSnap()
+    this.learnLight()
     this.player.isTireless = true
     this.itemSounds.chime()
-    this.showToast('學會了新的技能！\n體力無限：可以一直跑步\nX：彈指，點亮這一區所有的火把')
+    this.showToast('學會了新的技能！\n體力無限：可以一直跑步\nX：念咒語，點亮這一區所有的火把')
   }
 
-  /** 學會彈指（X）；isCast = 馬上彈一下，不管冷卻（設定面板測試用） */
-  learnSnap(isCast = false) {
-    this.skills.snap = { key: 'X', name: '彈指', cooldown: SKILL_COOLDOWN, time: 0 }
+  /** 學會點亮（X）；isCast = 馬上用一次，不管冷卻（設定面板測試用） */
+  learnLight(isCast = false) {
+    this.skills.light = { key: 'X', name: '點亮', cooldown: SKILL_COOLDOWN, time: 0 }
     this._renderSkills()
-    if (isCast) this._useSkill('snap')
+    if (isCast) this._useSkill('light')
   }
 
   /**
@@ -698,11 +764,12 @@ class DungeonGame {
     this.avatar.isOn = !this.avatar.isOn
   }
 
-  /** 用技能（學會了、沒在冷卻）：彈指 = 左手彈一下，點亮這一塊所有的火把 */
+  /** 用技能（學會了、沒在冷卻、手上沒在做別的事）：點亮 = 舉高右手念咒語，1 秒後點亮這一間所有的火把 */
   _useSkill(id) {
     const skill = this.skills[id]
-    if (!skill || skill.time > 0 || !this.snapHand.play()) return
+    if (!skill || skill.time > 0 || this.itemManager.isBusy || !this.castHand.play()) return
     skill.time = skill.cooldown
+    this.itemSounds.cast()
   }
 
   /** 快捷列左邊的技能欄：[按鍵 名稱]；冷卻中變暗、倒數秒數 */
@@ -817,11 +884,21 @@ class DungeonGame {
   }
 
   /** 設定頁放開音量滑桿：踩一步試聽大小聲；選單裡聲音是停住的，先播一下再停 */
-  async previewVolume() {
+  previewVolume() {
+    return this._preview(() => this.footsteps.step({ mode: 'walk' }), 0.8)
+  }
+
+  /** 設定面板：試聽一個聲音（name = SOUND_LEVELS 的名字）；環境音沒有試聽 */
+  previewSound(name) {
+    const { play } = SOUND_LEVELS[name]
+    return play && this._preview(() => play(this.itemSounds), 4)
+  }
+
+  async _preview(play, seconds) {
     await this.torchSounds.resume()
-    this.footsteps.step({ mode: 'walk' })
+    play()
     clearTimeout(this.previewTimer)
-    this.previewTimer = setTimeout(() => this._updateSound(), 800)
+    this.previewTimer = setTimeout(() => this._updateSound(), seconds * 1000)
   }
 
   /** Esc：開關選單（滑鼠鎖定時按 Esc 由瀏覽器解除鎖定 → onLockChange 打開選單，同一次按鍵不要又關掉） */
@@ -878,8 +955,12 @@ class DungeonGame {
     this.scene.fog.density = s.fogDensity
     this.scene.background.set(s.fogColor)
     this.torchLights.configure({ intensity: s.torchIntensity, distance: s.torchDistance, decay: s.torchDecay, color: s.torchColor, flameScale: s.flameScale })
-    this.torchSounds.setMaster(s.fireVolume * s.volume)
+    this.torchSounds.setMaster(s.volume)
+    const loops = { torch: this.torchSounds, campfire: this.campfireSounds, rain: this.hallSounds, outside: this.exitSounds, torchHeld: { setLevel: level => (this.heldTorchLevel = level) } }
+    Object.keys(SOUND_LEVELS).forEach(name => (loops[name] ?? this.itemSounds).setLevel(s[levelKey(name)], name))
     getCaveReverb().setAmount(s.reverb)
+    getCaveReverb().master.setBoost(s.soundBoost)
+    this.soundMeter.el.hidden = !s.showSoundMeter
     Object.assign(this.player, { walkSpeed: s.walkSpeed, runSpeed: s.runSpeed, eyeHeight: s.eyeHeight, stepHeight: s.stepHeight, crouchEyeHeight: s.crouchEyeHeight, jumpHeight: s.jumpHeight, crouchSpeedScale: s.crouchSpeedScale, walkStepRate: s.walkStepRate, runStepRate: s.runStepRate, crouchStepRate: s.crouchStepRate, sensitivity: 0.0022 * s.mouseSpeed })
     this.player.bob.amount = s.bobAmount
     this.player.bob.sway = s.swayAmount
@@ -948,6 +1029,13 @@ class DungeonGame {
   _closeAsk() {
     this.isAsking = false
     this.startScreenEl.classList.remove('is_asking')
+  }
+
+  /** 準心：按著左鍵（攻擊、蓄力投擲）時變白色，放開後再留 0.4 秒 */
+  _showAim(isOn) {
+    clearTimeout(this.aimTimer)
+    if (isOn) this.aimEl.classList.add('is_aiming')
+    else this.aimTimer = setTimeout(() => this.aimEl.classList.remove('is_aiming'), 400)
   }
 
   /** 依目前狀態（選單、遊戲中、Alt 放開滑鼠）更新畫面與玩家控制 */
@@ -1022,6 +1110,7 @@ class DungeonGame {
     this.timerEl.classList.toggle('is_hide', isTutorial)
     this.isTutorialMap = isTutorial
     this.slimes?.reset()
+    this.castHand.stop()
     this.skills = {} // 學會的技能（讀書台桌上的書）：名稱 → { key, name, cooldown, time = 剩下的冷卻秒數 }；每座新的地下城重新學
     this.player.isTireless = false
     this._renderSkills()
@@ -1145,7 +1234,8 @@ class DungeonGame {
     WATER_UNIFORMS.time.value += delta // 水滴、雨
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
-    this.snapHand.update(this.isPlaying ? delta : 0)
+    this.castHand.update(this.isPlaying ? delta : 0)
+    this.itemManager.castLift = this.castHand.lift
     this.colliderDebug?.update(delta)
     this.avatar?.update(this.isPaused ? 0 : delta)
     if (this.isPlaying) this._updateSkills(delta)
@@ -1153,11 +1243,14 @@ class DungeonGame {
     this._updateStamina()
     if (!this.isTimerStarted && this.isPlaying && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isTimerStarted = true
     this._updateTimer(this.isPlaying && this.isTimerStarted && !this.escapeTime ? delta : 0)
-    this.torchSounds.update(this.camera.position, this.itemManager.items.filter(item => item.fire).map(item => item.fire))
+    const burning = this.itemManager.items.filter(item => item.fire)
+    burning.forEach(item => (item.fire.soundScale = this.itemManager.isInHand(item) ? this.heldTorchLevel : 1)) // 拿在手上的小聲一點；丟出去、插回牆上就恢復
+    this.torchSounds.update(this.camera.position, burning.map(item => item.fire))
     this.itemSounds.update(this.camera.position, (from, to, cell) => this.dungeon.soundPath(from, to, cell)) // 柵欄的聲音：牆會擋住
     this.campfireSounds.update(this.camera.position)
     this.hallSounds.update(this.camera.position)
     this.exitSounds.update(this.camera.position)
+    this.soundMeter.update()
     const feet = this.player.position
     this.rain.update(delta, isFlying ? null : { x: feet.x, z: feet.z, bottom: feet.y, top: this.camera.position.y + 0.15, radius: this.player.radius })
     this.tutorial.update(delta)

@@ -7,7 +7,7 @@ import { getCaveReverb } from '../audio/caveReverb.js'
  * - 土：thump = 悶響音量（土上沒有石板的聲音）、tail 同上；rustle = 沙沙聲音量倍率、rustlePitch = 沙沙聲音高倍率
  */
 export const STEP_TUNE = {
-  stone: { thump: 0.6, body: 0.16, pitch: 70, tail: 1.5 },
+  stone: { thump: 0.35, body: 0.06, pitch: 70, tail: 1.5 },
   soil: { thump: 0.5, tail: 1, rustle: 0.75, rustlePitch: 1 },
   thump: { walk: 1, run: 0.6, crouch: 0.5 }, // 悶響（石板、土都是）依移動方式再乘的倍率：跑步一踩就走、蹲走躡手躡腳，都比較沒有踏實的悶響（跑步整體還是比較大聲：levels）
 }
