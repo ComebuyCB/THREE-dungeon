@@ -17,9 +17,9 @@ const MOUND = 0.13 // 每座墳再隆起多少
  * @param {number[][]} slabs 拿掉的石板 [x0, x1, z0, z1][]
  * @param {{ x: number, z: number, yaw: number }[]} graves 墓碑的位置與朝向（墳在碑的前面）
  * @param {((x: number, z: number) => number) | null} hill 再往上堆多高（中央大廳的大樹：越靠樹越高）
- * @returns {{ geometries: THREE.BufferGeometry[], hulls: Float32Array[] }} 幾何（材質 dirt）與物理形狀
+ * @returns {{ geometries: THREE.BufferGeometry[], hulls: Float32Array[] }} 幾何（材質 dirt）與物理形狀；整塊都是土的約 100 ms，中間停好幾下（yield），可以分好幾個畫面做
  */
-export function soilGeometry(slabs, graves, rng, hill = null) {
+export function* soilSteps(slabs, graves, rng, hill = null) {
   const x0 = Math.min(...slabs.map(s => s[0])) - SPREAD
   const x1 = Math.max(...slabs.map(s => s[1])) + SPREAD
   const z0 = Math.min(...slabs.map(s => s[2])) - SPREAD
@@ -33,7 +33,10 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
   // 1. 每個格點離邊緣多遠（先往右下、再往左上各掃一次）
   const row = nx + 1
   const far = new Float32Array(row * (nz + 1))
-  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) far[j * row + i] = isInside(xAt(i), zAt(j)) ? 9 : -1
+  for (let j = 0; j <= nz; j++) {
+    for (let i = 0; i <= nx; i++) far[j * row + i] = isInside(xAt(i), zAt(j)) ? 9 : -1
+    if (j % 32 === 31) yield
+  }
   const spread = (i, j, steps) => {
     const k = j * row + i
     if (far[k] < 0) return
@@ -44,7 +47,9 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
     })
   }
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) spread(i, j, [[-1, 0, 1], [0, -1, 1], [-1, -1, 1.41], [1, -1, 1.41]])
+  yield
   for (let j = nz; j >= 0; j--) for (let i = nx; i >= 0; i--) spread(i, j, [[1, 0, 1], [0, 1, 1], [1, 1, 1.41], [-1, 1, 1.41]])
+  yield
 
   // 2. 高度：邊緣比石板低一點，往內隆起；每座墳一個長條的小丘，碑腳也堆著土
   const waves = Array.from({ length: 6 }, () => [rng.range(-9, 9), rng.range(-9, 9), rng.range(0, 6)])
@@ -76,6 +81,7 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
       positions.push(x, heightAt(x, z, far[k]) + (far[k] > 0 ? rng.range(-0.006, 0.006) : 0), z)
       shades.push((0.55 + 0.35 * smoothstep(far[k], 0, 0.3)) * (0.95 + bump(x * 1.7, z * 1.7) * 0.4))
     }
+    if (j % 12 === 11) yield
   }
   for (let j = 0; j < nz; j++) {
     for (let i = 0; i < nx; i++) {
@@ -87,11 +93,13 @@ export function soilGeometry(slabs, graves, rng, hill = null) {
   ground.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   ground.setAttribute('shade', new THREE.Float32BufferAttribute(shades, 1))
   ground.setIndex(indices)
+  yield
   const geometries = [solid(ground, { isSmooth: true })]
 
   // 4. 土塊：土面上、墳上，也散到旁邊的石板上（越遠越少、越小）
   const area = slabs.reduce((sum, s) => sum + (s[1] - s[0]) * (s[3] - s[2]), 0)
   for (let k = Math.round(area * 26); k > 0; k--) {
+    if (k % 50 === 0) yield
     const x = rng.range(x0 - 0.4, x1 + 0.4)
     const z = rng.range(z0 - 0.4, z1 + 0.4)
     const isOn = isInside(x, z)

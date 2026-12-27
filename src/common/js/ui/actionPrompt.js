@@ -14,9 +14,9 @@ const KEYS = {
 const cancelOf = key => key === '長按右鍵' ? { key: '右鍵', name: '放開取消' } : { key: key === '長按左鍵' ? '右鍵' : key, name: '取消' }
 
 /**
- * ActionPrompt：準心周圍的提示
+ * ActionPrompt：準心周圍的提示（平常在準心下面置中；讀條時圓圈右邊 = 正在做的事，下面 = 怎麼取消）
  * - 圓圈讀條：正在讀條（點燃、喝藥水、裝水…）、蓄力投擲時，繞著準心轉一圈
- * - 名稱：對準的東西（金色）
+ * - 名稱：對準的東西（金色）；正在讀條時換成正在做的事（白色，例如「熄滅」）
  * - 行為：名稱下面，[E] 拾取　[右鍵] 點燃（現在能做的才有，不能互動 = 只有名稱）；滑鼠用圖示。正在讀條時只剩怎麼取消（[E] 取消）
  */
 export class ActionPrompt {
@@ -55,6 +55,7 @@ export class ActionPrompt {
     const list = active ? [cancelOf(active.key)] : actions
     this.el.classList.toggle('is_hide', !name && !list.length)
     if (!name && !list.length) return // 淡出時文字留著
+    this.el.classList.toggle('is_active', !!active) // 淡出時不改，文字才不會跳到別的位置
     this.actionsEl.replaceChildren(...list.map(action => {
       const el = document.createElement('span')
       const key = document.createElement('kbd')
@@ -62,10 +63,8 @@ export class ActionPrompt {
       else key.textContent = action.key
       key.ariaLabel = action.key
       el.append(key, action.name)
-      el.classList.toggle('is_active', !!active)
       return el
     }))
-    this.nameEl.textContent = name
-    this.nameEl.hidden = !name || !!active
+    this.nameEl.textContent = active?.name ?? name
   }
 }

@@ -5,8 +5,14 @@ let recastReady = null
 const loadRecast = async () => {
   const [core, generators] = await Promise.all([import('@recast-navigation/core'), import('@recast-navigation/generators')])
   await core.init()
-  return { ...core, generateTiledNavMesh: generators.generateTiledNavMesh }
+  return { ...core, ...generators }
 }
+/** 先下載、初始化（選單時在背景做）；失敗 = null，下次再試 */
+export const prepareRecast = () => (recastReady ??= loadRecast()).catch(err => {
+  console.warn('[Navigation] Recast 載入失敗', err)
+  recastReady = null
+  return null
+})
 
 const TALL = 2.5 // 擋路的東西（牆、太高的擺設）做成多高的柱子（公尺；比 halfExtents.y 高，上面那一面不會被當成地板）
 
@@ -51,26 +57,24 @@ export class DungeonNavigation {
     return !!this.query
   }
 
-  /**
-   * 依地下城（dungeonBuilder.js）的碰撞生成導航網格；舊的丟掉
-   * @returns {Promise<boolean>} 成功與否
-   */
+  /** 依地下城（dungeonBuilder.js）的碰撞生成導航網格，一次做完；舊的丟掉 */
   async build(dungeon) {
+    const recast = await prepareRecast()
+    if (recast) for (const _ of this.steps(dungeon, recast));
+  }
+
+  /**
+   * 同 build，但一格一格做（12.8 m 一格，每格約 2 ms），每格停一下（yield），可以分好幾個畫面做；全部做完 isReady 才是 true
+   * 跟 recast-navigation 的 generateTiledNavMesh 做的事一樣
+   */
+  *steps(dungeon, recast) {
     this.clear()
-    recastReady ??= loadRecast()
-    let recast
-    try {
-      recast = await recastReady
-    } catch (err) {
-      console.warn('[Navigation] Recast 載入失敗', err)
-      recastReady = null // 下次再試
-      return false
-    }
     const { positions, indices } = this._collectGeometry(dungeon)
     const { radius, height, climb, slope } = this.agent
     const { cs, ch, tileSize } = this.voxel
     const t0 = performance.now()
-    const result = recast.generateTiledNavMesh(positions, indices, {
+    const config = {
+      ...recast.tiledNavMeshGeneratorConfigDefaults,
       cs,
       ch,
       tileSize,
@@ -86,15 +90,41 @@ export class DungeonNavigation {
       maxVertsPerPoly: 6,
       detailSampleDist: 2,
       detailSampleMaxError: 0.2,
-    })
-    if (!result.success) {
-      console.warn('[Navigation] 導航網格生成失敗', result.error)
-      return false
     }
-    this.navMesh = result.navMesh
-    this.query = new recast.NavMeshQuery(this.navMesh)
-    console.info(`[Navigation] 導航網格生成完成：${indices.length / 3} 個三角形，${Math.round(performance.now() - t0)} ms`)
-    return true
+    const { bbMin, bbMax } = recast.getBoundingBox(positions, indices)
+    const { config: rc, tileWidth, tileHeight, tcs, orig, maxTiles, maxPolysPerTile } = recast.buildTiledNavMeshRcConfig({ recastConfig: config, navMeshBounds: [bbMin, bbMax] })
+    const navMesh = new recast.NavMesh()
+    const vertices = new recast.VerticesArray()
+    const triangles = new recast.TrianglesArray()
+    const chunks = new recast.RecastChunkyTriMesh()
+    const context = new recast.RecastBuildContext()
+    try {
+      vertices.copy(positions)
+      triangles.copy(indices)
+      const isOk = navMesh.initTiled(recast.NavMeshParams.create({ orig, tileWidth: tcs, tileHeight: tcs, maxTiles, maxPolys: maxPolysPerTile })) && chunks.init(vertices, triangles, indices.length / 3, config.chunkyTriMeshTrisPerChunk)
+      if (!isOk) {
+        console.warn('[Navigation] 導航網格生成失敗')
+        return
+      }
+      yield
+      for (let y = 0; y < tileHeight; y++) {
+        for (let x = 0; x < tileWidth; x++) {
+          const tile = { x, y, bmin: [bbMin[0] + x * tcs, bbMin[1], bbMin[2] + y * tcs], bmax: [bbMin[0] + (x + 1) * tcs, bbMax[1], bbMin[2] + (y + 1) * tcs] }
+          const { success, data } = recast.generateTileNavMeshData(vertices, triangles, rc, chunks, tile, { buildBvTree: config.buildBvTree }, false, context)
+          if (success && data) {
+            const { status } = navMesh.addTile(data, recast.Detour.DT_TILE_FREE_DATA, 0)
+            if (recast.statusFailed(status)) data.destroy()
+          }
+          yield
+        }
+      }
+      this.navMesh = navMesh
+      this.query = new recast.NavMeshQuery(navMesh)
+    } finally {
+      ;[vertices, triangles, chunks, context].forEach(item => item.destroy())
+      if (this.navMesh !== navMesh) navMesh.destroy() // 失敗、途中換了地下城
+    }
+    console.info(`[Navigation] 導航網格生成完成：${indices.length / 3} 個三角形，${Math.round(performance.now() - t0)} ms（含等待畫面）`)
   }
 
   /** 丟掉目前的導航網格（換地下城時） */

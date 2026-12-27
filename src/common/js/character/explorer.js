@@ -352,6 +352,7 @@ export function createExplorer() {
  * 手（關節在手腕）：手掌寬 x、往 -y 長、掌心朝 -z；四指並排在 x 上，彎 = 繞 x 轉（指尖往掌心）；拇指在食指那一側（-s × x）
  * avatar.js 轉 xFingers.rotation.x（四指的指根一起彎），第二節跟著彎一樣多、第三節 0.7 倍；無名指、小指多彎一點
  * xThumb 的 rotation.x：拇指往掌心收，第二節跟著
+ * hand.userData.digits：握東西時 avatar.js 直接指定每一節的角度（grip），貼著東西的表面繞；bends = 每節的關節，沿著手指
  */
 function buildHand(joint, mesh, joints, side, s, fore) {
   const hand = joint(`${side}Hand`, fore, 0, -BODY.forearm, 0)
@@ -372,6 +373,7 @@ function buildHand(joint, mesh, joints, side, s, fore) {
   } }).translate(s * 0.001, 0, 0), 'skin')
   mesh(hand, new THREE.SphereGeometry(0.02, 12, 8).scale(0.9, 1.4, 0.6).translate(-s * 0.02, -0.04, -0.011), 'skin') // 拇指根部的肉（掌心那面）
   const fingers = joint(`${side}Fingers`, hand, 0, -0.09, 0)
+  const digits = (hand.userData.digits = { fingers: [], thumb: null })
   const LENGTHS = [[0.042, 0.026, 0.02], [0.046, 0.029, 0.022], [0.043, 0.027, 0.021], [0.034, 0.021, 0.018]]
   const RADII = [0.0094, 0.0097, 0.0091, 0.0081]
   const DROP = [0.002, -0.004, 0, 0.008] // 中指最長、小指最短
@@ -383,6 +385,7 @@ function buildHand(joint, mesh, joints, side, s, fore) {
     const extra = [0, 0, 0.08, 0.16][k]
     follow(base, () => fingers.rotation.x * extra)
     let parent = base
+    const bends = [base]
     LENGTHS[k].forEach((length, n) => {
       const r = RADII[k] * [1, 0.93, 0.85][n]
       if (n > 0) {
@@ -391,11 +394,13 @@ function buildHand(joint, mesh, joints, side, s, fore) {
         parent.add(bend)
         const ratio = [0, 1, 0.7][n]
         follow(bend, () => Math.max(0, fingers.rotation.x) * ratio * (1 + extra) + 0.05)
+        bends.push(bend)
         parent = bend
       }
       mesh(parent, new THREE.CapsuleGeometry(r, length, 4, 12).translate(0, -length / 2, 0), 'skin')
       if (n === 2) mesh(parent, new THREE.SphereGeometry(r * 0.75, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).scale(1, 1.4, 0.4).translate(0, -length * 0.62, r * 0.82), 'nail')
     })
+    digits.fingers.push({ at: new THREE.Vector3(base.position.x, -0.09 + DROP[k], 0), lengths: LENGTHS[k], radius: RADII[k], bends })
   }
   const thumb = joint(`${side}Thumb`, hand, -s * 0.03, -0.024, -0.008)
   mesh(thumb, new THREE.CapsuleGeometry(0.0125, 0.034, 3, 8).translate(0, -0.017, 0), 'skin')
@@ -403,14 +408,17 @@ function buildHand(joint, mesh, joints, side, s, fore) {
   tip.position.y = -0.036
   thumb.add(tip)
   follow(tip, () => 0.15 + Math.max(0, thumb.rotation.x) * 0.6)
+  digits.thumb = { at: thumb.position.clone(), lengths: [0.036, 0.025], radius: 0.0125, tip }
   mesh(tip, new THREE.CapsuleGeometry(0.0108, 0.025, 3, 8).translate(0, -0.0125, 0), 'skin')
   mesh(tip, new THREE.SphereGeometry(0.008, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2).scale(1, 1.4, 0.4).translate(0, -0.018, 0.0092), 'nail')
 }
 
-/** 關節自己跟著別的關節彎：每次算位置（updateMatrix）之前先設好 rotation.x */
+/** 關節自己跟著別的關節彎：每次算位置（updateMatrix）之前先設好 rotation.x；握著東西時（gripWeight > 0）改用 grip 的角度 */
 function follow(object, angle) {
+  object.grip = 0
+  object.gripWeight = 0
   object.updateMatrix = function () {
-    this.rotation.x = angle()
+    this.rotation.x = THREE.MathUtils.lerp(angle(), this.grip, this.gripWeight)
     THREE.Object3D.prototype.updateMatrix.call(this)
   }
 }

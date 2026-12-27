@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { createExplorer, BODY } from './explorer.js'
 import { CAST_AT } from '../skills/castHand.js'
+import { bottleRadius } from '../items/itemTypes.js'
 
 /**
  * 主角的身體（第三人稱用；V 切換）：程式做的探險修士（explorer.js），動作也全部用程式算
@@ -22,9 +23,10 @@ const CROUCH = 0.32 // 蹲下時髖關節低多少
 const FIRST = { forward: 0.17, down: 0.36, up: 0.11, shrug: 0.3 } // 第一人稱：鏡頭在頭（關節）前面多遠（平視、低頭 = 脖子往前探，越過胸口看得到腳）、上面多高（身體縮放前）；肩膀最多往前送多遠
 /**
  * 每種物件的握點（物件自己的座標）：at = 柄的中心、axis = 柄的方向（拇指那一側朝 +axis）、r = 柄的半徑；
+ * radiusAt(t) = 沿著柄離 at 多遠的地方多粗（粗細不一樣的東西；沒有 = 都是 r）；
  * normal = 掌心固定朝哪（物件座標，指向柄；沒有 = 掌心朝身體內側、前臂順著手掌，像握拳直握火把，手腕不會折）
  */
-const BOTTLE_GRIP = { at: [0, -0.03, 0], axis: [0, 1, 0], r: 0.062 } // 手在瓶子外側、手指繞到前面
+const BOTTLE_GRIP = { at: [0, -0.03, 0], axis: [0, 1, 0], r: 0.062, radiusAt: t => bottleRadius(t - 0.03) } // 手在瓶子外側、手指繞到前面
 const TORCH_GRIP = { at: [0, -0.09, 0], axis: [0, 1, 0], r: 0.03 }
 const GRIP = {
   torch: TORCH_GRIP,
@@ -38,6 +40,7 @@ const GRIP = {
 }
 const DEFAULT_GRIP = { at: [0, 0, 0], axis: [0, 1, 0], r: 0.04 }
 const PALM = { half: 0.015, center: 0.045, grip: 0.08 } // 手掌一半的厚度、手掌中心離手腕多遠、握東西時柄貼在掌心哪裡（靠近指根，手指才包得住）
+const THUMB_LEAN = 0.35 // 握東西時拇指往上（拇指那一側）斜多少（弧度）
 
 export class Avatar {
   constructor(options) {
@@ -254,8 +257,11 @@ export class Avatar {
     const { joints } = this
     const s = side === 'left' ? -1 : 1
     const weight = (this.gripWeight[side] = THREE.MathUtils.damp(this.gripWeight[side], held ? 1 : 0, 10, delta))
-    if (weight < 0.01 || !held) return
     const [hand, fingers, thumb] = ['Hand', 'Fingers', 'Thumb'].map(name => joints[side + name])
+    if (weight < 0.01 || !held) {
+      setDigits(hand, 0)
+      return
+    }
     const grip = GRIP[held.type] ?? DEFAULT_GRIP
     const { object } = held
     const raise = side === 'right' ? this.itemManager.throwLift : 0
@@ -293,9 +299,13 @@ export class Avatar {
     if (this.isFirst) this._reach(side, wrist)
     solveArm(joints, side, wrist, pole, weight)
     setWorldQuaternion(hand, turn, weight)
-    const curl = THREE.MathUtils.clamp(0.036 / (r / k + 0.012), 0.45, 1.5) // 柄越細彎越多（三節手指沿著柄繞，見 explorer.js 的手；數值是算出來貼合的）
-    fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, curl, weight)
-    thumb.rotation.set(THREE.MathUtils.lerp(0.3, curl * 0.7, weight), 0, s * THREE.MathUtils.lerp(0.5, 0.2, weight))
+    // 手指：換成手的座標，每一節都貼著東西的表面繞
+    const toHand = new THREE.Matrix4().compose(wrist, turn, new THREE.Vector3(k, k, k)).invert()
+    const local = at.clone().applyMatrix4(toHand)
+    const along3 = axis.clone().transformDirection(toHand)
+    const size = object.scale.x / k // 物件 1 公尺 = 手的座標多長
+    fingers.rotation.x *= 1 - weight
+    wrapDigits(hand, thumb, { center: local, axis: along3, radiusAt: t => (grip.radiusAt?.(t / size) ?? grip.r) * size, s, weight })
   }
 
   /** 空手施法（castHand.js 的時間軸）：右手舉高、張開手掌朝前；光移到手掌上 */
@@ -362,6 +372,56 @@ export class Avatar {
     const look = eye.clone().addScaledVector(forward, this.aim)
     view.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(view.position, look, THREE.Object3D.DEFAULT_UP))
   }
+}
+
+/** 手指有多少照握東西的角度（0 = 放鬆，跟著 xFingers、xThumb） */
+function setDigits(hand, weight) {
+  const { fingers, thumb } = hand.userData.digits
+  fingers.forEach(({ bends }) => bends.forEach(bend => (bend.gripWeight = weight)))
+  thumb.tip.gripWeight = weight
+}
+
+/**
+ * 四指與拇指貼著一根柄繞（手的座標：x = 手掌的寬、-y = 指尖、-z = 掌心）：柄的中心線通過 center、方向 axis，radiusAt(離 center 多遠) = 半徑
+ * 在每根手指自己的那一片（x 固定）裡，柄是一個圓；每一節都沿著「從關節到圓的切線」走，所以剛好貼著、不會插進去
+ * - 四指從外側（指尖那邊）繞過去；拇指從靠手腕（靠身體）那一側繞，指腹貼著柄、指甲朝身體
+ */
+function wrapDigits(hand, thumb, { center, axis, radiusAt, s, weight }) {
+  const { fingers, thumb: thumbPart } = hand.userData.digits
+  setDigits(hand, weight)
+  const lean = Math.max(0.5, Math.abs(axis.x))
+  const circleAt = x => {
+    const t = THREE.MathUtils.clamp((x - center.x) / (Math.sign(axis.x || 1) * lean), -0.1, 0.1)
+    return { y: center.y + axis.y * t, z: center.z + axis.z * t, r: radiusAt(t) / Math.sqrt(lean) } // 柄斜斜穿過去：切面是橢圓，稍微放大
+  }
+  // 角度 θ 的方向 = (y: -cos θ, z: -sin θ)：0 = 往指尖、90° = 往掌心
+  const tangent = (y, z, circle, radius, side) => {
+    const [dy, dz] = [circle.y - y, circle.z - z]
+    let toward = Math.atan2(-dz, -dy)
+    if (side > 0 && toward < -1) toward += Math.PI * 2 // 繞超過半圈（細的握把）
+    return toward - side * Math.asin(Math.min(1, (circle.r + radius) / Math.max(1e-6, Math.hypot(dy, dz))))
+  }
+  fingers.forEach(({ at, lengths, radius, bends }) => {
+    const circle = circleAt(at.x)
+    let [y, z, last] = [at.y, at.z, 0]
+    bends.forEach((bend, n) => {
+      const angle = THREE.MathUtils.clamp(tangent(y, z, circle, radius, 1), last + (n ? 0.05 : -0.35), Math.min(last + 1.65, 3.9))
+      bend.grip = angle - last
+      y -= Math.cos(angle) * lengths[n]
+      z -= Math.sin(angle) * lengths[n]
+      last = angle
+    })
+  })
+  const { at, lengths, radius, tip } = thumbPart
+  const circle = circleAt(at.x)
+  const angle = Math.min(tangent(at.y, at.z, circle, radius, -1), 2.2)
+  const next = tangent(at.y - Math.cos(angle) * lengths[0], at.z - Math.sin(angle) * lengths[0], circle, radius, -1)
+  tip.grip = THREE.MathUtils.clamp(angle - next, 0.1, 1.1)
+  // 拇指的方向（往拇指那一側斜一點）、指甲的方向（離開柄）
+  const y = new THREE.Vector3(s * Math.sin(THUMB_LEAN), -Math.cos(angle) * Math.cos(THUMB_LEAN), -Math.sin(angle) * Math.cos(THUMB_LEAN)).negate()
+  const z = new THREE.Vector3(0, Math.sin(angle), -Math.cos(angle))
+  const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(y, z), y, z))
+  thumb.quaternion.slerp(turn, weight)
 }
 
 /** 關節在世界座標多轉 q，再寫回 local */

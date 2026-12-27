@@ -24,14 +24,24 @@ export class StoneBatch {
     this.uvs = []
     this.colors = [] // r, g, b, 青苔
     this.indices = []
+    this.waiting = [] // 還沒算幾何的石塊（block 的參數）
   }
 
   get isEmpty() {
-    return this.indices.length === 0
+    return this.indices.length === 0 && !this.waiting.length
+  }
+
+  /** 把排好的石塊一塊塊算出來；每算幾塊停一下（yield），可以分好幾個畫面做 */
+  *steps() {
+    for (let k = 0; k < this.waiting.length; k++) {
+      this._build(...this.waiting[k])
+      if (k % 4 === 3) yield
+    }
+    this.waiting = []
   }
 
   /**
-   * 加一塊石頭；石頭座標：原點在中心，+z = 正面
+   * 加一塊石頭（先記下來，幾何在 steps、toGeometry 才算）；石頭座標：原點在中心，+z = 正面
    * @param {THREE.Matrix4} matrix 石頭座標 → 圖塊座標（只有旋轉與位移）
    * @param {number} w 寬
    * @param {number} h 高
@@ -42,9 +52,12 @@ export class StoneBatch {
    *   moss = 圖塊座標 → 額外的青苔（0 ~ 1）；relief = 歪斜、起伏、缺角的程度（1 = 牆、小 = 平整）；grid = 正面大約每幾公尺一格；
    *   wear = 角被磕掉的機率；jointDark = 側面離正面多深就全黑（小 = 石縫比較黑）
    */
-  block(matrix, w, h, d, rng, { hasBack = false, open = [], tint = null, moss = null, relief = 1, grid = 0.36, jointDark = JOINT_DARK, wear = 0.4 } = {}) {
+  block(matrix, w, h, d, rng, options = {}) {
     this.boxes.push({ matrix, w: w + SEAL, h: h + SEAL, d })
-    rng = rng.fork()
+    this.waiting.push([matrix, w, h, d, rng.fork(), options])
+  }
+
+  _build(matrix, w, h, d, rng, { hasBack = false, open = [], tint = null, moss = null, relief = 1, grid = 0.36, jointDark = JOINT_DARK, wear = 0.4 }) {
     grid *= this.detail
     const r = Math.min(rng.range(0.025, 0.06), w * 0.2, h * 0.2, d * 0.2)
     const xs = gridLines(w, r, grid)
@@ -163,6 +176,7 @@ export class StoneBatch {
   }
 
   toGeometry() {
+    for (const _ of this.steps()); // 還沒算完的
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3))
     geometry.setAttribute('normal', packInt8(this.normals))

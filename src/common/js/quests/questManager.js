@@ -84,15 +84,20 @@ export class QuestManager {
 
   // public
 
-  /** 新的地下城（物件都放好之後呼叫）：建立全部任務的東西 */
+  /** 新的地下城：清掉舊的；東西隨著房間產生（addFeatures） */
   setup() {
     this.group.traverse(obj => {
       obj.geometry?.dispose()
       if (obj.isPoints || obj.name === 'outline') obj.material.dispose()
     })
     this.group.clear()
-    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], isEscaped: false, isLearned: false, counts: '' })
-    const { features } = this.dungeon
+    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], magicBooks: [], isEscaped: false, isLearned: false, counts: '' })
+    this.hasGate = !!this.dungeon.layout.exit // 有出口才有任務清單（柵欄可能還沒產生）
+    this._render(true)
+  }
+
+  /** 房間產生好、物件放好之後：建立那裡的任務的東西 */
+  addFeatures(features) {
     features.forEach(feature => {
       const { kind } = feature
       if (kind === 'gate') this._addGate(feature)
@@ -103,8 +108,18 @@ export class QuestManager {
       if (kind === 'swordKnight' || kind === 'ironKnight') this._addHand(feature)
     })
     // 華麗書本（itemManager 放好了）：微粒往上飄，跟著書走；拿在手上、收進背包就沒有
-    this.magicBooks = this.itemManager.items.filter(item => item.type === 'magicBook').map(item => ({ item, motes: this._addMotes(MAGIC_MOTES, item.object.position, null) }))
-    this._render(true)
+    this.itemManager.items.filter(item => item.type === 'magicBook' && !this.magicBooks.some(b => b.item === item)).forEach(item => this.magicBooks.push({ item, motes: this._addMotes(MAGIC_MOTES, item.object.position, null) }))
+  }
+
+  /** 載入時先編譯 shader 用（main.js 的 _prepare）：光點、書上發光的字 */
+  createSamples() {
+    const glow = new THREE.BoxGeometry(0.1, 0.1, 0.1).toNonIndexed()
+    glow.setAttribute('color', new THREE.BufferAttribute(new Float32Array(glow.getAttribute('position').count * 3), 3))
+    return [createMotes({ ...MAGIC_MOTES, uniforms: this.uniforms }), new THREE.Mesh(glow, this._glow())]
+  }
+
+  _glow() {
+    return (this.glowMaterial ??= new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }))
   }
 
   /** 地下城用別的畫質重建：位置都一樣，換成新的火把、碰撞 */
@@ -192,6 +207,7 @@ export class QuestManager {
           this.motes = this.motes.filter(m => m !== source.motes)
         }
         this.itemManager.changeHeld(type)
+        this.sounds?.done()
         if (isWater) this.itemManager.onAction?.('fill') // 教學：裝聖水
       },
     }
@@ -209,7 +225,7 @@ export class QuestManager {
     const motes = this._addMotes(BOOK_MOTES, position, cell)
     // 書上發光的文字與法陣（讀過之後熄掉）
     const glowParts = lecternGlow(createRandom(Math.round(position.x * 100 + position.z * 7)))
-    const glow = new THREE.Mesh(mergeGeometries(glowParts), (this.glowMaterial ??= new THREE.MeshBasicMaterial({ vertexColors: true, fog: false })))
+    const glow = new THREE.Mesh(mergeGeometries(glowParts), this._glow())
     glowParts.forEach(g => g.dispose())
     glow.matrixAutoUpdate = false
     glow.matrix.copy(matrix).multiply(new THREE.Matrix4().makeTranslation(0, 0, SHRINE_FRONT))
@@ -418,7 +434,7 @@ export class QuestManager {
 
   /** 進度變了才更新清單；多完成一項就響一聲 */
   _render(isNew = false) {
-    const list = this.gate ? QUESTS.map(({ id, text, total, count }) => ({ id, text, total, count: Math.min(total, count(this)) })) : []
+    const list = this.hasGate ? QUESTS.map(({ id, text, total, count }) => ({ id, text, total, count: Math.min(total, count(this)) })) : []
     const counts = list.map(q => q.count).join()
     if (!isNew && counts === this.counts) return
     const before = this.counts.split(',')

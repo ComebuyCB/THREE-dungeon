@@ -30,6 +30,8 @@ export class Physics {
       restSpeed: 0.1, // 比這個慢（公尺 / 秒）持續 restTime 秒就停住（石板有一點斜，不然會一直慢慢滾）
       restTime: 0.5,
       maxTiles: 6, // 最多保留幾個圖塊的固定形狀（形狀越多每一步越慢；物件多時會自動放寬）
+      ahead: 4, // 離玩家幾公尺以內的圖塊先建好（走到之前）
+      budget: 2, // 先建的時候每個畫面最多花幾毫秒（一整塊一次建要 30 毫秒以上，會頓一下）
       keepTime: 2, // 這幾秒內用過的圖塊不丟（不然在圖塊角落，每一幀丟掉又重建，整個遊戲卡卡的）
     }
 
@@ -47,6 +49,8 @@ export class Physics {
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
     this.bodies = new Set() // 會動的物件
     this.surfaces = new Map() // collider.handle → 不是石頭的種類（surfaceOf）；沒有 = 石頭
+    this.building = null // 建到一半的圖塊：{ n, list, steps }
+    this.wanted = new Map() // 等著慢慢建的圖塊：編號 → cell
     this.usedAt = new Map() // 圖塊編號 → 最後一次用到的時間（秒）
     this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
     this.time = 0
@@ -62,9 +66,28 @@ export class Physics {
   /** 地下城重新產生：丟掉全部固定形狀（會再依需要建立） */
   clearStatics() {
     this.bodies.forEach(body => body.isSleeping() && body.setEnabled(false))
+    if (this.building) this._removeColliders(this.building.list)
+    this.building = null
+    this.wanted.clear()
     this.statics.forEach(list => this._removeColliders(list))
     this.statics.clear()
     this.usedAt.clear()
+    this.isQueryDirty = true
+  }
+
+  /** 圖塊 n 剛產生好（之前是空的）：如果已經建過空的形狀就丟掉，下次用到再建 */
+  dropTile(n) {
+    this.wanted.delete(n)
+    if (this.building?.n === n) {
+      this._removeColliders(this.building.list)
+      this.building = null
+    }
+    const list = this.statics.get(n)
+    if (!list) return
+    this._freeze(n)
+    this._removeColliders(list)
+    this.statics.delete(n)
+    this.usedAt.delete(n)
     this.isQueryDirty = true
   }
 
@@ -76,6 +99,24 @@ export class Physics {
       this.statics.set(cell.n, list)
       this.usedAt.set(cell.n, performance.now() / 1000)
     })
+  }
+
+  /** 每個畫面：玩家附近還沒有形狀的圖塊排進去，一點一點建（budget 毫秒），走到時已經好了 */
+  prepare(x, z) {
+    this._cellsAt(x, z, this.ahead).forEach(cell => {
+      if (!this.dungeon.isBuilt(cell)) return
+      if (this.statics.has(cell.n)) this.usedAt.set(cell.n, performance.now() / 1000) // 還在附近：不要丟掉
+      else this.wanted.set(cell.n, cell)
+    })
+    const end = performance.now() + this.budget
+    while (performance.now() < end) {
+      if (!this.building) {
+        const [cell] = this.wanted.values()
+        if (!cell) return
+        this._startTile(cell)
+      }
+      if (this.building.steps.next().done) this._finishTile()
+    }
   }
 
   /** 加一個會動的物件；shapes = ColliderDesc[] */
@@ -127,16 +168,17 @@ export class Physics {
   /**
    * 除錯用的測距：同 hit，但地上的物件也算，而且可以很遠（沿路的圖塊需要時才建立固定形狀）
    * 回傳 { distance, surface, body }：body = 打到的物件（場景 = null）；max 公尺內沒碰到 = null
-   * 一次最多建立一個圖塊的形狀（一次建很多個會卡一下），還要再建 = undefined：下次再接著量
+   * 沿路有圖塊還沒有形狀 = undefined：排進去慢慢建（prepare），下次再量
    */
   probe(origin, direction, max) {
-    let built = 0
     const part = 6 // 一段一段往前找，碰到就停：平常只會用到身邊已經有的圖塊
     for (let from = 0; from < max; from += part) {
       const start = { x: origin.x + direction.x * from, y: origin.y + direction.y * from, z: origin.z + direction.z * from }
-      const missing = this._cellsAt(start.x, start.z, 1).filter(cell => !this.statics.has(cell.n)).length
-      if (missing && built) return undefined
-      built += missing
+      const missing = this._cellsAt(start.x, start.z, 1).filter(cell => !this.statics.has(cell.n))
+      if (missing.length) {
+        missing.filter(cell => this.dungeon.isBuilt(cell)).forEach(cell => this.wanted.set(cell.n, cell))
+        return undefined
+      }
       this.ensure(start.x, start.z)
       if (this.isQueryDirty) {
         this.world.updateSceneQueries()
@@ -245,7 +287,7 @@ export class Physics {
     const old = performance.now() / 1000 - this.keepTime
     for (const [n, list] of this.statics) {
       if (this.statics.size <= max) return
-      if (this.usedAt.get(n) > old) return // 照最近用過排：這塊還在用，後面的也是
+      if (this.usedAt.get(n) > old) continue // 還在用
       this._freeze(n)
       this._removeColliders(list)
       this.statics.delete(n)
@@ -261,11 +303,38 @@ export class Physics {
     })
   }
 
-  /** 一個圖塊的固定形狀：石塊、擺設，底下再墊一層地板（萬一掉進石縫） */
+  /** 馬上要用：一次建完（已經慢慢建到一半的接著建完） */
   _createTile(cell) {
+    if (this.building?.n !== cell.n) {
+      const list = []
+      for (const _ of this._tileSteps(cell, list)); // 全部做完
+      this.wanted.delete(cell.n)
+      this.isQueryDirty = true
+      return list
+    }
+    while (!this.building.steps.next().done);
+    return this._finishTile()
+  }
+
+  _startTile(cell) {
+    const list = []
+    this.building = { n: cell.n, list, steps: this._tileSteps(cell, list) }
+  }
+
+  _finishTile() {
+    const { n, list } = this.building
+    this.building = null
+    this.wanted.delete(n)
+    this.statics.set(n, list)
+    this.usedAt.set(n, performance.now() / 1000)
+    this.isQueryDirty = true // 整塊建好才更新射線查詢（每次更新都很慢）
+    return list
+  }
+
+  /** 一個圖塊的固定形狀：石塊、擺設，底下再墊一層地板（萬一掉進石縫）；每加一個就停一下（yield），可以分好幾個畫面做 */
+  *_tileSteps(cell, list) {
     const { solids } = this.dungeon.tiles[cell.n - 1]
     const half = this.dungeon.layout.tileSize / 2
-    const list = []
     const add = (desc, material) => {
       if (!desc) return
       const collider = this.world.createCollider(desc.setFriction(this.friction).setRestitution(this.restitution))
@@ -275,17 +344,17 @@ export class Physics {
     const p = new THREE.Vector3()
     const q = new THREE.Quaternion()
     const s = new THREE.Vector3()
-    solids.boxes.forEach(({ matrix, w, h, d }) => {
+    for (const { matrix, w, h, d } of solids.boxes) {
       matrix.decompose(p, q, s)
       add(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(p.x + cell.x, p.y, p.z + cell.z).setRotation(q))
-    })
-    solids.hulls.forEach(points => {
+      yield
+    }
+    for (const points of solids.hulls) {
       const desc = RAPIER.ColliderDesc.convexHull(points) // 太扁的點會回傳 null
       add(desc?.setTranslation(cell.x, 0, cell.z), points.material)
-    })
+      yield
+    }
     add(RAPIER.ColliderDesc.cuboid(half, 0.5, half).setTranslation(cell.x, -0.55, cell.z))
-    this.isQueryDirty = true
-    return list
   }
 }
 

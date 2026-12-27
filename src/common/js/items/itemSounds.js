@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { getCaveReverb } from '../audio/caveReverb.js'
 
-const SYNTH = ['pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
+const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
@@ -44,6 +44,13 @@ export class ItemSounds {
   /** 拔開軟木塞：「啵」 */
   pop() {
     this._tone({ from: 260, to: 720, length: 0.07, gain: 0.3 })
+  }
+
+  /** 做完一個動作的提示：軟木塞「啵」一聲（目前是瓶子裝好了；之後其他沒有自己聲音的互動也用這個） */
+  done() {
+    this._tone({ from: 300, to: 980, length: 0.055, gain: 0.55, attack: 0.12 }) // 啵：音高很快往上滑
+    this._tone({ from: 190, to: 120, length: 0.07, gain: 0.3, attack: 0.05 }) // 瓶身的共鳴
+    this._noise({ type: 'bandpass', from: 1500, to: 900, q: 1.2, length: 0.03, gain: 0.3, attack: 0.05 }) // 塞子擦過瓶口
   }
 
   /** 吞一口：「咕嚕」 */
@@ -215,7 +222,7 @@ export class ItemSounds {
 
   /** 完成一項任務（拿到聖水、土壤，放上書台桌…）：兩個上升的鐘聲，小小聲 */
   chime() {
-    ;[523, 784].forEach((hz, n) => [1, 2, 3.01].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 0.9 / (m + 1), gain: 0.075 / (m + 1), delay: n * 0.16, attack: 0.01 })))
+    ;[523, 784].forEach((hz, n) => [1, 2, 3.01].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 0.9 / (m + 1), gain: 0.075 / (m + 1), delay: 0.15 + n * 0.16, attack: 0.01 })))
   }
 
   /** 逃生成功 */

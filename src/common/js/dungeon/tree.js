@@ -23,7 +23,7 @@ const MOON = new THREE.Vector3(0.4, 1, 0.3).normalize() // 月光從哪裡照下
  * @param {import('./vines.js').VineBatch} leaves 葉子加在這裡
  * @returns {{ parts: [string, THREE.BufferGeometry, boolean][], circles: object[], top: number }}
  */
-export function treeParts(rng, ceiling, leaves) {
+export function* treeSteps(rng, ceiling, leaves) {
   const parts = []
   const bark = new THREE.Color(0.62, 0.52, 0.42)
   const add = (points, radius, isSolid = false, tone = 1, key = 'timber', bumps = 0) => parts.push([key, barkTube(points, radius, bark.clone().multiplyScalar(tone * rng.range(0.85, 1.05)), key === 'canopyWood', bumps, rng), isSolid])
@@ -52,6 +52,7 @@ export function treeParts(rng, ceiling, leaves) {
   const circles = [{ type: 'circle', x: 0, z: 0, r: TREE.radius * 1.05 }]
   const roots = rng.int(13, 17)
   for (let k = roots; k > 0; k--) {
+    if (k % 4 === 0) yield
     const a = (k / roots) * Math.PI * 2 + rng.range(-0.2, 0.2)
     const length = rng.range(2, 4.4) * (k % 2 ? 1 : 0.65)
     const dir = V(Math.sin(a), 0, Math.cos(a))
@@ -92,6 +93,7 @@ export function treeParts(rng, ceiling, leaves) {
     const a = (k / count) * Math.PI * 2 * 1.6 + rng.range(-0.4, 0.4)
     const dir = V(Math.sin(a), rng.range(0.35, 0.8), Math.cos(a)).normalize()
     branch(trunkAt(y), dir, rng.range(4, 6), TREE.radius * 0.32, 1)
+    yield
   }
   clusters.push({ at: V(trunk[8].x, top + 0.6, trunk[8].z), r: 2 }) // 樹頂
   // 再補幾團把樹冠填滿：整個樹冠是一個扁的圓球
@@ -109,7 +111,8 @@ export function treeParts(rng, ceiling, leaves) {
   }
 
   // 4. 葉子：每一團是一個球，裡面隨機撒葉子（外面多、裡面少）
-  clusters.forEach(({ at, r }) => {
+  for (const [c, { at, r }] of clusters.entries()) {
+    if (c % 8 === 7) yield
     const n = Math.round(r * r * 45)
     for (let k = 0; k < n; k++) {
       const dir = V(rng.range(-1, 1), rng.range(-0.6, 1), rng.range(-1, 1)).normalize()
@@ -122,7 +125,7 @@ export function treeParts(rng, ceiling, leaves) {
       const color = new THREE.Color().setHSL(rng.range(0.25, 0.38), rng.range(0.15, 0.3), rng.range(0.012, 0.026) * light * inside)
       leaves.leaf(base, tip, normal, rng.range(0.22, 0.38), color)
     }
-  })
+  }
   return { parts, circles, top }
 }
 

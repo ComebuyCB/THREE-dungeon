@@ -32,6 +32,7 @@ const GROUPS = [
       { id: 'bagTake', keys: '右鍵', text: '指著一個東西，拿到手上' },
       { id: 'bagMove', keys: '左鍵', text: '拿起東西，移到別格' },
       { id: 'bagDrop', keys: 'Q', text: '指著一個東西，丟掉' },
+      { id: 'switchHands', keys: '中鍵', text: '關上背包，左右手的東西交換' },
     ],
   },
   {
@@ -75,12 +76,14 @@ export class Tutorial {
 
     // 4. setup runtime state
     this.isActive = false
+    this.isDone = false // 全部做完了
   }
 
   // public
 
   start() {
     this.isActive = true
+    this.isDone = false
     this._setPage(0)
   }
 
@@ -119,6 +122,7 @@ export class Tutorial {
       return
     }
     this.stop()
+    this.isDone = true
     this.onComplete?.()
   }
 
@@ -152,7 +156,7 @@ export class Tutorial {
     if (!this.isActive) return
     const isPageDone = this.done.size === this.rows.size
     const isAll = isPageDone && this.page === GROUPS.length - 1
-    this.titleEl.textContent = isAll ? '教學完成！前往新的地下城…' : `遊戲教學 ${this.page + 1} / ${GROUPS.length}`
+    this.titleEl.textContent = isAll ? '教學完成！' : `遊戲教學 ${this.page + 1} / ${GROUPS.length}`
     this.el.classList.toggle('is_complete', isPageDone)
     this.rows.forEach((row, id) => row.classList.toggle('is_done', this.done.has(id)))
   }

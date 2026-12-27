@@ -21,6 +21,13 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_start-title { margin: 0 0 24px; color: var(--accent); font-size: 56px; font-weight: 600; letter-spacing: .4em; text-shadow: 0 0 24px rgba(255, 140, 50, .45); }
 .index_start-btn { width: 240px; padding: 10px 0; background: transparent; border: 1px solid var(--accent); color: var(--accent); font: 600 18px var(--ff-NotoSerifTC); letter-spacing: .3em; text-indent: .3em; cursor: pointer; transition: background .2s ease, color .2s ease; }
 .index_start-btn:hover { background: var(--accent); color: #1a120b; }
+/* 第一個按鈕（繼續、開始遊戲）：實心、大一點 */
+.index_start-btn.is_main { width: 280px; padding: 14px 0; margin-bottom: 12px; background: linear-gradient(#f3cd8e, #cf9444); border-color: #f3cd8e; color: #1a120b; font-size: 22px; font-weight: 900; box-shadow: 0 0 24px rgba(255, 150, 60, .35); }
+.index_start-btn.is_main:hover { background: linear-gradient(#ffe2b0, #e6ac5c); box-shadow: 0 0 32px rgba(255, 160, 70, .6); }
+/* 標題畫面（body.is_title，還沒有地下城）：沒有「重新開始」、遊戲中的介面，下面寫種子碼 */
+.is_title #restartButton, body:not(.is_title) .index_start-seed { display: none; }
+.is_title :is(.index_hotbar, .index_hud, .index_quest, .index_vitals, .index_sound, .index_light, .index_map) { visibility: hidden; }
+.index_start-seed { margin: 0; color: rgba(233, 226, 214, .6); font-size: 14px; font-variant-numeric: tabular-nums; }
 
 .index_start-sub { padding: 6px 24px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .5); color: var(--accent); font: 15px var(--ff-NotoSerifTC); cursor: pointer; transition: background .2s ease; }
 .index_start-sub:hover { background: rgba(232, 184, 112, .2); }
@@ -30,13 +37,15 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_start.is_setting { background: none; }
 /* 是否教學：打開時取代選單內容 */
 .index_start:not(.is_asking) .index_ask, .index_start.is_asking .index_start-box:not(.index_ask) { display: none; }
+/* 是否離開教學 */
+.index_start:not(.is_finish) .index_finish, .index_start.is_finish .index_start-box:not(.index_finish) { display: none; }
 /* 逃生成功的結算 */
 .index_start:not(.is_result) .index_result, .index_start.is_result .index_start-box:not(.index_result) { display: none; }
 .index_result { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
 .index_result-list { display: grid; grid-template-columns: auto auto; gap: 10px 32px; margin: 0; font-size: 15px; }
 .index_result-list dt { color: rgba(233, 226, 214, .7); }
 .index_result-list dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.index_ask { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
+.index_ask, .index_finish { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
 .index_ask-text { margin: 0; font-size: 15px; line-height: 1.8; text-align: center; }
 
 .index_start:not(.is_setting) .index_settings, .index_start.is_setting .index_start-box:not(.index_settings) { display: none; }
@@ -72,6 +81,7 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_keys { position: fixed; bottom: 16px; left: 16px; z-index: 15; display: none; gap: 6px; margin: 0; padding: 0; list-style: none; color: rgba(233, 226, 214, .85); text-shadow: 0 1px 3px #000; pointer-events: none; font-size: 15px; }
 .is_menu .index_keys { display: grid; gap: 5px; }
 .index_keys-debug { left: auto; right: calc(var(--width, 245px) + 32px); bottom: 90px; } /* 除錯的按鍵：右下角（設定面板 lil-gui 的左邊） */
+@media (max-width: 1500px) { .index_keys-debug { right: 16px; } } /* 畫面窄：不要壓到選單的按鈕 */
 .is_menu .index_hud { visibility: hidden; } /* 選單：左邊是操作說明（分組之後比較長），小地圖先藏起來 */
 .index_keys > li { display: flex; align-items: center; gap: 8px; }
 .index_keys > .index_keys-group, .index_tutorial-list > .index_tutorial-group { margin-top: 6px; color: var(--accent); font-size: 13.5px; letter-spacing: .15em; }
@@ -83,6 +93,7 @@ body { overflow: hidden; background: #000; color: #e9e2d6; font-family: var(--ff
 .index_tutorial { position: fixed; top: 342px; left: 16px; z-index: 15; display: none; max-width: 470px; padding: 16px 20px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; font-size: 16px; line-height: 1.5; pointer-events: none; }
 body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一頁的指引就好（任務面板會疊在同一個位置） */
 .is_tutorial:not(.is_menu) .index_tutorial:not(.index_quest), .has_quest:not(.is_menu) .index_quest { display: block; } /* 選單（Esc）打開時不顯示 */
+body:has(.index_start.is_finish) :is(.index_quest, .index_tutorial) { display: none !important; } /* 問要不要離開教學的彈窗：後面不要有面板 */
 .index_tutorial-title { margin: 0 0 12px; color: var(--accent); font-size: 19px; font-weight: 600; letter-spacing: .05em; }
 .index_tutorial-list { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .index_tutorial-list > li:not([hidden]) { display: flex; align-items: center; gap: 12px; transition: color .3s ease; }
@@ -148,20 +159,24 @@ body.is_tutorial.has_quest .index_quest { display: none; } /* 教學：一次一
 .is_playing .index_aim { opacity: 1; }
 .is_playing .index_aim.is_near { background: rgba(205, 205, 205, .7); }
 .is_playing .index_aim:is(.is_seen, .is_aiming, .is_holding) { background: #fff; } /* is_aiming：按著左鍵（攻擊、蓄力投擲）；is_holding：正在讀條 */
-/* 圓圈讀條：繞著準心，從正上方順時針；--ratio 0 ~ 1 */
-.index_ring { position: fixed; top: 50%; left: 50%; z-index: 5; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; background: conic-gradient(#fff calc(var(--ratio, 0) * 360deg), rgba(0, 0, 0, .55) 0); -webkit-mask: radial-gradient(closest-side, transparent 79%, #000 82%); mask: radial-gradient(closest-side, transparent 79%, #000 82%); opacity: 0; pointer-events: none; }
+/* 圓圈讀條：繞著準心，從正上方順時針；--ratio 0 ~ 1；底下一圈淡淡的陰影（::before），對著火、亮的牆也看得到進度 */
+.index_ring { position: fixed; top: 50%; left: 50%; z-index: 5; width: 44px; height: 44px; margin: -22px 0 0 -22px; opacity: 0; pointer-events: none; }
+.index_ring::before { content: ''; position: absolute; inset: -12px; border-radius: 50%; background: radial-gradient(closest-side, transparent 25%, rgba(0, 0, 0, .5) 58%, transparent 100%); }
+.index_ring::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(#fff calc(var(--ratio, 0) * 360deg), rgba(0, 0, 0, .4) 0); -webkit-mask: radial-gradient(closest-side, transparent 79%, #000 82%); mask: radial-gradient(closest-side, transparent 79%, #000 82%); }
 .is_playing .index_ring.is_on { opacity: .95; }
-/* 準心下面：上排 = 名稱（金色），下排 = 能做的事（[按鍵] 行為，白色） */
+/* 準心下面置中：上排 = 名稱（金色），下排 = 能做的事（[按鍵] 行為，白色）；正在讀條（is_active）= 圓圈右邊是正在做的事（白色，跟按鍵的字一樣大，後面的點點會動），下面是怎麼取消 */
 .index_prompt { position: fixed; top: calc(50% + 12px); left: 50%; z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 8px; transform: translateX(-50%); font-size: 15px; white-space: pre; pointer-events: none; transition: opacity .15s ease; }
-.index_prompt:has(.is_active) { top: calc(50% + 36px); } /* 正在讀條：讓開準心周圍的圓圈 */
+.index_prompt.is_active { top: calc(50% + 36px); } /* 讓開準心周圍的圓圈 */
 .index_prompt p { margin: 0; }
 .index_prompt-actions { display: flex; gap: 16px; color: #fff; text-shadow: 0 1px 3px #000, 0 0 6px rgba(0, 0, 0, .8); }
 .index_prompt-actions:empty { display: none; }
 .index_prompt-actions > span { display: flex; align-items: center; gap: 6px; }
 .index_prompt-actions kbd { display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 21px; min-width: 14px; padding: 1px 6px; background: var(--panel-bg); border: 1px solid rgba(255, 255, 255, .6); border-radius: 4px; font: 13px var(--ff-NotoSerifTC); text-align: center; text-shadow: none; }
-.index_prompt-actions > .is_active kbd { background: #000; }
+.index_prompt.is_active kbd { background: #000; }
 .index_prompt-name { color: var(--accent); font-size: 17px; font-weight: 600; letter-spacing: .05em; text-shadow: 0 1px 3px #000, 0 0 6px rgba(0, 0, 0, .8); }
-.index_prompt-name[hidden] { display: none; }
+.index_prompt.is_active .index_prompt-name { position: absolute; bottom: calc(100% + 36px); left: calc(50% + 34px); transform: translateY(50%); color: #fff; font-size: inherit; font-weight: inherit; letter-spacing: inherit; } /* 圓圈右邊，上下對齊準心 */
+.index_prompt.is_active .index_prompt-name::after { content: '...'; display: inline-block; margin-left: 2px; letter-spacing: .1em; animation: index_prompt-dots .6s steps(4, jump-none) infinite; }
+@keyframes index_prompt-dots { from { clip-path: inset(-8px 100% -8px 0); } to { clip-path: inset(-8px 0 -8px 0); } } /* 0 → 3 個點 */
 .index_prompt.is_hide { opacity: 0; }
 
 /* 左上角：小地圖與資訊（設定面板在右側） */

@@ -33,15 +33,16 @@
     <p class="index_loading-text js-loading-text">載入程式</p>
   </div>
 
-  <!-- 開始畫面：點「繼續」鎖定滑鼠進入第一人稱；按 Esc 開關 -->
+  <!-- 開始畫面：剛開啟頁面 = 標題（is_title：第一個按鈕是「開始遊戲」，按了才產生地下城），遊戲中按 Esc = 選單（「繼續」） -->
   <div id="startScreen" class="index_start">
     <div class="index_start-box">
       <h1 class="index_start-title">地下城</h1>
+      <button id="startButton" class="index_start-btn is_main" type="button">繼續</button>
       <button id="restartButton" class="index_start-btn" type="button">重新開始</button>
-      <button class="index_start-btn js-new-map" type="button">換張地圖</button>
+      <button class="index_start-btn js-new-map" type="button">更換種子碼</button>
       <button id="tutorialButton" class="index_start-btn" type="button">遊戲教學</button>
       <button class="index_start-btn js-settings-open" type="button">設定</button>
-      <button id="startButton" class="index_start-btn" type="button">返回</button>
+      <p class="index_start-seed js-seed" aria-live="polite"></p>
     </div>
 
     <!-- 逃生成功的結算（main.js 的 showResult） -->
@@ -50,7 +51,17 @@
       <dl class="index_result-list js-result-list"></dl>
       <div class="index_settings-actions">
         <button class="index_start-sub js-result-again" type="button">重新再來</button>
-        <button class="index_start-sub js-result-new" type="button">換張地圖</button>
+        <button class="index_start-sub js-result-new" type="button">更換種子碼</button>
+      </div>
+    </div>
+
+    <!-- 教學做完、走到教學的逃生口時顯示 -->
+    <div class="index_start-box index_finish" role="dialog" aria-labelledby="finishTitle">
+      <h2 id="finishTitle" class="index_settings-title js-finish-title">完成教學！</h2>
+      <p class="index_ask-text">是否離開教學？</p>
+      <div class="index_settings-actions">
+        <button class="index_start-sub js-finish-start" type="button">開始遊戲</button>
+        <button class="index_start-sub js-finish-stay" type="button">繼續探索</button>
       </div>
     </div>
 
@@ -95,11 +106,11 @@
     <li><kbd>點左鍵</kbd>攻擊（揮擊）</li>
     <li><kbd>按住左鍵</kbd>蓄力投擲（越久越遠）</li>
     <li><kbd>Q</kbd>放下手上的物品</li>
-    <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水</li>
-    <li><kbd>中鍵</kbd>對準物品 = 拿到左手；沒對準 = 左右手交換</li>
+    <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水、熄滅手上的火把</li>
+    <li><kbd>中鍵</kbd>左右手交換</li>
     <li class="index_keys-group">互動</li>
     <li><kbd>E</kbd>拿取、放置</li>
-    <li><kbd>點右鍵</kbd>點燃、熄滅火把與篝火（再按取消）</li>
+    <li><kbd>點右鍵</kbd>點燃、熄滅對準的火（再按取消）</li>
     <li><kbd>E</kbd>對準目標讀條：裝水、開啟（再按中斷）</li>
     <li><kbd>F</kbd>在牆上、地上刻記號</li>
     <li><kbd>X</kbd>念咒語：點亮這一區所有的火把（讀過書台桌上的書之後）</li>

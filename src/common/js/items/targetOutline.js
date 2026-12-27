@@ -82,6 +82,9 @@ export const meshOutline = mesh => {
   return shell(mesh.geometry, () => [mesh.geometry], mesh.matrixWorld)
 }
 
+/** 載入時先編譯 shader 用 */
+export const outlineSample = () => shell('sample', () => [new THREE.BoxGeometry(0.1, 0.1, 0.1)])
+
 /** 合併成一個，每個頂點加上「往外推的方向」：同一個位置的面的法線平均，尖角才不會裂開 */
 function shellGeometry(list) {
   const plain = list.map(g => {
