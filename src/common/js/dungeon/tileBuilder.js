@@ -871,15 +871,16 @@ export class TileBuilder {
    * @param {boolean} isCeiling 天花板（正面朝下）
    * @param {number[][]} areas 要鋪的範圍 [x0, x1, z0, z1]（沒碰到任何一個範圍的石塊不放）
    * @param {(x: number, z: number) => number} out 石面比基準面凸出多少
-   * @param {{ sizes: number[], tilt: number | ((x: number, z: number) => number), depth: number }} shape sizes = [排寬最小, 最大, 石塊長最小, 最大]；tilt = 最多歪多少（或依位置）
+   * @param {{ sizes: number[], tilt: number | ((x: number, z: number) => number), depth: number, isAlongZ?: boolean }} shape sizes = [排寬最小, 最大, 石塊長最小, 最大]；tilt = 最多歪多少（或依位置）；isAlongZ = 固定排的方向（不給 = 隨機）
    * @param {object | ((x: number, z: number) => object)} options StoneBatch.block 的選項（或依位置；可以多給 depth = 這塊的厚度）
    * @param {(slab: number[]) => boolean} isSkipped 這個範圍不放石頭
    * @returns {number[][]} 每塊石頭的範圍 [x0, x1, z0, z1]
    */
-  _layStones(batch, isCeiling, areas, out, { sizes: [rowMin, rowMax, min, max], tilt, depth }, options, rng, isSkipped = null, grid = rng, bounds = null) {
+  _layStones(batch, isCeiling, areas, out, { sizes: [rowMin, rowMax, min, max], tilt, depth, isAlongZ: along }, options, rng, isSkipped = null, grid = rng, bounds = null) {
     const { half, height } = this
     const [bx0, bx1, bz0, bz1] = bounds ?? [-half, half, -half, half]
-    const isAlongZ = grid.chance(0.5)
+    const isRandom = grid.chance(0.5) // 固定方向時也照樣抽（後面的石塊大小不變）
+    const isAlongZ = along ?? isRandom
     const k = half > 10 ? 1.4 : 1 // 大房間用大一點的石板（面數、記憶體才不會太多）
     const s = isCeiling ? -1 : 1
     const slabs = []
@@ -926,7 +927,7 @@ export class TileBuilder {
     }
   }
 
-  /** 地板：大石板，高低差很小（走路是平的，y = 0） */
+  /** 地板：大石板，高低差很小（走路是平的，y = 0）；每間房間的石板都排同一個方向（一排排沿著南北），走到隔壁才不會轉向 */
   _buildFloor(ctx) {
     const { add, addReady, rng, cell, floor, plots, hulls, colliders, exit, trap } = ctx
     const { half, wall, joint } = this
@@ -946,7 +947,7 @@ export class TileBuilder {
     const isTrap = ([x0, x1, z0, z1]) => trap && !trap.slab && x0 < trap.x && x1 > trap.x && z0 < trap.z && z1 > trap.z && x0 > -lim && x1 < lim && z0 > -lim && z1 < lim && x1 - x0 < 2.2 && z1 - z0 < 2.2 &&
       !colliders.some(c => c.type === 'circle' && Math.hypot(c.x - (x0 + x1) / 2, c.z - (z0 + z1) / 2) < c.r + Math.hypot(x1 - x0, z1 - z0) / 2) &&
       !plots.some(({ area: r }) => x1 > r[0] && x0 < r[1] && z1 > r[2] && z0 < r[3])
-    this._layStones(floor, false, areas, () => rng.range(-0.025, 0.01), { sizes: [0.8, 1.35, 0.8, 1.8], tilt: 0.007, depth: 0.14 }, { tint: look.tint, moss: look.moss, relief: 0.3, grid: 0.6, jointDark: 0.045 }, rng, slab => {
+    this._layStones(floor, false, areas, () => rng.range(-0.025, 0.01), { sizes: [0.8, 1.35, 0.8, 1.8], tilt: 0.007, depth: 0.14, isAlongZ: true }, { tint: look.tint, moss: look.moss, relief: 0.3, grid: 0.6, jointDark: 0.045 }, rng, slab => {
       if (isTrap(slab)) {
         trap.slab = slab
         return true

@@ -124,6 +124,22 @@ export class SettingsPanel {
     dungeon.add(actions, 'useSeed').name('用這個種子生成')
     dungeon.add(actions, 'regenerate').name('隨機生成')
 
+    // 座標（回報問題）：生成現在的種子、位置、面向、視角（複製到剪貼簿），貼上別人給的座標可以直接過去
+    const spotFolder = gui.addFolder('座標（回報問題）')
+    const spot = {
+      text: '',
+      make: () => {
+        spot.text = JSON.stringify(game.snapshot())
+        spotText.updateDisplay()
+        navigator.clipboard?.writeText(spot.text).catch(() => {})
+        console.log(spot.text)
+      },
+      go: () => spot.text && game.goto(spot.text).catch(err => console.warn('座標格式不對', err)),
+    }
+    spotFolder.add(spot, 'make').name('📍 生成現在座標（複製）')
+    const spotText = spotFolder.add(spot, 'text').name('座標')
+    spotFolder.add(spot, 'go').name('➜ 前往這個座標')
+
     // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
     const slimeFolder = gui.addFolder('史萊姆（測試）')
     slimeFolder.add({ spawn: () => game.slimes.spawnInFront() }, 'spawn').name('▶ 在前方 5 m 生一隻')

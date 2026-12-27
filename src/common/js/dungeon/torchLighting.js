@@ -12,6 +12,10 @@ const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
  *   （只算隔壁的話，隔兩塊的地方就算在範圍內也全黑，走近一點才整塊突然亮起來）
  * - shader 從世界座標算出像素在哪個圖塊，只算那一列的燈 → 火把總數增加，每個像素的計算量不變
  * - 鄰居的光、照進洞口通道的光，要真的從洞口或牆上的破洞（openings.js）穿過去才算（不會穿牆）
+ * - 房間是一個整體：別的房間照進來的火，同一間的每一塊都用同一份清單
+ * - 別的房間的火：沿著火 → 像素的直線，一塊一塊檢查經過的圖塊（每一塊只管自己那一側的牆面），每面牆都要從洞口、破洞穿過去
+ *   （只看像素所在那一塊的牆的話，光從別的圖塊的牆穿過來也不知道，交界兩邊會差很多）
+ * - 同一間房間的火：房間裡面不切；像素在牆的厚度裡面（門洞的通道）才看洞口，跟走廊那一側的算法接得起來
  */
 export class TorchLighting {
   constructor() {
@@ -65,6 +69,8 @@ export class TorchLighting {
       neighbors: DIRS.filter(d => cell.mask & d.bit || cell.wallHoles?.[d.key]).map(d => (cell.j + d.dj) * size + cell.i + d.di).filter(n => cells[n].room !== cell.room), // 別的房間、走廊（要從洞口穿過來）
       holes: holeRects(cell, layout),
     }))
+    // 整間房間有洞口相通的鄰居（別的房間、走廊）：房間裡任何一支火都算照得到（門洞的通道、牆縫就算從火的位置斜斜地看不到洞口，也會被照到；擋多少由 shader 判斷）
+    this.rows.forEach((row, k) => (row.doorNeighbors = [...new Set([k, ...row.room].flatMap(n => this.rows[n].neighbors))]))
     this.uniforms.torchGrid.value.set(size, tileSize)
     this.layout = layout
     this.isDirty = true
@@ -108,7 +114,8 @@ export class TorchLighting {
     })
     const lists = this.rows.map((row, k) => {
       const room = [own[k], ...row.room.map(n => own[n])].flat()
-      return { own: own[k].length, room: room.length, lights: [...room, ...far[k]], holes: row.holes }
+      const outside = [...new Set([far[k], ...row.room.map(n => far[n])].flat())] // 別的房間照進來的：整間房間共用（不然交界兩邊的燈不一樣）
+      return { own: own[k].length, room: room.length, lights: [...room, ...outside], holes: row.holes }
     })
     const need = FIRST_LIGHT + Math.max(...lists.map(list => list.lights.length))
     if (need > this.uniforms.torchMap.value.image.width || this.uniforms.torchMap.value.image.height !== lists.length) {
@@ -144,6 +151,16 @@ export class TorchLighting {
     if (at && at.k === k && at.range === range && Math.abs(at.x - light.x) < 0.05 && Math.abs(at.z - light.z) < 0.05) return light.reach
     const row = this.rows[k]
     const out = new Set(row.neighbors) // 隔壁有洞口相通的：一定算（貼著洞口旁邊的火，從火的位置看不太到洞口）
+    if (this.layout) {
+      // 整間房間的洞口外面那一塊：在範圍內就算
+      const half = this.layout.tileSize / 2
+      const { cells } = this.layout
+      row.doorNeighbors.forEach(n => {
+        const cell = cells[n]
+        const gap = Math.hypot(Math.max(0, Math.abs(cell.x - light.x) - half), Math.max(0, Math.abs(cell.z - light.z) - half))
+        if (gap < range && !cell.isVoid) out.add(n)
+      })
+    }
     if (this.see && this.layout) {
       const half = this.layout.tileSize / 2
       // 霧濃度 = 2.3 / range：visibleCells 走到離火超過 range 的圖塊就停
@@ -161,37 +178,169 @@ export class TorchLighting {
 }
 
 /**
- * 某一點有多亮（火光）：跟 shader 一樣，所在圖塊與相通鄰居的火，強度 × 距離衰減（three.js 的 getDistanceAttenuation）
- * isBlocked(from, to) = 中間被牆、石頭擋住（用物理的射線；不算洞口的形狀、閃動、影子）
+ * 某一點有多亮（火光）：跟 shader（LIGHTS）一樣的算法，畫面上看到的亮度與這個數字一致
+ * 所在圖塊那一列的火 × 距離衰減（three.js 的 getDistanceAttenuation）× 牆、洞口擋掉多少（torchThroughDoors 的 JS 版，洞口邊緣一樣是柔和地過渡）
+ * 不算閃動、表面的朝向、影子、房間裡擺設的遮擋
  * @returns {{ total: number, count: number, nearest: number }} total = 加起來的亮度、count = 照得到的火有幾支、nearest = 最近那支的距離
  */
-export function lightLevelAt(lighting, point, isBlocked = null) {
-  const map = lighting.uniforms.torchMap.value
-  const { data, width } = map.image
-  const [size, tileSize] = [lighting.uniforms.torchGrid.value.x, lighting.uniforms.torchGrid.value.y]
-  const [range, decay] = [lighting.uniforms.torchRange.value.x, lighting.uniforms.torchRange.value.y]
+export function lightLevelAt(lighting, point) {
+  const U = lighting.uniforms
+  const { data, width } = U.torchMap.value.image
+  const [size, tileSize] = [U.torchGrid.value.x, U.torchGrid.value.y]
+  const [range, decay] = [U.torchRange.value.x, U.torchRange.value.y]
+  const result = { total: 0, count: 0, nearest: Infinity }
   const i = Math.round(-point.x / tileSize)
   const j = Math.round(point.z / tileSize)
-  const result = { total: 0, count: 0, nearest: Infinity }
   if (i < 0 || j < 0 || i >= size || j >= size || !data) return result
-  const row = (j * size + i) * width * 4
-  const total = data[row]
+  const texel = (k, row) => data.subarray((row * width + k) * 4, (row * width + k) * 4 + 4)
+  const row = j * size + i
+  const head = texel(0, row)
   const light = new THREE.Vector3()
-  for (let k = 0; k < total; k++) {
-    const o = row + (FIRST_LIGHT + k) * 4
-    let [x, y, z, w] = [data[o], data[o + 1], data[o + 2], data[o + 3]]
+  for (let k = 0; k < head[0]; k++) {
+    let [x, y, z, w] = texel(FIRST_LIGHT + k, row)
     if (y > 50) y -= 100 // 會動的火
     if (w > 500) w -= 1000 // 藍火
     const dist = light.set(x, y, z).distanceTo(point)
     if (dist >= range) continue
-    const falloff = (1 / Math.max(dist ** decay, 0.01)) * Math.max(0, 1 - (dist / range) ** 4) ** 2
-    const strength = Math.abs(w) * falloff
-    if (strength <= 0 || isBlocked?.(point, light)) continue
+    let strength = Math.abs(w) * (1 / Math.max(dist ** decay, 0.01)) * Math.max(0, 1 - (dist / range) ** 4) ** 2
+    strength *= k < head[2] ? roomInWall(U, texel, [i, j], light, point) : throughPath(U, texel, light, point) // 同一間房間的火：像素在牆的厚度裡面才看洞口；別的：沿著直線一塊一塊檢查
+    if (strength <= 1e-4) continue
     result.total += strength
     result.count++
     result.nearest = Math.min(result.nearest, dist)
   }
   return result
+}
+
+// 下面是 shader 的 torchThroughPath、torchThroughCell、torchThroughDoors、torchThroughHoles 的 JS 版（改 shader 時這裡也要一起改）
+const smooth = (a, b, x) => {
+  const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+function throughCell(U, texel, [ci, cj], l, p) {
+  const [size, tileSize] = [U.torchGrid.value.x, U.torchGrid.value.y]
+  const row = cj * size + ci
+  const [cx, cz] = [-ci * tileSize, cj * tileSize]
+  const sides = texel(1, row)
+  const insets = Array.from(sides, v => (v >= 6500 ? U.torchThin.value : U.torchInset.value))
+  const [ax, az, bx, bz] = [l.x - cx, l.z - cz, p.x - cx, p.z - cz]
+  let pass = throughDoors(U, texel, row, 0, ax, bx, az, bz, l.y, p.y, insets.slice(0, 2), true) * throughDoors(U, texel, row, 2, az, bz, ax, bx, l.y, p.y, insets.slice(2), true)
+  // 光線進出這一塊的那兩點（在圖塊的邊上）落在旁邊那面牆的厚度裡：那面牆在那一點要是開的
+  const half = tileSize / 2
+  const d = [bx - ax, bz - az].map(v => (Math.abs(v) < 1e-6 ? 1e-6 : v))
+  const t0 = [(-half - ax) / d[0], (-half - az) / d[1]]
+  const t1 = [(half - ax) / d[0], (half - az) / d[1]]
+  const tMin = [Math.min(t0[0], t1[0]), Math.min(t0[1], t1[1])]
+  const tMax = [Math.max(t0[0], t1[0]), Math.max(t0[1], t1[1])]
+  const tIn = Math.max(...tMin)
+  const tOut = Math.min(...tMax)
+  const edge = (axis, t) => {
+    const [qx, qy, qz] = [ax + (bx - ax) * t, l.y + (p.y - l.y) * t, az + (bz - az) * t]
+    if (axis === 0) {
+      if (qz < -half + insets[2]) return openAt(U, texel, row, 2, qx, qy)
+      if (qz > half - insets[3]) return openAt(U, texel, row, 3, qx, qy)
+    } else {
+      if (qx < -half + insets[0]) return openAt(U, texel, row, 0, qz, qy)
+      if (qx > half - insets[1]) return openAt(U, texel, row, 1, qz, qy)
+    }
+    return 1
+  }
+  if (tIn < tOut) {
+    if (tIn > 0 && tIn < 1) pass *= edge(tMin[0] > tMin[1] ? 0 : 1, tIn)
+    if (tOut > 0 && tOut < 1) pass *= edge(tMax[0] < tMax[1] ? 0 : 1, tOut)
+  }
+  return pass
+}
+
+function openAt(U, texel, row, wall, side, y) {
+  const half = U.torchGrid.value.y * 0.5
+  const door = texel(1, row)[wall]
+  const isSolid = door >= 4500
+  const isGone = door >= 2500 && !isSolid
+  const isWide = door >= 500 && !isGone && !isSolid
+  let open = isSolid ? 0 : (1 - smooth(1.7, 2.6, Math.abs(side - door + (isWide ? 1000 : 0)) - (isWide ? 1.5 : 0))) * (1 - smooth(DOOR_HEIGHT + 0.2, DOOR_HEIGHT + 0.7, y))
+  if (isGone) open = 1
+  if (door >= 6500) {
+    const ends = door - 7000
+    open = Math.max(open, (side <= 0 ? ends % 2 : ends >= 2 ? 1 : 0) * smooth(half - 1.8, half - 0.7, Math.abs(side)))
+  }
+  for (let k = 0; k < HOLES_PER_SIDE; k++) {
+    const r = texel(2 + wall * HOLES_PER_SIDE + k, row)
+    if (r[2] > 0) open = Math.max(open, (1 - smooth(r[2] - 0.1, r[2] + 0.25, Math.abs(side - r[0]))) * (1 - smooth(r[3] - 0.1, r[3] + 0.25, Math.abs(y - r[1]))))
+  }
+  return open
+}
+
+function throughPath(U, texel, l, p) {
+  const [size, tileSize] = [U.torchGrid.value.x, U.torchGrid.value.y]
+  const a = [-l.x / tileSize, l.z / tileSize]
+  const b = [-p.x / tileSize, p.z / tileSize]
+  const cell = a.map(v => Math.floor(v + 0.5))
+  const last = b.map(v => Math.floor(v + 0.5))
+  const dir = [b[0] - a[0], b[1] - a[1]]
+  const stp = dir.map(Math.sign)
+  const inv = dir.map(v => 1 / Math.max(Math.abs(v), 1e-6))
+  const next = [0, 1].map(q => (stp[q] * (cell[q] - a[q]) + 0.5) * inv[q])
+  let pass = 1
+  for (let k = 0; k < 8; k++) {
+    if (cell.every(v => v >= 0 && v < size)) pass *= throughCell(U, texel, cell, l, p)
+    if (pass <= 0 || (cell[0] === last[0] && cell[1] === last[1])) break
+    const q = next[0] < next[1] ? 0 : 1
+    cell[q] += stp[q]
+    next[q] += inv[q]
+  }
+  return pass
+}
+
+function roomInWall(U, texel, [ci, cj], l, p) {
+  const [size, tileSize] = [U.torchGrid.value.x, U.torchGrid.value.y]
+  const half = tileSize / 2
+  const insets = Array.from(texel(1, cj * size + ci), v => (v >= 6500 ? U.torchThin.value : U.torchInset.value))
+  const [bx, bz] = [p.x + ci * tileSize, p.z - cj * tileSize]
+  const isInWall = Math.abs(bx) > half - (bx < 0 ? insets[0] : insets[1]) || Math.abs(bz) > half - (bz < 0 ? insets[2] : insets[3])
+  return isInWall ? throughPath(U, texel, l, p) : 1
+}
+
+function throughDoors(U, texel, row, wall, lAlong, pAlong, lSide, pSide, lY, pY, insets, isOwn) {
+  const half = U.torchGrid.value.y * 0.5
+  const inset = U.torchInset.value
+  const walls = [-half - insets[0], -half + insets[0], half - insets[1], half + insets[1]]
+  const span = pAlong - lAlong
+  if (Math.abs(span) < 1e-4) return 1
+  const doors = texel(1, row)
+  const across = wall === 0 ? [doors[2], doors[3]] : [doors[0], doors[1]]
+  const isOpenEnd = across.map(v => (v >= 2500 && v < 4500 ? 1 : 0))
+  let pass = 1
+  walls.forEach((plane, q) => {
+    if (isOwn && (q === 0 || q === 3)) return // 隔壁那一側的牆面
+    const t = (plane - lAlong) / span
+    if (t < 0 || t > 1) return
+    const side = lSide + (pSide - lSide) * t
+    if (Math.abs(side) > half + inset * (1 - (side <= 0 ? isOpenEnd[0] : isOpenEnd[1]))) return // 圖塊外面（牆面往外延伸的平面）不算
+    const y = lY + (pY - lY) * t
+    const door = doors[wall === 0 ? (q < 2 ? 0 : 1) : q < 2 ? 2 : 3]
+    const isSolid = door >= 4500
+    const isGone = door >= 2500 && !isSolid
+    const isWide = door >= 500 && !isGone && !isSolid
+    let open = isSolid ? 0 : (1 - smooth(1.7, 2.6, Math.abs(side - door + (isWide ? 1000 : 0)) - (isWide ? 1.5 : 0))) * (1 - smooth(DOOR_HEIGHT + 0.2, DOOR_HEIGHT + 0.7, y))
+    if (isGone) open = 1
+    if (door >= 6500) {
+      // 隔牆：在房間裡面斷掉的那一頭，光繞得過去
+      const ends = door - 7000
+      const isFreeEnd = side <= 0 ? ends % 2 : ends >= 2 ? 1 : 0
+      open = Math.max(open, isFreeEnd * smooth(half - 1.8, half - 0.7, Math.abs(side)))
+    }
+    // 牆上的破洞
+    const holeWall = wall + (q < 2 ? 0 : 1)
+    for (let k = 0; k < HOLES_PER_SIDE; k++) {
+      const r = texel(2 + holeWall * HOLES_PER_SIDE + k, row)
+      if (r[2] <= 0) continue
+      open = Math.max(open, (1 - smooth(r[2] - 0.1, r[2] + 0.25, Math.abs(side - r[0]))) * (1 - smooth(r[3] - 0.1, r[3] + 0.25, Math.abs(y - r[1]))))
+    }
+    pass *= open
+  })
+  return pass
 }
 
 /**
@@ -260,7 +409,8 @@ vec2 torchThroughHoles( int row, int wall, vec2 side, vec2 y ) {
 
 // 光線（l → p，圖塊座標）沿著一個軸前進時，穿過牆的地方是不是在洞口、破洞裡；along = 那個軸、side = 牆的方向、y = 高度、wall = 那個軸負的那面牆
 // insets = 這個軸負、正那兩面牆擋光的平面離圖塊邊緣多遠（隔牆比較薄）
-float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lSide, float pSide, float lY, float pY, vec2 insets ) {
+// isOwn = 只看自己這一側的牆面（沿著光線一塊一塊檢查時，隔壁那一側的牆面由隔壁那一塊算）
+float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lSide, float pSide, float lY, float pY, vec2 insets, bool isOwn ) {
   float torchHalf = torchGrid.y * 0.5;
   vec4 walls = vec4( -torchHalf - insets.x, -torchHalf + insets.x, torchHalf - insets.y, torchHalf + insets.y ); // 鄰居的牆面、自己的牆面
 
@@ -268,12 +418,17 @@ float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lS
   if ( abs( span ) < 1e-4 ) return 1.0;
   vec4 t = ( walls - lAlong ) / span;
   vec4 isCrossed = step( vec4( 0.0 ), t ) * step( t, vec4( 1.0 ) );
+  if ( isOwn ) isCrossed.xw = vec2( 0.0 );
   vec4 side = lSide + ( pSide - lSide ) * t;
   // 牆只有這一塊的長度（加上轉角的牆厚）：穿過的地方在圖塊外面（牆面往外延伸的平面）不算
   //（不然火在隔壁、剛好落在這面牆的厚度範圍裡時，光會被一面不存在的牆整片擋掉，動一點又突然全亮）
-  isCrossed *= step( abs( side ), vec4( torchHalf + torchInset ) );
-  vec4 y = lY + ( pY - lY ) * t;
+  // 那一頭接著同一間房間（整面牆都沒有）：轉角的牆厚算隔壁那一塊的，這裡只算到圖塊邊緣
   vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
+  vec2 across = wall == 0 ? doors.zw : doors.xy;
+  vec2 isOpenEnd = step( vec2( 2500.0 ), across ) - step( vec2( 4500.0 ), across );
+  vec4 limit = torchHalf + torchInset * ( 1.0 - mix( vec4( isOpenEnd.y ), vec4( isOpenEnd.x ), step( side, vec4( 0.0 ) ) ) );
+  isCrossed *= step( abs( side ), limit );
+  vec4 y = lY + ( pY - lY ) * t;
   vec4 door = wall == 0 ? doors.xxyy : doors.zzww;
   vec4 isSolid = step( vec4( 4500.0 ), door ); // 整面都是牆（隔牆也是）：光過不去
   vec4 isGone = step( vec4( 2500.0 ), door ) - isSolid; // 整面牆都沒有：光全部穿過去
@@ -288,6 +443,91 @@ float torchThroughDoors( int row, int wall, float lAlong, float pAlong, float lS
   if ( isCrossed.z + isCrossed.w > 0.0 ) open.zw = max( open.zw, torchThroughHoles( row, wall + 1, side.zw, y.zw ) );
   vec4 pass = mix( vec4( 1.0 ), open, isCrossed );
   return pass.x * pass.y * pass.z * pass.w;
+}
+
+// 一面牆（0 ~ 3 = -x、+x、-z、+z）在 side（沿著牆）、y（高度）那一點開著多少：洞口、整面沒有、隔牆斷掉的那頭、破洞
+float torchOpenAt( int row, int wall, float side, float y ) {
+  float torchHalf = torchGrid.y * 0.5;
+  vec4 doors = texelFetch( torchMap, ivec2( 1, row ), 0 );
+  float door = wall == 0 ? doors.x : wall == 1 ? doors.y : wall == 2 ? doors.z : doors.w;
+  float isSolid = step( 4500.0, door );
+  float isGone = step( 2500.0, door ) - isSolid;
+  float isWide = step( 500.0, door ) - isGone - isSolid;
+  float open = ( 1.0 - smoothstep( 1.7, 2.6, abs( side - door + isWide * 1000.0 ) - isWide * 1.5 ) ) * ( 1.0 - smoothstep( ${(DOOR_HEIGHT + 0.2).toFixed(2)}, ${(DOOR_HEIGHT + 0.7).toFixed(2)}, y ) ) * ( 1.0 - isSolid );
+  open = max( open, isGone );
+  float ends = ( door - 7000.0 ) * step( 6500.0, door );
+  float isFreeEnd = side <= 0.0 ? mod( ends, 2.0 ) : step( 2.0, ends );
+  open = max( open, isFreeEnd * smoothstep( torchHalf - 1.8, torchHalf - 0.7, abs( side ) ) );
+  for ( int k = 0; k < ${HOLES_PER_SIDE}; k ++ ) {
+    vec4 r = texelFetch( torchMap, ivec2( 2 + wall * ${HOLES_PER_SIDE} + k, row ), 0 );
+    if ( r.z <= 0.0 ) continue;
+    open = max( open, ( 1.0 - smoothstep( r.z - 0.1, r.z + 0.25, abs( side - r.x ) ) ) * ( 1.0 - smoothstep( r.w - 0.1, r.w + 0.25, abs( y - r.y ) ) ) );
+  }
+  return open;
+}
+
+// 光線從圖塊的邊（axis = 0：x 那條邊、1：z 那條邊）進出的那一點 q（圖塊座標），落在旁邊那面牆的厚度裡 = 沿著牆裡面走：那面牆在那一點要是開的
+float torchEdgeOpen( int row, int axis, vec3 q, vec4 insets ) {
+  float torchHalf = torchGrid.y * 0.5;
+  if ( axis == 0 ) {
+    if ( q.z < -torchHalf + insets.z ) return torchOpenAt( row, 2, q.x, q.y );
+    if ( q.z > torchHalf - insets.w ) return torchOpenAt( row, 3, q.x, q.y );
+  } else {
+    if ( q.x < -torchHalf + insets.x ) return torchOpenAt( row, 0, q.z, q.y );
+    if ( q.x > torchHalf - insets.y ) return torchOpenAt( row, 1, q.z, q.y );
+  }
+  return 1.0;
+}
+
+// 光（l，世界座標）照到像素（p）要穿過第 cell 塊（自己那一側）的哪些牆、洞口
+float torchThroughCell( vec2 cell, vec3 l, vec3 p ) {
+  int row = int( cell.y * torchGrid.x + cell.x );
+  vec3 center = vec3( -cell.x, 0.0, cell.y ) * torchGrid.y;
+  vec4 sides = texelFetch( torchMap, ivec2( 1, row ), 0 );
+  vec4 insets = mix( vec4( torchInset ), vec4( torchThin ), step( vec4( 6500.0 ), sides ) );
+  vec3 a = l - center;
+  vec3 b = p - center;
+  float pass = torchThroughDoors( row, 0, a.x, b.x, a.z, b.z, a.y, b.y, insets.xy, true ) * torchThroughDoors( row, 2, a.z, b.z, a.x, b.x, a.y, b.y, insets.zw, true );
+  // 光線進出這一塊的那兩點（在圖塊的邊上）
+  float torchHalf = torchGrid.y * 0.5;
+  vec2 d = b.xz - a.xz;
+  vec2 inv = 1.0 / mix( d, vec2( 1e-6 ), step( abs( d ), vec2( 1e-6 ) ) );
+  vec2 t0 = ( vec2( -torchHalf ) - a.xz ) * inv;
+  vec2 t1 = ( vec2( torchHalf ) - a.xz ) * inv;
+  vec2 tMin = min( t0, t1 );
+  vec2 tMax = max( t0, t1 );
+  float tIn = max( tMin.x, tMin.y );
+  float tOut = min( tMax.x, tMax.y );
+  if ( tIn < tOut ) {
+    if ( tIn > 0.0 && tIn < 1.0 ) pass *= torchEdgeOpen( row, tMin.x > tMin.y ? 0 : 1, mix( a, b, tIn ), insets );
+    if ( tOut > 0.0 && tOut < 1.0 ) pass *= torchEdgeOpen( row, tMax.x < tMax.y ? 0 : 1, mix( a, b, tOut ), insets );
+  }
+  return pass;
+}
+
+// 別的房間的火：沿著火 → 像素的直線，一塊一塊檢查經過的圖塊（格子座標 = (-x, z) / 圖塊大小，圖塊中心在整數上）
+float torchThroughPath( vec3 l, vec3 p ) {
+  vec2 a = vec2( -l.x, l.z ) / torchGrid.y;
+  vec2 b = vec2( -p.x, p.z ) / torchGrid.y;
+  vec2 cell = floor( a + 0.5 );
+  vec2 last = floor( b + 0.5 );
+  vec2 dir = b - a;
+  vec2 stp = sign( dir );
+  vec2 inv = 1.0 / max( abs( dir ), vec2( 1e-6 ) );
+  vec2 next = ( stp * ( cell - a ) + 0.5 ) * inv; // 下一條交界在直線上的位置（0 ~ 1）
+  float pass = 1.0;
+  for ( int k = 0; k < 8; k ++ ) {
+    if ( all( greaterThanEqual( cell, vec2( 0.0 ) ) ) && all( lessThan( cell, vec2( torchGrid.x ) ) ) ) pass *= torchThroughCell( cell, l, p );
+    if ( pass <= 0.0 || cell == last ) break;
+    if ( next.x < next.y ) {
+      cell.x += stp.x;
+      next.x += inv.x;
+    } else {
+      cell.y += stp.y;
+      next.y += inv.y;
+    }
+  }
+  return pass;
 }
 `
 
@@ -329,9 +569,15 @@ const LIGHTS = `
     #endif
     strength *= smoothstep( 0.0, 0.1, dot( facing, directLight.direction ) ); // 光在表面背後：不照亮（否則裂痕的邊會變成一條條亮線）
     if ( strength <= 0.0 ) continue;
-    if ( i >= room ) { // 同一間房間的火（含自己這一塊）：牆、隔牆都不切（硬切的平面會在石頭上留下一條條直線的影子；背對火的那一面靠光照的方向自然變暗）；別的房間、走廊：要從洞口穿過來
-      vec3 l = torch.xyz - center;
-      strength *= torchThroughDoors( row, 0, l.x, p.x, l.z, p.z, l.y, p.y, insets.xy ) * torchThroughDoors( row, 2, l.z, p.z, l.x, p.x, l.y, p.y, insets.zw );
+    if ( i < room ) {
+      // 同一間房間的火：像素在牆的厚度裡面（門洞的通道、牆縫深處）才要看光有沒有從洞口照進來；房間裡面不切
+      //（不然門洞的通道從圖塊交界切成兩半：走廊那一半要穿過洞口，房間這一半整間的火全部照得到，亮度差好幾倍）
+      // 跟別的房間的火一樣沿著直線一塊一塊檢查（光可能先穿過同一間另一塊的牆）
+      if ( abs( p.x ) > torchHalf - ( p.x < 0.0 ? insets.x : insets.y ) || abs( p.z ) > torchHalf - ( p.z < 0.0 ? insets.z : insets.w ) ) strength *= torchThroughPath( torch.xyz, vTorchWorld );
+      if ( strength <= 0.0 ) continue;
+    }
+    if ( i >= room ) { // 別的房間、走廊的火：沿著直線一塊一塊檢查，每面牆都要從洞口穿過來（同一間房間的火在上面：房間裡面不切，硬切的平面會在石頭上留下一條條直線的影子）
+      strength *= torchThroughPath( torch.xyz, vTorchWorld );
       if ( strength <= 0.0 ) continue;
     }
     directLight.color = ( isBlue ? torchBlue : torchColor ) * strength;

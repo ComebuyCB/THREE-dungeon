@@ -155,53 +155,143 @@ export class DungeonBuilder {
   }
 
   /**
-   * 聲音走的路（牆會擋住聲音）：從 from 走到 to，只能穿過洞口（門的正中間）
-   * 回傳 { distance: 走的路有多長（每穿過一個洞口再多算 DOOR_LOSS 公尺）, toward: 聲音從哪個方向來（路上的第一個洞口；同一個圖塊 = 聲源本身） }
+   * 聲音走的路（牆會擋住聲音）：從 from 走到 to，只能穿過洞口；同一間房間沒有牆的交界整條都通（不是「門」）
+   * 先用 Dijkstra 找要經過哪些洞口，再把路拉直：看得到的就直接走過去（大房間裡不會繞到交界的正中間）
+   * 回傳 { distance: 走的路有多長（每穿過一個真的洞口再多算 DOOR_LOSS 公尺）, toward: 聲音從哪個方向來（拉直後的第一個轉彎點；看得到 = 聲源本身）, points: 沿路的轉彎點（洞口的中心…，最後是 to） }
    * toCell = 聲源在哪個圖塊（不給 = 用位置找；出口樓梯頂在圖塊外面，要給）
    */
   soundPath(from, to, toCell = this.getCell(to.x, to.z)) {
     const start = this.getCell(from.x, from.z)
-    if (!start || !toCell || start === toCell) return { distance: from.distanceTo(to), toward: to }
+    if (!start || !toCell || start === toCell || (toCell === this.getCell(to.x, to.z) && this.isLineOpen(from, to))) return { distance: from.distanceTo(to), toward: to, points: [to] }
     const { size } = this.layout
     const half = this.layout.tileSize / 2
     const DOOR_LOSS = 2
-    const doorOf = (cell, d) => new THREE.Vector3(cell.x + d.x * half, from.y, cell.z + d.z * half)
+    const doorOf = (cell, d) => {
+      const { door = 0, isGone } = cell.openings?.[d.key] ?? {}
+      const offset = isGone ? 0 : (d.x ? -d.x : d.z) * door // 洞口中心偏多少（東西牆 = z、南北牆 = x）
+      return new THREE.Vector3(cell.x + d.x * half + (d.x ? 0 : offset), from.y, cell.z + d.z * half + (d.x ? offset : 0))
+    }
     // Dijkstra：節點 = 洞口；圖塊不多，每次重算就好
-    const best = new Map() // 洞口的 key → { distance, first: 第一個洞口的位置 }
+    const best = new Map() // 洞口的 key → { distance, at, prev }
     const queue = []
     const neighbor = (cell, d) => {
       const [i, j] = [cell.i + d.di, cell.j + d.dj]
       return i < 0 || j < 0 || i >= size || j >= size ? null : this.layout.cells[j * size + i]
     }
-    const push = (cell, d, distance, first) => {
+    const push = (cell, d, distance, prev) => {
       const next = neighbor(cell, d)
       if (!next) return // 出口往外的洞口
       const key = [cell.n, next.n].sort((a, b) => a - b).join('-') // 兩邊共用同一個洞口
       if ((best.get(key)?.distance ?? Infinity) <= distance) return
-      const entry = { distance, first, at: doorOf(cell, d), next }
+      const isDoor = !cell.openings?.[d.key]?.isGone
+      const entry = { distance, at: doorOf(cell, d), next, prev, isDoor }
       best.set(key, entry)
       queue.push(entry)
     }
-    DIRS.filter(d => start.mask & d.bit).forEach(d => {
-      const at = doorOf(start, d)
-      push(start, d, from.distanceTo(at) + DOOR_LOSS, at)
-    })
+    const lossOf = (cell, d) => (cell.openings?.[d.key]?.isGone ? 0 : DOOR_LOSS)
+    DIRS.filter(d => start.mask & d.bit).forEach(d => push(start, d, from.distanceTo(doorOf(start, d)) + lossOf(start, d), null))
     let result = null
     while (queue.length) {
       queue.sort((a, b) => a.distance - b.distance)
-      const { distance, first, at, next } = queue.shift()
+      const entry = queue.shift()
+      const { distance, at, next } = entry
       if (result && distance >= result.distance) break
       if (next === toCell) {
         const total = distance + at.distanceTo(to)
-        if (!result || total < result.distance) result = { distance: total, toward: first }
+        if (!result || total < result.distance) result = { distance: total, last: entry }
         continue
       }
       DIRS.filter(d => next.mask & d.bit).forEach(d => {
         const door = doorOf(next, d)
-        if (door.distanceTo(at) > 0.1) push(next, d, distance + at.distanceTo(door) + DOOR_LOSS, first)
+        if (door.distanceTo(at) > 0.1) push(next, d, distance + at.distanceTo(door) + lossOf(next, d), entry)
       })
     }
-    return result ?? { distance: Infinity, toward: to }
+    if (!result) return { distance: Infinity, toward: to, points: [to] }
+    const points = [to]
+    let doors = 0
+    for (let e = result.last; e; e = e.prev) {
+      points.unshift(e.at)
+      if (e.isDoor) doors++
+    }
+    // 拉直：每次走到看得到的最遠那一點
+    let distance = doors * DOOR_LOSS
+    let at = from
+    let toward = null
+    for (let k = 0; k < points.length; ) {
+      const far = this.farthestOpen(at, points, k)
+      distance += at.distanceTo(points[far])
+      toward ??= points[far]
+      at = points[far]
+      k = far + 1
+    }
+    return { distance, toward, points }
+  }
+
+  /** 從 at 直線看得到 points[k] 以後的哪一點（最遠的那個；都看不到 = k）；walk = isLineOpen 走路用的選項 */
+  farthestOpen(at, points, k = 0, walk = null) {
+    for (let n = points.length - 1; n > k; n--) if (this.isLineOpen(at, points[n], walk)) return n
+    return k
+  }
+
+  /**
+   * from → to 這條直線（只看 x、z）有沒有被圖塊之間的牆擋住：沿著直線一塊一塊走，每個交界都要從洞口穿過去
+   * - 同一間房間沒有牆的交界：整條都通（那一頭接著牆的話扣掉牆厚）
+   * - 隔牆、沒有洞口的牆、地下城外：擋住
+   * walk = { r } 走路用（身體半徑 r）：牆有厚度，前後兩面都要在洞口最窄的地方裡面；不給 = 視線（只看交界那一面、洞口大概的寬度）
+   * 圖塊裡面的擺設不算（走路靠碰撞推開）
+   */
+  isLineOpen(from, to, walk = null) {
+    const { size, tileSize: T, cells } = this.layout
+    const half = T / 2
+    const wall = this.tileBuilder.wall
+    const r = walk?.r ?? 0
+    let cell = this.getCell(from.x, from.z)
+    if (!cell || cell.isVoid) return false
+    const a = [-from.x / T, from.z / T]
+    const b = [-to.x / T, to.z / T]
+    const hits = [] // 穿過的交界：格子座標 k + 0.5 的地方
+    for (const axis of [0, 1]) {
+      const [p, q] = [a[axis], b[axis]]
+      const s = Math.sign(q - p)
+      if (!s) continue
+      for (let k = Math.round(p) + s * 0.5; s > 0 ? k < q : k > q; k += s) hits.push({ t: (k - p) / (q - p), k, axis, s })
+    }
+    hits.sort((u, v) => u.t - v.t)
+    const pointAt = t => [from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t]
+    for (const { t, k, axis, s } of hits) {
+      const d = DIRS.find(d => (axis === 0 ? d.di === s && !d.dj : d.dj === s && !d.di))
+      const next = cell.i + d.di < 0 || cell.j + d.dj < 0 || cell.i + d.di >= size || cell.j + d.dj >= size ? null : cells[(cell.j + d.dj) * size + cell.i + d.di]
+      if (!next || next.isVoid || !(cell.mask & d.bit)) return false
+      const opening = cell.openings?.[d.key]
+      // 沿著牆的座標（相對於這一塊的中心）：東西牆 = z、南北牆 = x
+      const along = t => {
+        const [x, z] = pointAt(THREE.MathUtils.clamp(t, 0, 1))
+        return d.x ? z - cell.z : x - cell.x
+      }
+      if (!opening || opening.isGone) {
+        const u = along(t)
+        const end = DIRS.find(o => (d.x ? o.z === Math.sign(u) : o.x === Math.sign(u))) // 靠近的那一頭
+        const isOpenEnd = end && cell.openings?.[end.key]?.isGone && next.openings?.[end.key]?.isGone // 那一頭也是同一間房間：沒有牆
+        if (!isOpenEnd && Math.abs(u) > half - wall - r) return false
+      } else if (!walk) {
+        const center = (d.x ? -d.x : d.z) * opening.door
+        if (Math.abs(along(t) - center) > DOOR_MAX + (opening.extra ?? 0) - 0.4) return false
+      } else {
+        // 洞口最窄的地方（身體高度以下的那幾排）
+        const sign = d.x ? -d.x : d.z
+        const low = (opening.voids ?? []).filter(v => v.y0 < 1.2 && v.u0 <= opening.door && v.u1 >= opening.door) // 旁邊的破洞不算
+        if (!low.length) return false
+        const [u0, u1] = [Math.max(...low.map(v => v.u0)), Math.min(...low.map(v => v.u1))]
+        const [lo, hi] = sign > 0 ? [u0, u1] : [-u1, -u0]
+        const span = b[axis] - a[axis]
+        for (const face of [-wall, wall]) {
+          const u = along((k + face / T - a[axis]) / span)
+          if (u < lo + r || u > hi - r) return false
+        }
+      }
+      cell = next
+    }
+    return true
   }
 
   /** (x, z) 踩在什麼上面：'soil' = 土（墓碑房、大樹下面）、'stone' = 石板（腳步聲用） */
