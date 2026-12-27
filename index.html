@@ -95,13 +95,14 @@
     <li><kbd>點左鍵</kbd>攻擊（揮擊）</li>
     <li><kbd>按住左鍵</kbd>蓄力投擲（越久越遠）</li>
     <li><kbd>Q</kbd>放下手上的物品</li>
-    <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、熄滅、灑聖水</li>
+    <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水</li>
+    <li><kbd>中鍵</kbd>對準物品 = 拿到左手；沒對準 = 左右手交換</li>
     <li class="index_keys-group">互動</li>
     <li><kbd>E</kbd>拿取、放置</li>
-    <li><kbd>點右鍵</kbd>對準火：拿著火把 = 點燃、沒拿 = 熄滅</li>
+    <li><kbd>點右鍵</kbd>點燃、熄滅火把與篝火（再按取消）</li>
     <li><kbd>E</kbd>對準目標讀條：裝水、開啟（再按中斷）</li>
     <li><kbd>F</kbd>在牆上、地上刻記號</li>
-    <li><kbd>X</kbd>彈指：點亮這一區所有的火把（讀過書台桌上的書之後）</li>
+    <li><kbd>X</kbd>念咒語：點亮這一區所有的火把（讀過書台桌上的書之後）</li>
     <li><kbd>V</kbd>切換第一人稱 / 第三人稱（看得到主角）</li>
     <li class="index_keys-group">其他</li>
     <li><kbd>Tab</kbd>開啟／關閉背包</li>
@@ -156,11 +157,14 @@
     <div class="index_bag-cursor js-bag-cursor"></div>
   </div>
 
-  <!-- 準心（附近有可以互動的東西時半透明，看得到時變白色，平常不顯示）、按住滑鼠的讀條、對準的東西的名字（itemManager.js） -->
+  <!-- 準心（平常灰色半透明，附近有可以互動的東西時亮一點，看得到時白色，按著左鍵攻擊、投擲時也是白色）、準心周圍的圓圈讀條、能做的事與對準的東西的名字（actionPrompt.js） -->
   <div class="index_aim js-aim"></div>
-  <div class="index_hold js-hold"><span></span><i></i></div>
+  <div class="index_ring js-ring"></div>
   <div class="index_toast js-toast" aria-live="polite"></div>
-  <p class="index_prompt is_hide js-prompt"></p>
+  <div class="index_prompt is_hide js-prompt">
+    <p class="index_prompt-name js-prompt-name"></p>
+    <p class="index_prompt-actions js-prompt-actions"></p>
+  </div>
 
   <!-- 正上方：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->
   <p class="index_timer is_hide js-timer" role="timer" aria-label="剩餘時間">10:00</p>
@@ -173,6 +177,13 @@
 
   <!-- 左下角（除錯）：玩家所在位置的亮度（之後的生怪系統：太暗會生怪） -->
   <p class="index_light js-light"></p>
+
+  <!-- 右下角（除錯）：音量計，目前的音量、最近 3 秒最大的音量（soundMeter.js） -->
+  <div class="index_sound js-sound" aria-hidden="true">
+    <p><span>音量</span><b class="js-sound-now">靜音</b></p>
+    <i></i>
+    <p><span>3 秒內最大</span><b class="js-sound-max">靜音</b></p>
+  </div>
 
   <script type="module" src="src/common/js/main.js"></script>
 </body>

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { createExplorer, BODY } from './explorer.js'
+import { CAST_AT } from '../skills/castHand.js'
 
 /**
  * 主角的身體（第三人稱用；V 切換）：程式做的探險修士（explorer.js），動作也全部用程式算
@@ -7,12 +8,12 @@ import { createExplorer, BODY } from './explorer.js'
  * - 跳：腿縮起來、手張開；待機：呼吸、手微微晃
  * - 往旁邊走：下半身轉向走的方向（最多 60°），上半身轉回來看前面；抬頭低頭時胸口、頭跟著
  * - 右手：握住手上物件的握點（GRIP：火把柄、瓶身、劍柄、書的邊）：手掌貼在握點外面、手掌的寬沿著柄、手指依粗細包住，不會插進物件裡；兩節手臂 IK
- * - 左手：彈指時舉到胸前（snapHand 的時間軸），拇指、中指捏著再彈開；火星在拇指尖
+ * - 左手：左手那一格的物件，握法跟右手左右相反；施法（X）：空手就舉高右手、手掌張開，拿著東西就連東西一起舉
  * - 長袍前後兩片跟著腿擺
  * - 鏡頭：只在畫面算圖時拉到肩膀後上方（view），遊戲邏輯（準心、互動、燈光、聽聲音）都還是用眼睛的位置，所以瞄準跟第一人稱一樣
  * - 第一人稱也畫身體（isFirstBody，設定「第一人稱看得到身體」；做法同 THREE-SF6）：整個身體照畫、只有頭縮掉，
  *   身體擺在「頭在鏡頭後面 FIRST.forward、下面 FIRST.up」的地方（身體依眼睛高度等比放大），低頭看得到胸口、手、腳；
- *   手上的物件照原本第一人稱的拿法（縮小放在鏡頭前），右手伸過去握住（搆不到時肩膀往前送）；彈指用鏡頭前那隻手，左手臂接到它的手腕
+ *   手上的物件照原本第一人稱的拿法（縮小放在鏡頭前），右手伸過去握住（搆不到時肩膀往前送）
  */
 const VIEW = { back: 2.4, up: 0.3, side: 0.55, margin: 0.25 } // 鏡頭在眼睛後面多遠、高多少、往右多少；碰到牆時離牆多少
 // 手上物件的位置：右肩往前下方 base（鏡頭座標：x 右、y 上、-z 前）；第一人稱拿法的變化（揮、丟、喝）放大 scale 倍加上去
@@ -44,8 +45,8 @@ export class Avatar {
       scene: null,
       camera: null,
       player: null, // FirstPersonController：position、velocity、yaw、pitch、isAirborne、isCrouch、walkSpeed、runSpeed
-      itemManager: null, // 手上的物件（held）
-      snapHand: null, // 彈指的時間軸（time）、火星（spark）、第一人稱的手（hand）
+      itemManager: null, // 手上的物件（held、offhand）
+      castHand: null, // 施法的時間軸（lift）、光（glow）
       applyLight: null, // (materials) → 接上火把的燈光
       rayDistance: null, // (from, direction, max) → 碰到牆的距離（鏡頭不穿牆）
     }
@@ -71,7 +72,7 @@ export class Avatar {
     this.crouch = 0
     this.air = 0 // 在空中
     this.bodyYaw = 0
-    this.rightWeight = 0
+    this.gripWeight = { right: 0, left: 0 } // 手有多少在握東西（平順地換過去）
     this._v = new THREE.Vector3()
     this._w = new THREE.Vector3()
     this._q = new THREE.Quaternion()
@@ -81,15 +82,16 @@ export class Avatar {
   // public
 
   /**
-   * 第三人稱時，手上物件的位置：offset、euler 是第一人稱（鏡頭座標）的拿法（含揮、丟、喝的動作），hold = 這種物件平常的拿法
-   * 換成：右肩 + 往前下方 base + (offset - hold) 放大；轉向只帶一半的抬頭低頭（不然低頭時手會伸到腳邊）
+   * 第三人稱時，手上物件的位置：offset、euler 是第一人稱（鏡頭座標）的拿法（含揮、丟、喝的動作），hold = 這種物件平常的拿法；isLeft = 左手（offset、euler 已經左右相反）
+   * 換成：肩膀 + 往前下方 base + (offset - hold) 放大；轉向只帶一半的抬頭低頭（不然低頭時手會伸到腳邊）
    */
-  holdPose(offset, euler, position, quaternion, hold) {
+  holdPose(offset, euler, position, quaternion, hold, isLeft = false) {
     const player = this.body
     this._e.set(player.pitch * 0.6, player.yaw, 0)
     this._q.setFromEuler(this._e)
-    const shoulder = this.joints.rightArm.getWorldPosition(this._w)
-    position.set(...hold).multiplyScalar(-1).add(offset).multiplyScalar(HOLD.scale).add(this._v.set(...HOLD.base)).applyQuaternion(this._q).add(shoulder)
+    const s = isLeft ? -1 : 1
+    const shoulder = this.joints[isLeft ? 'leftArm' : 'rightArm'].getWorldPosition(this._w)
+    position.set(-hold[0] * s, -hold[1], -hold[2]).add(offset).multiplyScalar(HOLD.scale).add(this._v.set(HOLD.base[0] * s, HOLD.base[1], HOLD.base[2])).applyQuaternion(this._q).add(shoulder)
     quaternion.setFromEuler(euler).premultiply(this._q)
   }
 
@@ -125,8 +127,12 @@ export class Avatar {
     this._pose(delta)
     this.model.updateMatrixWorld(true)
     if (isFirst) this._placeFirst()
-    this._rightArm(delta)
-    this._leftArm()
+    this._grip('right', this.itemManager.held, delta)
+    this._grip('left', this.itemManager.offhand, delta)
+    if (!this.itemManager.held) {
+      this._castArm()
+      this._followArm()
+    }
   }
 
   /** 第三人稱的鏡頭位置（view）：main.js 在決定畫哪些圖塊之前先算（要從鏡頭的位置剔除，不是眼睛） */
@@ -153,7 +159,7 @@ export class Avatar {
     this.model.updateMatrixWorld(true)
   }
 
-  /** 第一人稱：手腕搆不到 wrist（鏡頭前的物件、彈指的手）時，肩膀往前送（最多 FIRST.shrug） */
+  /** 第一人稱：手腕搆不到 wrist（鏡頭前的物件、施法的手）時，肩膀往前送（最多 FIRST.shrug） */
   _reach(side, wrist) {
     const arm = this.joints[`${side}Arm`]
     const k = this.model.scale.x
@@ -241,97 +247,96 @@ export class Avatar {
   }
 
   /**
-   * 右手：握住手上物件的握點；沒拿東西就照走路的擺手
+   * 一隻手（side = right、left）握住物件的握點；沒拿東西就照走路的擺手。左手的握法是右手的左右相反（拇指在 -x）
    * 掌心朝柄（從肩膀那一側，或 GRIP.normal）、手掌貼在柄外面（r + 手掌半厚）、手掌的寬沿著柄（拇指朝 +axis）；柄橫在掌心靠指根（離手腕 PALM.grip）
    */
-  _rightArm(delta) {
-    const held = this.itemManager.held
+  _grip(side, held, delta) {
     const { joints } = this
-    this.rightWeight = THREE.MathUtils.damp(this.rightWeight, held ? 1 : 0, 10, delta)
-    if (this.rightWeight < 0.01 || !held) return
+    const s = side === 'left' ? -1 : 1
+    const weight = (this.gripWeight[side] = THREE.MathUtils.damp(this.gripWeight[side], held ? 1 : 0, 10, delta))
+    if (weight < 0.01 || !held) return
+    const [hand, fingers, thumb] = ['Hand', 'Fingers', 'Thumb'].map(name => joints[side + name])
     const grip = GRIP[held.type] ?? DEFAULT_GRIP
     const { object } = held
+    const raise = side === 'right' ? this.itemManager.throwLift : 0
     object.updateMatrixWorld()
     // 第一人稱的物件縮小放近：手也跟著縮一點（不然手比瓶子大很多），縮放前的手 = k
     const k = this.model.scale.x * (this.isFirst ? THREE.MathUtils.lerp(1, object.scale.x, 0.6) : 1)
-    joints.rightHand.scale.setScalar(k / this.model.scale.x)
+    hand.scale.setScalar(k / this.model.scale.x)
     const q = object.getWorldQuaternion(new THREE.Quaternion())
-    const at = new THREE.Vector3(...grip.at).applyMatrix4(object.matrixWorld)
+    const at = new THREE.Vector3(grip.at[0] * s, grip.at[1], grip.at[2]).applyMatrix4(object.matrixWorld)
     const axis = new THREE.Vector3(...grip.axis).applyQuaternion(q).normalize()
-    const shoulder = joints.rightArm.getWorldPosition(new THREE.Vector3())
+    const shoulder = joints[`${side}Arm`].getWorldPosition(new THREE.Vector3())
     const reach = at.clone().sub(shoulder).normalize() // 前臂大概的方向（肩膀 → 握點）
     // 手的方向：x = 柄的方向（右手拇指在 +x）、-z = 掌心、y = 往手腕
     // 沒指定掌心：z = reach × axis → 掌心朝身體內側、手掌的 y 順著前臂（手腕不折）
-    const z = grip.normal ? new THREE.Vector3(...grip.normal).applyQuaternion(q).negate() : new THREE.Vector3().crossVectors(reach, axis)
+    const z = grip.normal ? new THREE.Vector3(grip.normal[0] * s, grip.normal[1], grip.normal[2]).applyQuaternion(q).negate() : new THREE.Vector3().crossVectors(reach, axis).multiplyScalar(s)
+    // 手舉到肩膀上面時，reach 跟柄幾乎平行，算出來的掌心會翻轉：改成固定朝內（z = 身體的右邊）
+    if (raise) z.normalize().lerp(new THREE.Vector3(Math.cos(this.body.yaw), 0, -Math.sin(this.body.yaw)), raise)
     z.addScaledVector(axis, -z.dot(axis))
     if (z.lengthSq() < 1e-6) z.copy(shoulder).sub(at).addScaledVector(axis, -shoulder.clone().sub(at).dot(axis))
     z.normalize()
     const normal = z.clone().negate()
     const r = grip.r * object.scale.x
     const palm = at.clone().addScaledVector(normal, -(r + PALM.half * k))
-    const y = new THREE.Vector3().crossVectors(z, axis)
+    const y = new THREE.Vector3().crossVectors(z, axis).multiplyScalar(s)
     // 前臂不跟柄垂直（往上斜）：手繞掌心的法線轉一點，柄斜斜穿過拳頭（最多 0.45 rad），剩下的才是手腕往側邊彎
     const along = reach.clone().negate().addScaledVector(z, reach.dot(z)).normalize() // 往肩膀（壓到手掌平面上）
     const tilt = new THREE.Quaternion().setFromUnitVectors(y, along)
     const angle = 2 * Math.acos(Math.min(1, Math.abs(tilt.w)))
     if (angle > 1e-4) tilt.slerp(new THREE.Quaternion(), 1 - Math.min(0.7, 0.45 / angle))
-    const x = axis.clone().applyQuaternion(tilt)
+    const x = axis.clone().multiplyScalar(s).applyQuaternion(tilt)
     y.applyQuaternion(tilt)
     const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z))
     const wrist = palm.clone().addScaledVector(y, PALM.grip * k)
-    const pole = new THREE.Vector3(Math.cos(this.body.yaw), -1.4, -Math.sin(this.body.yaw)) // 手肘朝外、朝下
-    if (this.isFirst) this._reach('right', wrist)
-    solveArm(joints, 'right', wrist, pole, this.rightWeight)
-    setWorldQuaternion(joints.rightHand, turn, this.rightWeight)
+    const pole = new THREE.Vector3(Math.cos(this.body.yaw) * s, -1.4, -Math.sin(this.body.yaw) * s) // 手肘朝外、朝下
+    if (this.isFirst) this._reach(side, wrist)
+    solveArm(joints, side, wrist, pole, weight)
+    setWorldQuaternion(hand, turn, weight)
     const curl = THREE.MathUtils.clamp(0.036 / (r / k + 0.012), 0.45, 1.5) // 柄越細彎越多（三節手指沿著柄繞，見 explorer.js 的手；數值是算出來貼合的）
-    joints.rightFingers.rotation.x = THREE.MathUtils.lerp(joints.rightFingers.rotation.x, curl, this.rightWeight)
-    joints.rightThumb.rotation.set(THREE.MathUtils.lerp(0.3, curl * 0.7, this.rightWeight), 0, THREE.MathUtils.lerp(0.5, 0.2, this.rightWeight))
+    fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, curl, weight)
+    thumb.rotation.set(THREE.MathUtils.lerp(0.3, curl * 0.7, weight), 0, s * THREE.MathUtils.lerp(0.5, 0.2, weight))
   }
 
-  /** 左手：彈指（snapHand 的時間軸）；火星移到左手拇指尖 */
-  _leftArm() {
-    const { snapHand, joints } = this
-    const player = this.body
-    joints.leftHand.scale.setScalar(1)
-    if (this.isFirst) {
-      // 第一人稱：彈指的手照舊（鏡頭前），左手臂接到它的手腕，身體的左手藏起來
-      const hand = snapHand.hand.group
-      if (!hand.visible) return
-      hand.updateMatrixWorld()
-      const wrist = hand.localToWorld(new THREE.Vector3(0, -0.05, 0))
-      const out = new THREE.Vector3(-Math.cos(player.yaw), -1.2, Math.sin(player.yaw))
-      this._reach('left', wrist)
-      solveArm(joints, 'left', wrist, out, 1)
-      joints.leftHand.scale.setScalar(1e-3)
-      return
-    }
-    snapHand.hand.group.visible = false // 第三人稱：鏡頭前那隻彈指的手不畫，用身體的左手
-    const t = snapHand.time
-    const ease = x => THREE.MathUtils.smoothstep(x, 0, 1)
-    const lift = t < 0 ? 0 : t < 0.2 ? ease(t / 0.2) : t < 0.62 ? 1 : 1 - ease((t - 0.62) / 0.28)
+  /** 空手施法（castHand.js 的時間軸）：右手舉高、張開手掌朝前；光移到手掌上 */
+  _castArm() {
+    const { castHand, joints } = this
+    const { lift } = castHand
     if (lift < 0.01) return
+    const player = this.body
     const k = this.model.scale.x
-    const frame = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, player.yaw) // 面向（不管抬頭低頭）
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(frame)
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(frame)
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(frame)
-    const shoulder = joints.leftArm.getWorldPosition(new THREE.Vector3())
-    const palm = shoulder.clone().addScaledVector(forward, 0.3).addScaledVector(right, 0.1).setY(shoulder.y + 0.1) // 舉到胸前、偏中間
-    // 手指朝上（稍微往前）、掌心朝右（稍微朝自己），拇指在靠自己那一側
-    const fingerDir = up.clone().addScaledVector(forward, 0.35).normalize()
-    const z = right.clone().multiplyScalar(-0.8).addScaledVector(forward, -0.35)
-    const y = fingerDir.clone().negate()
-    z.addScaledVector(y, -z.dot(y)).normalize()
-    const x = new THREE.Vector3().crossVectors(y, z)
-    const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z))
-    const wrist = palm.clone().addScaledVector(y, PALM.center * k)
-    solveArm(joints, 'left', wrist, right.clone().negate().addScaledVector(up, -1.2), lift)
-    setWorldQuaternion(joints.leftHand, turn, lift)
-    const isSnapped = t >= 0.32
-    joints.leftFingers.rotation.x = (isSnapped ? 1.2 : 0.6) * lift + joints.leftFingers.rotation.x * (1 - lift) // 捏著 → 彈下去
-    joints.leftThumb.rotation.set((isSnapped ? 0.35 : 0.85) * lift, 0, (isSnapped ? 0.1 : 0.35) * lift - 0.5 * (1 - lift))
-    joints.leftHand.updateMatrixWorld(true)
-    if (snapHand.spark.visible) joints.leftThumb.localToWorld(snapHand.spark.position.set(0, -0.05, 0))
+    const frame = this.isFirst ? this.camera.quaternion : new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, player.yaw)
+    const axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(frame)
+    const palm = this.isFirst ? axis(...CAST_AT).add(this.camera.position) : joints.rightArm.getWorldPosition(new THREE.Vector3()).add(axis(0.06, 0.38, -0.3))
+    const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis(-1, 0, 0), axis(0, -1, 0), axis(0, 0, 1))) // 手指朝上、掌心朝前、拇指朝內
+    const wrist = palm.clone().addScaledVector(axis(0, -1, 0), PALM.center * k)
+    if (this.isFirst) this._reach('right', wrist)
+    solveArm(joints, 'right', wrist, axis(1, -1.2, 0), lift)
+    setWorldQuaternion(joints.rightHand, turn, lift)
+    joints.rightFingers.rotation.x = THREE.MathUtils.lerp(joints.rightFingers.rotation.x, 0.12, lift)
+    joints.rightHand.updateMatrixWorld(true)
+    if (castHand.glow.visible) castHand.glow.position.copy(palm).addScaledVector(axis(0, 0, -1), 0.04)
+  }
+
+  /** 剛丟出去：右手從肩膀上面往前、往下甩，再收回來 */
+  _followArm() {
+    const t = this.itemManager.follow
+    if (t === null) return
+    const { joints } = this
+    const k = this.model.scale.x
+    const frame = this.isFirst ? this.camera.quaternion : new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, this.body.yaw)
+    const axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(frame)
+    const swing = 1 - (1 - Math.min(1, t / 0.6)) ** 2 // 前 6 成甩出去，後面收回來
+    const weight = 1 - THREE.MathUtils.smoothstep(t, 0.6, 1)
+    const at = [0.34, 0.14, -0.42].map((v, n) => THREE.MathUtils.lerp(v, [0.12, -0.2, -0.62][n], swing))
+    const palm = this.isFirst ? axis(...at).add(this.camera.position) : joints.rightArm.getWorldPosition(new THREE.Vector3()).add(axis(at[0] - 0.26, at[1] + 0.22, at[2] + 0.1))
+    const bend = THREE.MathUtils.lerp(1.2, -0.35, swing) // 手指：朝上 → 朝前下方；掌心朝前 → 朝下
+    const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis(-1, 0, 0), axis(0, -Math.sin(bend), Math.cos(bend)), axis(0, Math.cos(bend), Math.sin(bend))))
+    const wrist = palm.clone().addScaledVector(axis(0, -Math.sin(bend), Math.cos(bend)), PALM.center * k)
+    if (this.isFirst) this._reach('right', wrist)
+    solveArm(joints, 'right', wrist, axis(1, -1.4, 0), weight)
+    setWorldQuaternion(joints.rightHand, turn, weight)
+    joints.rightFingers.rotation.x = THREE.MathUtils.lerp(joints.rightFingers.rotation.x, 0.3, weight)
   }
 
   /** 鏡頭：眼睛往後上方、往右一點（肩膀後面）；碰到牆就拉近；看向準心（眼睛正前方）碰到的地方，瞄準不會偏 */

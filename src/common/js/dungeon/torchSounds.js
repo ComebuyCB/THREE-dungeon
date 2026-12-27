@@ -5,7 +5,7 @@ import { getCaveReverb } from '../audio/caveReverb.js'
  * TorchSounds：火發出的燃燒聲（3D 音效，越近越大聲）；點燃的火把、篝火各用一組（main.js）
  * 整個地下城有幾百個火源，只讓離玩家 range 公尺內最近的 maxCount 個發聲
  * 距離衰減用線性模式：到 range 剛好變成 0，所以開始 / 停止播放時聽不出來
- * 每個火源可以有自己的音量（沒給 = volume），master = 整體倍率（設定面板）
+ * 每個火源可以有自己的音量（沒給 = volume）、倍率 soundScale（沒給 = 1，播放中可以改），master = 整體倍率（設定面板）
  *
  * 瀏覽器要使用者操作後才能播放聲音：在點「繼續」時呼叫 resume()
  */
@@ -42,6 +42,7 @@ export class TorchSounds {
     this.group.name = 'torchSounds'
     this.scene.add(this.group)
     this.buffer = null
+    this.level = 1 // 這一組的音量倍率（設定面板）
     this.sources = [] // { position: THREE.Vector3, volume: number }
     this.playing = new Map() // source → PositionalAudio
     this.pool = []
@@ -65,6 +66,12 @@ export class TorchSounds {
   /** 整體音量倍率（0 = 靜音） */
   setMaster(volume) {
     this.listener.setMasterVolume(volume)
+  }
+
+  /** 這一組的音量倍率（正在播的馬上跟著變） */
+  setLevel(level) {
+    this.level = level
+    this.playing.forEach((audio, source) => this._setVolume(audio, source))
   }
 
   /** 繼續播放（所有聲音共用一個 AudioContext，一起繼續）；第一次要在使用者操作後呼叫，瀏覽器才准播放 */
@@ -98,6 +105,7 @@ export class TorchSounds {
     this.playing.forEach((audio, source) => {
       if (keep.has(source)) {
         audio.position.copy(keep.get(source))
+        if (audio.userData.volume !== this._volumeOf(source)) this._setVolume(audio, source)
         return
       }
       this._release(audio)
@@ -107,7 +115,7 @@ export class TorchSounds {
       if (this.playing.has(source)) return
       const audio = this.pool.pop() ?? this._createAudio()
       audio.position.copy(at)
-      audio.setVolume(source.volume ?? this.volume)
+      this._setVolume(audio, source)
       audio.offset = Math.random() * this.buffer.duration // 每個從不同地方開始播，聽起來不會整齊同步
       this.group.add(audio)
       audio.play()
@@ -116,6 +124,15 @@ export class TorchSounds {
   }
 
   // internal
+
+  _volumeOf(source) {
+    return (source.volume ?? this.volume) * (source.soundScale ?? 1) * this.level
+  }
+
+  _setVolume(audio, source) {
+    audio.userData.volume = this._volumeOf(source)
+    audio.setVolume(audio.userData.volume)
+  }
 
   _createAudio() {
     const audio = new THREE.PositionalAudio(this.listener)

@@ -1,5 +1,6 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { SOUND_GROUPS, levelKey } from '../audio/soundLevels.js'
 
 const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
 const OLD_KEY = 'dungeonMake.settings'
@@ -39,7 +40,14 @@ export class SettingsPanel {
   init() {
     const { game } = this
     const s = game.settings
-    const gui = (this.gui = new GUI({ title: this.title }))
+    // 兩排，預設都收起來：設定（畫面、聲音、玩家…）、除錯（座標、瞬間移動、測試用的按鈕）
+    const container = document.createElement('div')
+    container.className = 'index_gui'
+    document.body.append(container)
+    const gui = (this.gui = new GUI({ title: this.title, container }))
+    const debug = (this.debugGui = new GUI({ title: '除錯', container }))
+    gui.close()
+    debug.close()
     const onChange = () => this._apply()
     const add = (folder, key, ...args) => {
       const c = folder.add(s, key, ...args).onChange(onChange)
@@ -67,7 +75,6 @@ export class SettingsPanel {
     add(torch, 'torchDecay', 0.5, 2.5, 0.05).name('衰減（越大越集中）')
     color(torch, 'torchColor').name('燈光顏色')
     add(torch, 'flameScale', 0.3, 3, 0.05).name('火焰大小')
-    if (game.fireSoundUrl || game.campfireSoundUrl) add(torch, 'fireVolume', 0, 3, 0.05).name('火聲音量（倍率）')
 
     const moss = gui.addFolder('青苔 / 髒污')
     add(moss, 'mossAmount', 0, 2, 0.05).name('青苔多寡（0 = 沒有）')
@@ -79,7 +86,21 @@ export class SettingsPanel {
     color(fog, 'fogColor').name('顏色')
 
     const sound = gui.addFolder('聲音')
+    add(sound, 'soundBoost', 0, 15, 1).name('整體放大（dB）') // 全部的聲音一起，不會破音
     add(sound, 'reverb', 0, 1, 0.05).name('回音強度（0 = 沒有）') // 全部的聲音一起：腳步、物件、火
+    add(sound, 'showSoundMeter').name('顯示音量計（右下角）')
+    // 每個聲音的音量倍率：放開滑桿、或點名稱（▶）就試聽；環境音一直在播，沒有試聽
+    const levels = sound.addFolder('各個聲音的音量（點 ▶ 試聽）')
+    Object.entries(SOUND_GROUPS).forEach(([group, sounds]) => {
+      const folder = levels.addFolder(group) // 由大聲到小聲
+      Object.entries(sounds).forEach(([key, { name, play }]) => {
+        const c = add(folder, levelKey(key), 0, 5, 0.01).name(play ? `▶ ${name}` : name)
+        if (!play) return
+        c.onFinishChange(() => game.previewSound(key))
+        c.$name.style.cursor = 'pointer'
+        c.$name.addEventListener('click', () => game.previewSound(key))
+      })
+    })
 
     const player = gui.addFolder('玩家')
     add(player, 'eyeHeight', 1, 2.2, 0.01).name('眼睛高度（m）')
@@ -87,7 +108,9 @@ export class SettingsPanel {
     add(player, 'jumpHeight', 0, 2, 0.05).name('跳躍高度（m）')
     add(player, 'bobAmount', 0, 0.1, 0.005).name('走路上下晃動')
     add(player, 'swayAmount', 0, 0.12, 0.005).name('走路左右搖晃')
-    add(player, 'stepVolume', 0, 2, 0.05).name('腳步聲總音量')
+    add(player, 'stepVolume', 0, 3, 0.05).name('腳步聲總音量')
+    add(player, 'stepStoneBody', 0, 0.4, 0.01).name('石板腳步：低音「咚」')
+    add(player, 'stepStoneThump', 0, 1.5, 0.05).name('石板腳步：悶響')
 
     // 三種移動狀態各自調整：速度、每秒步數（腳步聲與鏡頭晃動的節奏）、腳步音量（乘上總音量）
     const walk = player.addFolder('走路')
@@ -97,7 +120,7 @@ export class SettingsPanel {
     const run = player.addFolder('跑步（Shift）')
     add(run, 'runSpeed', 1, 12, 0.1).name('速度（m/s）')
     add(run, 'runStepRate', 0.5, 8, 0.05).name('每秒步數')
-    add(run, 'runStepVolume', 0, 2, 0.05).name('腳步音量')
+    add(run, 'runStepVolume', 0, 4, 0.05).name('腳步音量')
     const crouch = player.addFolder('蹲走（C）')
     add(crouch, 'crouchSpeedScale', 0.2, 1, 0.05).name('速度（走路的倍率）')
     add(crouch, 'crouchStepRate', 0.3, 4, 0.05).name('每秒步數')
@@ -126,7 +149,7 @@ export class SettingsPanel {
     dungeon.add(actions, 'regenerate').name('隨機生成')
 
     // 座標（回報問題）：生成現在的種子、位置、面向、視角（複製到剪貼簿），貼上別人給的座標可以直接過去
-    const spotFolder = gui.addFolder('座標（回報問題）')
+    const spotFolder = debug.addFolder('座標（回報問題）')
     const spot = {
       text: '',
       make: () => {
@@ -142,33 +165,31 @@ export class SettingsPanel {
     spotFolder.add(spot, 'go').name('➜ 前往這個座標')
 
     // 瞬間移動（除錯）：直接到這張地圖的特殊房、固定房（沒有這種房間 = 不動，主控台警告）
-    const warpFolder = gui.addFolder('瞬間移動（除錯）')
+    const warpFolder = debug.addFolder('瞬間移動（除錯）')
     const warp = key => () => game.gotoRoom(key) || console.warn('這張地圖沒有', key)
     ;[['library', '圖書館'], ['statues', '雕像房'], ['graveyard', '墓碑房'], ['rubble', '石堆房'], ['wood', '木頭房'], ['treasure', '寶藏房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 特殊房：${name}`))
     ;[['hall', '中央大廳'], ['start', '起點房'], ['exit', '出口房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 固定房：${name}`))
-    warpFolder.close()
 
     // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
-    const slimeFolder = gui.addFolder('史萊姆（測試）')
+    const slimeFolder = debug.addFolder('史萊姆（測試）')
     slimeFolder.add({ spawn: () => game.slimes.spawnInFront() }, 'spawn').name('▶ 在前方 5 m 生一隻')
     slimeFolder.add({ time: () => (game.timeLeft = Math.min(game.timeLeft, 7 * 60 - 1)) }, 'time').name('⏩ 倒數跳到 6:59（開始生怪）')
     slimeFolder.add({ cool: () => (game.slimes.cooldown = 0) }, 'cool').name('冷卻歸零（馬上找下一個位置）')
     slimeFolder.add(game.slimes, 'isShownOnMap').name('小地圖顯示史萊姆（綠點）')
 
     // 碰撞框（除錯）：玩家（綠）、牆與門口（紅）、擺設（黃，土丘橘）、斜坡與樓梯（青）、史萊姆（紫）；物理世界的物件另外開（藍）
-    const debugFolder = gui.addFolder('碰撞框（除錯）')
+    const debugFolder = debug.addFolder('碰撞框（除錯）')
     debugFolder.add(game.colliderDebug, 'isShown').name('玩家、地下城、史萊姆（I）').listen()
     debugFolder.add(game.colliderDebug, 'isPhysicsShown').name('物理世界（物件、藍）')
     debugFolder.add(game.colliderDebug, 'range', 3, 40, 1).name('畫多遠（m）')
-    debugFolder.close()
 
     // 道具（測試）：每一種都可以直接拿（放進背包；背包滿了就放在面前的地上）
-    const itemFolder = gui.addFolder('道具（測試）')
+    const itemFolder = debug.addFolder('道具（測試）')
     Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))
 
     // 技能（測試）：不用讀書台桌上的書，任務不算完成；重新生成地下城就要重新學
-    const skillFolder = gui.addFolder('技能（測試）')
-    skillFolder.add({ snap: () => game.learnSnap(true) }, 'snap').name('▶ 彈指 X（點亮這一區的火把）') // 馬上彈一下，之後按 X 也能用
+    const skillFolder = debug.addFolder('技能（測試）')
+    skillFolder.add({ light: () => game.learnLight(true) }, 'light').name('▶ 點亮 X（點亮這一區的火把）') // 馬上用一次，之後按 X 也能用
     skillFolder.add(game.player, 'isTireless').name('無限精力（跑步不耗體力）').listen()
     skillFolder.add({ learn: () => game.learn() }, 'learn').name('全部學會（跟讀書台桌的書一樣）')
 

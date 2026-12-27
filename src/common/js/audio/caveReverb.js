@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { createMasterOutput } from './masterOutput.js'
 
 /**
  * 洞穴的回音：全部的聲音（腳步、物件、火）都接到這裡，再分成兩路送出去
@@ -15,7 +16,7 @@ const TONE = 2600 // 回音的低通頻率（Hz）
 
 let bus = null
 
-/** 取得共用的回音：{ input（聲音接到這裡）, setAmount(0 ~ 1) } */
+/** 取得共用的回音：{ input（聲音接到這裡）, master（原音 + 回音合起來的最後一站，見 masterOutput.js）, setAmount(0 ~ 1) } */
 export function getCaveReverb() {
   if (bus) return bus
   const ctx = THREE.AudioContext.getContext()
@@ -28,10 +29,12 @@ export function getCaveReverb() {
   tone.type = 'lowpass'
   tone.frequency.value = TONE
   const wet = ctx.createGain()
-  input.connect(ctx.destination)
-  input.connect(delay).connect(convolver).connect(tone).connect(wet).connect(ctx.destination)
+  const master = createMasterOutput(ctx)
+  input.connect(master.input)
+  input.connect(delay).connect(convolver).connect(tone).connect(wet).connect(master.input)
   bus = {
     input,
+    master,
     /** 回音多大聲（0 = 沒有回音） */
     setAmount: amount => wet.gain.setTargetAtTime(amount, ctx.currentTime, 0.05),
   }

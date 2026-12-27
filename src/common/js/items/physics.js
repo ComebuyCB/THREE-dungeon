@@ -124,6 +124,32 @@ export class Physics {
     return hit && { distance: hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone' }
   }
 
+  /**
+   * 除錯用的測距：同 hit，但地上的物件也算，而且可以很遠（沿路的圖塊需要時才建立固定形狀）
+   * 回傳 { distance, surface, body }：body = 打到的物件（場景 = null）；max 公尺內沒碰到 = null
+   * 一次最多建立一個圖塊的形狀（一次建很多個會卡一下），還要再建 = undefined：下次再接著量
+   */
+  probe(origin, direction, max) {
+    let built = 0
+    const part = 6 // 一段一段往前找，碰到就停：平常只會用到身邊已經有的圖塊
+    for (let from = 0; from < max; from += part) {
+      const start = { x: origin.x + direction.x * from, y: origin.y + direction.y * from, z: origin.z + direction.z * from }
+      const missing = this._cellsAt(start.x, start.z, 1).filter(cell => !this.statics.has(cell.n)).length
+      if (missing && built) return undefined
+      built += missing
+      this.ensure(start.x, start.z)
+      if (this.isQueryDirty) {
+        this.world.updateSceneQueries()
+        this.isQueryDirty = false
+      }
+      const hit = this.world.castRay(new RAPIER.Ray(start, direction), Math.min(part, max - from), true)
+      if (!hit) continue
+      const body = hit.collider.parent()
+      return { distance: from + hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone', body: this.bodies.has(body) ? body : null }
+    }
+    return null
+  }
+
   /** 前進 delta 秒（固定步長）；全部靜止時不用算 */
   update(delta, bodies) {
     this._thaw()

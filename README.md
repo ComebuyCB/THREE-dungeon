@@ -26,7 +26,7 @@ npx serve .
 | 滑鼠 | 看四周 |
 | Alt | 切換滑鼠：放開滑鼠操作右側設定面板（遊戲不暫停），再按一次或點畫面回到視角控制 |
 | 滑鼠右鍵 | 互動、放置：拿起對準的物件、牆上的火把（手上有東西就放進背包的空格，背包滿了才交換），拿著火把對準空的火把台 = 放上去；在背包裡 = 把指著的物件拿在手上 |
-| 右鍵讀條 | 點一下開始讀條，再點一下停止；移開準心、走遠也會停止。讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；沒有對準東西時，熄滅手上燒著的火把 0.5 秒；點火：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（3 秒）；拿熄滅的火把對準篝火、火盆 1.5 秒點燃；拿燒著的火把對準沒有火的篝火 3 秒點燃；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
+| 右鍵讀條 | 點一下開始讀條，再點一下停止；移開準心、走遠也會停止。讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；沒有對準東西時，熄滅手上燒著的火把 1 秒；點火：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（3 秒）；拿熄滅的火把對準篝火、火盆 1.5 秒點燃；拿燒著的火把對準沒有火的篝火 3 秒點燃；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
 | 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作。拿著鐵劍 = 揮砍：點一下普通揮，按住蓄力（1.2 秒蓄滿）再放開更有力 |
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
 | Q | 輕輕丟出手上的物件；在背包裡 = 丟掉指著的物件 |
@@ -59,6 +59,10 @@ npx serve .
 | `src/common/js/dungeon/chest.js` | 寶箱的模型（鐵寶箱、華麗的寶箱、大寶箱；箱身、可以打開的蓋子） |
 | `src/common/js/dungeon/wallMarks.js` | 玩家按 F 在牆上、地上刻的記號 |
 | `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
+| `src/common/js/audio/masterOutput.js` | 聲音的最後一站：整體放大、限制器（不會破音） |
+| `src/common/js/audio/soundLevels.js` | 每個聲音各自的音量倍率（設定面板「聲音 → 各個聲音的音量」） |
+| `src/common/js/ui/actionPrompt.js` | 準心周圍的提示：圓圈讀條、能做的事（按鍵 + 行為）、名稱 |
+| `src/common/js/ui/soundMeter.js` | 右下角的音量計（除錯）：目前的音量、最近 3 秒最大的音量（設定面板「聲音 → 顯示音量計」） |
 | `src/common/js/dungeon/nightSky.js` | 外面的夜空（three.js 的 Sky，壓暗成夜晚）：中央大廳的破洞、出口樓梯頂看得到 |
 | `src/common/js/dungeon/questPlan.js` | 任務的東西放在哪些圖塊（整張地圖各幾處） |
 | `src/common/js/quests/questManager.js`、`motes.js` | 任務：進度、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
@@ -69,6 +73,7 @@ npx serve .
 | `src/common/js/dungeon/skeleton.js` | 人形骷髏 |
 | `src/common/js/dungeon/propPool.js` | 擺設樣板：每種做好幾款再複製，生成才快 |
 | `src/common/js/items/itemManager.js` | 遊戲物件：放置、拿起、丟出、拿在手上、喝藥水、點火、揮砍 |
+| `src/common/js/items/targetOutline.js` | 對準、可以互動時的外框（篝火、寶箱、柵欄、水池、墓土、書、史萊姆） |
 | `src/common/js/items/itemTypes.js` | 遊戲物件的種類（紅色藥水、空瓶、聖水瓶、有生命氣息的土壤、鐵劍、火把、火把（熄滅）） |
 | `src/common/js/items/inventory.js`、`ui/bagWindow.js` | 背包的資料；背包視窗與畫面下方的快捷列 |
 | `src/common/js/items/itemIcons.js`、`itemSounds.js` | 背包圖示（拍 3D 模型）；喝藥水、點火、揮劍、鐵柵欄等聲音（即時合成） |
@@ -77,6 +82,7 @@ npx serve .
 | `src/common/js/dungeon/stoneBlocks.js` | 牆、地板、天花板的立體大石塊（大小、凸出、歪斜、缺角都不同） |
 | `src/common/js/dungeon/torchLights.js` | 火把的閃動、光暈、火焰動畫（GLB） |
 | `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光；`lightLevelAt` 算某一點有多亮（生怪、左下角除錯用） |
+| `src/common/js/skills/castHand.js` | 施法（X 點亮）：舉高右手的時間軸、手上的光 |
 | `src/common/js/monsters/slimes.js` | 史萊姆：太暗的地方從地板竄出來、跳向玩家；聖水灑到會融化 |
 | `src/common/js/ui/loadingScreen.js` | 載入進度條 |
 | `src/common/js/player/firstPersonController.js` | 第一人稱移動與碰撞 |
@@ -98,6 +104,7 @@ npx serve .
 | `src/sound/item/soil_pour.wav` | 倒出土壤（`bottleSoundUrls`）；CC0，剪自 Freesound [#787857](https://freesound.org/s/787857/) |
 | `src/sound/item/torch_ignite.wav` | 點燃火把、篝火（`torchSoundUrls`）；CC0，剪自 Freesound [#479338](https://freesound.org/s/479338/) |
 | `src/sound/item/torch_extinguish.wav` | 火熄滅（`torchSoundUrls`）；CC0，剪自 Freesound [#831929](https://freesound.org/s/831929/) |
+| `src/sound/item/spell_cast.wav` | X 點亮時低聲念咒語（`castSoundUrl`）；CC0，剪自 Freesound [#851761](https://freesound.org/s/851761/)，降噪、放大 |
 | `src/sound/hit/stone_1.wav` | 打到石頭（`hitSoundUrls`）；CC0，剪自 Freesound [#431019](https://freesound.org/s/431019/) |
 | `src/sound/hit/wood_1.wav` | 打到木頭（`hitSoundUrls`）；CC0，剪自 Freesound [#386228](https://freesound.org/s/386228/) |
 | `src/sound/hit/metal_1.wav` | 打到金屬（`hitSoundUrls`）；CC0，剪自 Freesound [#410364](https://freesound.org/s/410364/) |

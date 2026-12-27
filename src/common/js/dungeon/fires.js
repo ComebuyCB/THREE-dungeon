@@ -109,6 +109,9 @@ export function torchParts(rng, isLit, glow = undefined) {
   return { parts, flame: V(0, 0.56, 0) }
 }
 
+/** 物理形狀（凸包的點）：一圈一圈的 [離中心多遠, 高度] */
+const rings = (...list) => Float32Array.from(list.flatMap(([r, y]) => Array.from({ length: 12 }, (_, k) => [Math.cos((k / 12) * Math.PI * 2) * r, y, Math.sin((k / 12) * Math.PI * 2) * r]).flat()))
+
 /** 三腳火盆：彎曲的鐵腳、有箍與鉚釘的厚鐵盆，盆裡是燒紅的炭與木柴；高約 1 m，原點在底部中央 */
 export function brazierParts(rng) {
   const parts = []
@@ -118,7 +121,11 @@ export function brazierParts(rng) {
     const a = (k / 3) * Math.PI * 2
     const c = (r, y) => V(Math.cos(a) * r, y, Math.sin(a) * r)
     iron(tube([c(0.33, 0.86), c(0.3, 0.72), c(0.16, 0.5), c(0.17, 0.3), c(0.34, 0.08), c(0.43, 0.025), c(0.47, 0.07), c(0.44, 0.1)], t => 0.022 - 0.008 * Math.max(0, t - 0.75) * 4, { steps: 34 }))
+    // 物理：每隻腳上下兩段（中間空的，小東西滾得過去）
+    const leg = (...at) => Float32Array.from(at.flatMap(([r, y]) => [[-0.025, -0.025], [0.025, -0.025], [0.025, 0.025], [-0.025, 0.025]].flatMap(([u, v]) => c(r + u, y).add(V(-Math.sin(a) * v, 0, Math.cos(a) * v)).toArray())))
+    parts.at(-1).push(leg([0.32, 0.82], [0.29, 0.7], [0.16, 0.48]))
     iron(new THREE.SphereGeometry(0.032, 12, 8).translate(Math.cos(a) * 0.155, 0.42, Math.sin(a) * 0.155), 1.2)
+    parts.at(-1).push(leg([0.16, 0.42], [0.18, 0.28], [0.44, 0.02], [0.47, 0.07]))
     // 盆邊掛著的鐵環
     const b = a + Math.PI / 3
     iron(new THREE.TorusGeometry(0.045, 0.008, 6, 18).rotateY(Math.PI / 2 - b).translate(Math.cos(b) * 0.43, 0.87, Math.sin(b) * 0.43), 1.1)
@@ -127,6 +134,7 @@ export function brazierParts(rng) {
   ring(0.25, 0.19, 0.011)
   const bowl = [[0, 0.72], [0.1, 0.725], [0.22, 0.76], [0.33, 0.83], [0.39, 0.92], [0.405, 0.98], [0.425, 0.985], [0.425, 1.005], [0.37, 1.005], [0.35, 0.94], [0.25, 0.87], [0, 0.85]].map(p => new THREE.Vector2(...p))
   iron(new THREE.LatheGeometry(bowl, 40))
+  parts.at(-1).push(rings([0.12, 0.72], [0.33, 0.83], [0.425, 0.985], [0.425, 1.005], [0.25, 1.03])) // 物理：整個盆連炭是實心的，東西會停在上面
   ring(0.415, 0.995, 0.016)
   ring(0.365, 0.875, 0.01)
   for (let k = 0; k < 12; k++) {
@@ -148,7 +156,7 @@ export function campfireParts(rng, isLit = true) {
     const d = 0.53 + rng.range(-0.02, 0.04)
     const matrix = new THREE.Matrix4().makeRotationY(rng.range(0, 6)).setPosition(Math.cos(a) * d, r * 0.45, Math.sin(a) * d)
     // 朝火的那面燻黑
-    parts.push(['rock', stone(rng, { size: [r * 1.1, r * 0.85, r], detail: 4, uvScale: 0.6, matrix, shade: (x, y, z) => THREE.MathUtils.smoothstep(Math.hypot(x, z), 0.4, 0.62) * 0.75 + 0.15 })])
+    parts.push(['rock', stone(rng, { size: [r * 1.1, r * 0.85, r], detail: 4, uvScale: 0.6, matrix, shade: (x, y, z) => THREE.MathUtils.smoothstep(Math.hypot(x, z), 0.4, 0.62) * 0.75 + 0.15 }), true])
   }
   // 灰燼：微微隆起
   const ash = surface(28, 7, (u, v, p) => {
@@ -158,6 +166,7 @@ export function campfireParts(rng, isLit = true) {
     return 0.45 - v * 0.3
   })
   parts.push(['dirt', solid(ash, { isSmooth: true, color: new THREE.Color(0.8, 0.95, 1.2) })])
+  parts.at(-1).push(rings([0.45, 0], [0.4, 0.06], [0.28, 0.16], [0.06, 0.32])) // 物理：灰燼、炭、木柴一整堆
   fuel(parts, rng, { y: 0.07, r: 0.3, coals: 36, logs: 6, heat: isLit ? 1 : 0 })
   return { parts, flame: V(0, 0.1, 0), radius: 0.62, top: 0.3 }
 }

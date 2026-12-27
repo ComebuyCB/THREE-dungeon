@@ -1,10 +1,12 @@
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { LEFT } from '../items/inventory.js'
 
 /**
  * BagWindow：背包視窗（E）與畫面下方的快捷列
  * - 左鍵拿起物件（跟著鼠標），再按：空格 = 放下、有物件 = 互換、視窗外 = 丟棄；也可以按住拖過去放開
  * - 指著物件按右鍵：拿在手上（選那一格）；按 Q：丟棄
  * - 六格 = 快捷鍵 1 ~ 6；選中的那格亮起來 = 拿在手上。快捷列也一樣
+ * - 最左邊多一格 = 左手（LEFT），一樣可以拿起、放下；對它按右鍵 = 左右手交換
  */
 export class BagWindow {
   constructor(options) {
@@ -36,13 +38,13 @@ export class BagWindow {
     this.noteEl = document.querySelector(def.noteEl)
     this.cursorEl = document.querySelector(def.cursorEl)
     this.heldNameEl = document.querySelector(def.heldNameEl)
-    const createRow = el => this.inventory.slots.map((_, k) => createCell(document.querySelector(el), k + 1))
+    const createRow = el => [LEFT, ...this.inventory.slots.keys()].map(k => createCell(document.querySelector(el), k))
     this.cells = createRow(def.cellsEl)
     this.hotCells = createRow(def.hotbarEl)
 
     // 4. setup runtime state
     this.isOpen = false
-    this.hover = -1 // 滑鼠指著第幾格（-1 = 沒有）
+    this.hover = -1 // 滑鼠指著第幾格（-1 = 沒有、LEFT = 左手）
     this.from = -1 // 游標上的物件原本在第幾格
     this.shown = undefined // 上次顯示名稱時手上是什麼（'type' 或 null；undefined = 還沒開始）
 
@@ -65,7 +67,7 @@ export class BagWindow {
       if (e.button !== 0) return
       this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`
       const k = this._cellAt(e)
-      this.isPicking = k >= 0 && !this.inventory.cursor
+      this.isPicking = k !== -1 && !this.inventory.cursor
       this._click(e, k)
     })
     // 按住拖到別格（或視窗外）放開 = 放下；在原本那格放開 = 繼續跟著鼠標
@@ -91,7 +93,7 @@ export class BagWindow {
   /** Q：丟掉指著的物件（游標上有物件時不理） */
   discardHover() {
     const { inventory, itemManager, hover } = this
-    const item = inventory.slots[hover]
+    const item = inventory.get(hover)
     if (!item || inventory.cursor) return
     itemManager.discard(item)
     this.onAction?.('bagDrop')
@@ -104,9 +106,9 @@ export class BagWindow {
 
   render() {
     const { slots, cursor } = this.inventory
-    ;[this.cells, this.hotCells].forEach(row => row.forEach((cell, k) => this._fill(cell, slots[k], k === this.itemManager.selected)))
+    ;[this.cells, this.hotCells].forEach(row => row.forEach(cell => this._fill(cell, this.inventory.get(cell.k), cell.k === this.itemManager.selected)))
     this.cursorEl.innerHTML = cursor ? `<img src="${this.icons[cursor.type]}" alt="">` : ''
-    const item = cursor ?? slots[this.hover]
+    const item = cursor ?? this.inventory.get(this.hover)
     this.nameEl.textContent = item ? ITEM_TYPES[item.type].name : ''
     this.noteEl.textContent = item ? ITEM_TYPES[item.type].note : ''
     this._showHeldName(slots[this.itemManager.selected])
@@ -137,7 +139,7 @@ export class BagWindow {
 
   _cellAt(e) {
     const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.index_cell')
-    return this.cells.findIndex(cell => cell.el === el)
+    return this.cells.find(cell => cell.el === el)?.k ?? -1
   }
 
   _setHover(k) {
@@ -150,7 +152,7 @@ export class BagWindow {
   _click(e, k) {
     const { inventory, itemManager } = this
     const item = inventory.cursor
-    if (k < 0) {
+    if (k === -1) {
       if (!item || document.elementFromPoint(e.clientX, e.clientY)?.closest('.index_bag-box')) return // 視窗裡的空白處不算外面
       inventory.cursor = null
       itemManager.discard(item)
@@ -170,8 +172,9 @@ export class BagWindow {
 
   /** 右鍵：把第 k 格的物件拿在手上 */
   _equip(k) {
-    if (!this.inventory.slots[k] || this.inventory.cursor) return
-    this.itemManager.select(k)
+    if (!this.inventory.get(k) || this.inventory.cursor) return
+    if (k === LEFT) this.itemManager.switchHands()
+    else this.itemManager.select(k)
     this.onAction?.('bagTake')
   }
 
@@ -181,17 +184,17 @@ export class BagWindow {
     const item = inventory.cursor
     if (!item) return
     inventory.cursor = null
-    if (!inventory.slots[from]) inventory.swap(from, item)
+    if (!inventory.get(from)) inventory.swap(from, item)
     else inventory.add(item)
     itemManager.syncHand()
   }
 }
 
-/** 一格：圖示 + 左上角的快捷鍵數字 */
-function createCell(parent, key) {
+/** 一格：圖示 + 左上角的快捷鍵數字（左手那格寫「左手」） */
+function createCell(parent, k) {
   const el = document.createElement('div')
-  el.className = 'index_cell'
-  el.innerHTML = `<img alt="" hidden draggable="false"><span>${key}</span>`
+  el.className = `index_cell${k === LEFT ? ' is_left' : ''}`
+  el.innerHTML = `<img alt="" hidden draggable="false"><span>${k === LEFT ? '左手' : k + 1}</span>`
   parent.appendChild(el)
-  return { el, img: el.firstChild }
+  return { k, el, img: el.firstChild }
 }
