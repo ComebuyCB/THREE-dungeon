@@ -159,6 +159,14 @@ export class DungeonNavigation {
           prism(ring, ring.map(() => Math.max(top, TALL)))
           return
         }
+        if (c.type === 'rect') {
+          const top = c.top || TALL
+          if (top <= climb) return
+          const { x, z, hw, hd, ax, az } = c
+          const at = (u, v) => [x + ax * u - az * v, z + az * u + ax * v]
+          prism([at(-hw, -hd), at(-hw, hd), at(hw, hd), at(hw, -hd)], [0, 0, 0, 0].map(() => Math.max(top, TALL)))
+          return
+        }
         if (c.type === 'slope') {
           // 坡面：沿著 (dx, dz) 從 y0 升到 y1，兩側往下到地板
           const { x, z, dx, dz, half: h, side, y0, y1 } = c

@@ -15,7 +15,7 @@ export class FirstPersonController {
     const def = {
       camera: null, // THREE.PerspectiveCamera
       domElement: null, // 點了要鎖定滑鼠的元素（renderer 的 canvas）
-      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome?, top? }]
+      getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome?, top? } | { type: 'rect', x, z, hw, hd, ax, az, top? }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
       onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（鏡頭晃動每個週期一次、在最低點；腳步聲用）
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
@@ -335,6 +335,7 @@ export class FirstPersonController {
         const on = onSlope(c, p.x, p.z)
         return on.distance === 0 ? Math.max(top, on.y) : top
       }
+      if (c.type === 'rect') return c.top && this._passed.has(c) && onRect(c, p.x, p.z).isInside ? Math.max(top, c.top) : top
       const { dome, x, z } = c
       if (!dome) return c.top && this._passed.has(c) && Math.hypot(p.x - x, p.z - z) < c.r ? Math.max(top, c.top) : top
       const t = 1 - ((p.x - x) ** 2 + (p.z - z) ** 2) / dome.r ** 2
@@ -381,6 +382,28 @@ export class FirstPersonController {
           p.z += (dz / d) * (min - d)
           return
         }
+        if (c.type === 'rect') {
+          // 轉了角度的方框（木箱、桌子、書架…）：跟有 top 的圓一樣可以跳上去站
+          const on = onRect(c, p.x, p.z)
+          if (on.distance >= r) {
+            this._passed.delete(c)
+            return
+          }
+          if ((c.top || Infinity) - p.y <= this.ledge[this.isAirborne ? 'air' : 'ground']) {
+            this._passed.add(c)
+            return
+          }
+          if (this._passed.has(c)) {
+            if (on.isInside || iter) return
+            const push = Math.min(r - on.distance, (this.velocity.length() + 2.5) * delta)
+            p.x += on.nx * push
+            p.z += on.nz * push
+            return
+          }
+          p.x = on.x + on.nx * r
+          p.z = on.z + on.nz * r
+          return
+        }
         if (c.type === 'slope') {
           // 斜面：從低的那端走上去；從旁邊或高的那端，比腳高太多就擋住
           const on = onSlope(c, p.x, p.z)
@@ -425,4 +448,32 @@ export function onSlope({ x, z, dx, dz, half, side, y0, y1 }, px, pz) {
   const cz = z + dz * along + dx * across
   const distance = Math.hypot(px - cx, pz - cz)
   return { x: cx, z: cz, y: THREE.MathUtils.lerp(y0, y1, (along / half + 1) / 2), distance: distance < 1e-6 ? 0 : distance }
+}
+
+/**
+ * 轉了角度的方框 { x, z, hw, hd, ax, az }：中心、兩個方向的半長（hw 沿著 (ax, az)、hd 沿著 (-az, ax)）
+ * 回傳離 (px, pz) 最近的邊上的點 { x, z, distance（到邊多遠）, isInside, nx, nz（往外推的方向） }
+ */
+export function onRect({ x, z, hw, hd, ax, az }, px, pz) {
+  const [dx, dz] = [px - x, pz - z]
+  const u = dx * ax + dz * az
+  const v = dz * ax - dx * az
+  const isInside = Math.abs(u) <= hw && Math.abs(v) <= hd
+  let [cu, cv] = [THREE.MathUtils.clamp(u, -hw, hw), THREE.MathUtils.clamp(v, -hd, hd)]
+  if (isInside) {
+    // 在裡面：推到最近的那一邊
+    if (hw - Math.abs(u) < hd - Math.abs(v)) cu = u < 0 ? -hw : hw
+    else cv = v < 0 ? -hd : hd
+  }
+  const cx = x + ax * cu - az * cv
+  const cz = z + az * cu + ax * cv
+  let distance = Math.hypot(px - cx, pz - cz)
+  let [nx, nz] = distance > 1e-6 ? [(px - cx) / distance, (pz - cz) / distance] : [0, 0]
+  if (isInside) {
+    // 往外的方向 = 那一邊的法線
+    const [nu, nv] = cu !== THREE.MathUtils.clamp(u, -hw, hw) ? [Math.sign(cu), 0] : [0, Math.sign(cv)]
+    ;[nx, nz] = [ax * nu - az * nv, az * nu + ax * nv]
+    distance = 0
+  }
+  return { x: cx, z: cz, distance, isInside, nx, nz }
 }

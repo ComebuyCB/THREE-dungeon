@@ -59,6 +59,7 @@ export class SettingsPanel {
     add(view, 'moonIntensity', 0, 120, 1).name('出口的月光')
     add(view, 'fov', 50, 100, 1).name('視野角度')
     add(view, 'showMinimap').name('顯示小地圖')
+    add(view, 'showBody').name('第一人稱看得到身體')
 
     const torch = gui.addFolder('火把')
     add(torch, 'torchIntensity', 0, 60, 0.5).name('亮度')
@@ -140,6 +141,13 @@ export class SettingsPanel {
     const spotText = spotFolder.add(spot, 'text').name('座標')
     spotFolder.add(spot, 'go').name('➜ 前往這個座標')
 
+    // 瞬間移動（除錯）：直接到這張地圖的特殊房、固定房（沒有這種房間 = 不動，主控台警告）
+    const warpFolder = gui.addFolder('瞬間移動（除錯）')
+    const warp = key => () => game.gotoRoom(key) || console.warn('這張地圖沒有', key)
+    ;[['library', '圖書館'], ['statues', '雕像房'], ['graveyard', '墓碑房'], ['rubble', '石堆房'], ['wood', '木頭房'], ['treasure', '寶藏房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 特殊房：${name}`))
+    ;[['hall', '中央大廳'], ['start', '起點房'], ['exit', '出口房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 固定房：${name}`))
+    warpFolder.close()
+
     // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
     const slimeFolder = gui.addFolder('史萊姆（測試）')
     slimeFolder.add({ spawn: () => game.slimes.spawnInFront() }, 'spawn').name('▶ 在前方 5 m 生一隻')
@@ -149,7 +157,7 @@ export class SettingsPanel {
 
     // 碰撞框（除錯）：玩家（綠）、牆與門口（紅）、擺設（黃，土丘橘）、斜坡與樓梯（青）、史萊姆（紫）；物理世界的物件另外開（藍）
     const debugFolder = gui.addFolder('碰撞框（除錯）')
-    debugFolder.add(game.colliderDebug, 'isShown').name('玩家、地下城、史萊姆')
+    debugFolder.add(game.colliderDebug, 'isShown').name('玩家、地下城、史萊姆（I）').listen()
     debugFolder.add(game.colliderDebug, 'isPhysicsShown').name('物理世界（物件、藍）')
     debugFolder.add(game.colliderDebug, 'range', 3, 40, 1).name('畫多遠（m）')
     debugFolder.close()
