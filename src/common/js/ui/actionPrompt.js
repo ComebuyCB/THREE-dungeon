@@ -7,7 +7,6 @@ const KEYS = {
   右鍵: mouseIcon('right'),
   中鍵: mouseIcon('middle'),
   長按右鍵: `${mouseIcon('right')}長按`,
-  長按左鍵: `${mouseIcon('left')}長按`,
 }
 
 /** 正在做的時候怎麼取消（key = 開始時的按鍵）：按一下切換的 = 同一個鍵再按一次；要一直按住的 = 放開；蓄力投擲 = 按右鍵 */

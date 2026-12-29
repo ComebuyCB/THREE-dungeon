@@ -6,7 +6,7 @@
   <title>Dungeon</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;600;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@600;900&family=Noto+Serif+TC:wght@400;600;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="src/common/css/index.css">
   <!-- importmap：讓 import 'three' 指向 CDN，不需打包工具 -->
   <script type="importmap">
@@ -26,25 +26,25 @@
   <!-- 3D 畫面（main.js 把 renderer 的 canvas 放進來） -->
   <div id="stage" class="index_stage"></div>
 
-  <!-- 載入畫面：畫貼圖、生成地下城時顯示（loadingScreen.js） -->
-  <div id="loading" class="index_loading" role="progressbar" aria-label="載入進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+  <!-- 載入畫面：畫貼圖、生成地下城時顯示（loadingScreen.js）；剛開啟頁面 = is_opening：透明的，後面看得到標題的 3D 場景 -->
+  <div id="loading" class="index_loading is_opening" role="progressbar" aria-label="載入進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
     <p class="index_loading-title">地下城</p>
+    <div class="index_loading-ring"></div>
     <div class="index_loading-track"><div class="index_loading-bar js-loading-bar"></div></div>
     <p class="index_loading-text js-loading-text">載入程式</p>
   </div>
 
   <!-- 開始畫面：剛開啟頁面 = 標題（is_title：第一個按鈕是「開始遊戲」，按了才產生地下城），遊戲中按 Esc = 選單（「繼續」） -->
-  <div id="startScreen" class="index_start">
+  <div id="startScreen" class="index_start is_opening">
     <div class="index_start-box">
       <h1 class="index_start-title">地下城</h1>
       <button id="startButton" class="index_start-btn is_main" type="button">繼續</button>
-      <button id="restartButton" class="index_start-btn" type="button">重新開始</button>
-      <button class="index_start-btn js-new-map" type="button">更換種子碼</button>
       <button id="tutorialButton" class="index_start-btn" type="button">遊戲教學</button>
       <div class="index_start-setting">
         <button class="index_start-btn js-settings-open" type="button">設定</button>
         <p class="index_start-hint js-qualityHint" hidden></p>
       </div>
+      <button class="index_start-btn js-to-title" type="button">回到標題</button>
       <p class="index_start-seed js-seed" aria-live="polite"></p>
     </div>
 
@@ -90,6 +90,7 @@
       <label class="index_settings-row"><span>滑鼠靈敏度</span><input type="range" data-key="mouseSpeed" min="0.2" max="3" step="0.05"><output></output></label>
       <label class="index_settings-row js-peek"><span>亮度</span><input type="range" data-key="brightness" min="0.5" max="2" step="0.05"><output></output></label>
       <label class="index_settings-row"><span>音量</span><input type="range" data-key="volume" min="0" max="1" step="0.05"><output></output></label>
+      <div class="index_settings-row index_settings-seed"><label for="seedInput">種子碼</label><input id="seedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off"><button class="index_start-sub js-seed-random" type="button">隨機</button></div>
       <div class="index_settings-actions">
         <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
         <button class="index_start-sub js-settings-close" type="button">返回</button>
@@ -106,9 +107,9 @@
     <li><kbd>C</kbd>蹲下慢行（切換）</li>
     <li class="index_keys-group">手持物品</li>
     <li><kbd>1 ～ 5</kbd>切換手上的物品（或滾輪）</li>
-    <li><kbd>點左鍵</kbd>攻擊（揮擊）</li>
-    <li><kbd>按住左鍵</kbd>蓄力投擲（越久越遠）</li>
-    <li><kbd>Q</kbd>放下手上的物品</li>
+    <li><kbd>左鍵</kbd>攻擊（揮擊）</li>
+    <li><kbd>Q</kbd>丟出手上的物品</li>
+    <li><kbd>Q + 左鍵</kbd>按住蓄力，放開左鍵投擲（越久越遠）</li>
     <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水、熄滅手上的火把</li>
     <li><kbd>中鍵</kbd>左右手交換</li>
     <li class="index_keys-group">互動</li>
@@ -142,11 +143,10 @@
     <ul class="index_tutorial-list js-quest-list"></ul>
   </div>
 
-  <!-- 體力條（跑步時減少，滿的時候不顯示） -->
-  <!-- 左下角：生命值（還沒有作用）、體力值 -->
+  <!-- 左上角：生命值（還沒有作用）、體力值；右邊是數值 -->
   <div class="index_vitals" aria-hidden="true">
-    <div class="index_vital is_health"><span>生命</span><i class="js-health"></i></div>
-    <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"></i></div>
+    <div class="index_vital is_health"><span>生命</span><i class="js-health"></i><b></b></div>
+    <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"></i><b></b></div>
   </div>
 
   <!-- 逃生成功 -->
@@ -176,7 +176,7 @@
     <div class="index_bag-cursor js-bag-cursor"></div>
   </div>
 
-  <!-- 準心（平常灰色半透明，附近有可以互動的東西時亮一點，看得到時白色，按著左鍵攻擊、投擲時也是白色）、準心周圍的圓圈讀條、能做的事與對準的東西的名字（actionPrompt.js） -->
+  <!-- 準心（平常灰色半透明，附近有可以互動的東西時亮一點，看得到時白色，攻擊、投擲時也是白色）、準心周圍的圓圈讀條、能做的事與對準的東西的名字（actionPrompt.js） -->
   <div class="index_aim js-aim"></div>
   <div class="index_ring js-ring"></div>
   <div class="index_toast js-toast" aria-live="polite"></div>
@@ -185,10 +185,10 @@
     <p class="index_prompt-actions js-prompt-actions"></p>
   </div>
 
-  <!-- 正上方：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->
+  <!-- 右上角、小地圖上面：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->
   <p class="index_timer is_hide js-timer" role="timer" aria-label="剩餘時間">10:00</p>
 
-  <!-- 左上角：小地圖（北在上、東在右）、種子與目前所在的圖塊；右側是設定面板（settingsPanel.js） -->
+  <!-- 右上角：小地圖（北在上、東在右）、正下方是現在在哪裡，再下面是任務清單；設定面板（settingsPanel.js）按 Alt、Esc 才出現在它們上面 -->
   <div class="index_hud">
     <canvas id="minimap" class="index_hud-map" width="270" height="270"></canvas>
     <p class="index_hud-info js-hud-info"></p>

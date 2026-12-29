@@ -45,7 +45,7 @@ export function roomTitle(cell) {
   return (room.kind === 'room' && THEME_NAMES[cell.theme]) || KIND_NAMES[room.kind] || '房間'
 }
 
-/** 這一塊所在房間的名稱與大小（左上角顯示）：例如「圖書館 3 × 3」、「走廊」 */
+/** 這一塊所在房間的名稱與大小（小地圖下面顯示）：例如「圖書館 3 × 3」、「走廊」 */
 export function roomName(cell) {
   const room = cell.room
   if (!room) return '—'
@@ -96,6 +96,7 @@ export function countOpenings(mask) {
  *    - 不能有「2 × 2 四條邊都開著、又不是同一間房間」的地方（看起來像一間大房間中間多一根柱子）：
  *      兩間貼著的房間，同一邊的門要隔一格；房間同一邊的兩個門通到兩格相鄰的走廊，這兩格走廊之間是牆
  * 出發點（start）= 起點房最下面一排正中間那一塊（背後的南牆是地圖外圈，有一個被堵死的門）
+ * entry（起點房背後那道門）：'gate' = 開著的門，走進來之後鐵柵欄關上（entryStairs.js）；'rubble' = 被崩塌的石頭堵死，從倒下的柵欄上站起來
  * 出口（exit）= 樓梯（1 × 2）接著出口房的那一格（往外的長樓梯從這一格蓋到下一格，isStairsPart）
  * 走廊只留連得到的；死路的走廊大部分拿掉（留下來的也少一格），變成空地；中央大廳每一面的門、起點房旁邊都不會是死路；房間不會是死路（至少 2 個門）
  * @returns {{ size, tileSize, seed, start, exit, center, cells, rooms }}
@@ -107,7 +108,7 @@ export function generateLayout(options = {}) {
   // 放不下、連不起來：換一組亂數再來（最後一次不限制走廊的長度，一定連得起來）
   for (let attempt = 0; attempt < 40; attempt++) {
     const plan = planLayout(options, createRandom(attempt ? mixSeed(seed, 5000 + attempt) : seed), attempt < 39)
-    if (plan) return assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300))))
+    if (plan) return { ...assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300)))), entry: options.entry ?? 'rubble' }
   }
   return null
 }
@@ -474,6 +475,24 @@ function assemble({ size, tileSize, seed }, { ids, units, edges, empty, startCel
   edges.filter(edge => !edge.isOpen && ids[edge.a] === ids[edge.b] && ids[edge.a] >= 0 && !empty.has(edge.a) && !empty.has(edge.b)).forEach(edge => rooms[ids[edge.a]].partitions.push({ a: cells[edge.a], b: cells[edge.b] }))
   const center = cells.find(cell => cell.isCenter) ?? null
   return { size, tileSize, seed, start: cells[startCell], exit: cells[exit] ?? null, center, cells, rooms: rooms.filter(r => r.cells.length) }
+}
+
+/** 標題畫面的小地圖（ui/titleScene.js）：一間房間，正面（南牆）一個跟出口一樣整齊的洞口通往走道；其他是空地 */
+export function generateTitleLayout({ tileSize, seed }) {
+  const [ROOM, HALL] = [2, 0] // 2 × 2 格的 (0, 1)、(0, 0)
+  const units = [{ kind: 'room', w: 1, h: 1 }, { kind: 'corridor', w: 1, h: 1 }]
+  const edges = [{ a: ROOM, b: HALL, bitA: 4, bitB: 1, isOpen: true }]
+  return assemble({ size: 2, tileSize, seed }, { ids: [1, -1, 0, -1], units, edges, empty: new Set(), startCell: -1, exit: HALL, far: -1 })
+}
+
+/** 進入地下城的樓梯（entryStairs.js）：借用出口的做法，(0, 0) 門外的房間（不產生）→ (0, 1) 門、樓梯 → (0, 2) 往上延伸 */
+export function generateStairsLayout({ tileSize, seed }) {
+  const [ROOM, DOOR, TOP] = [0, 3, 6] // 3 × 3 格的 (0, 0)、(0, 1)、(0, 2)
+  const units = [{ kind: 'room', w: 1, h: 1 }, { kind: 'stairs', w: 1, h: 2 }]
+  const edges = [{ a: ROOM, b: DOOR, bitA: 1, bitB: 4, isOpen: true }, { a: DOOR, b: TOP, bitA: 1, bitB: 4, isOpen: true }]
+  const layout = assemble({ size: 3, tileSize, seed }, { ids: [0, -1, -1, 1, -1, -1, 1, -1, -1], units, edges, empty: new Set(), startCell: -1, exit: DOOR, far: TOP })
+  layout.exit.isExit = true
+  return layout
 }
 
 /**

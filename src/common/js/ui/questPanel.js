@@ -1,4 +1,4 @@
-/** QuestPanel：畫面左邊的任務清單（教學以外的地圖），完成的打勾、變綠色 */
+/** QuestPanel：畫面右邊、小地圖下面的任務清單（教學以外的地圖），完成的打勾、變綠色 */
 export class QuestPanel {
   constructor({ el = '.js-quest', listEl = '.js-quest-list' } = {}) {
     this.el = document.querySelector(el)

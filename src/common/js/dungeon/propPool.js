@@ -27,12 +27,23 @@ export class PropPool {
     return this.get(name, rng.int(0, PROP_KINDS[name].count - 1))
   }
 
-  /** 先把每種的每一款都做好（選單時在背景做）；每做一款停一下（yield 做了多少，0 ~ 1） */
+  /** 先把每種的每一款都做好（按下開始時）；每做一款停一下（yield 做了多少，0 ~ 1） */
   *steps() {
     const list = Object.entries(PROP_KINDS).flatMap(([name, { count }]) => Array.from({ length: count }, (_, k) => [name, k]))
     for (let n = 0; n < list.length; n++) {
       this.get(...list[n])
       yield (n + 1) / list.length
+    }
+  }
+
+  /** 等一下一次要放好幾個的：先把每一款做好，一步做一款，畫面才不會頓一下（已經有的不用時間） */
+  *warm(...names) {
+    for (const name of names) {
+      for (let k = 0; k < PROP_KINDS[name].count; k++) {
+        const { size } = this.templates
+        this.get(name, k)
+        if (this.templates.size > size) yield
+      }
     }
   }
 

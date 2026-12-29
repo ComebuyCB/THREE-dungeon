@@ -7,7 +7,7 @@ const loadRecast = async () => {
   await core.init()
   return { ...core, ...generators }
 }
-/** 先下載、初始化（選單時在背景做）；失敗 = null，下次再試 */
+/** 先下載、初始化（按下開始時在背景做）；失敗 = null，下次再試 */
 export const prepareRecast = () => (recastReady ??= loadRecast()).catch(err => {
   console.warn('[Navigation] Recast 載入失敗', err)
   recastReady = null

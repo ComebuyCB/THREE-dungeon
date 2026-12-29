@@ -3,6 +3,7 @@ import { DIRS } from '../dungeon/layout.js'
 import { onSlope, onRect } from '../player/firstPersonController.js'
 import { slimeOutline } from '../items/targetOutline.js'
 import { SoilSpill } from '../items/soilSpill.js'
+import { ITEM_TYPES, SLIME_CORE } from '../items/itemTypes.js'
 
 /**
  * 生怪的規則（main.js 的倒數計時剩 startAt 秒以下才開始）
@@ -37,6 +38,7 @@ const SENSE = { walk: 10, run: 20 } // 聽得到腳步：走路 10 m、跑步 20
 /**
  * Slimes：可愛的史萊姆（綠色半透明、大眼睛），會慢慢跳向玩家（速度 = 蹲走）
  * 走法：導航網格（navigation.js，Recast）的最短路徑，會繞開牆角、擺設；還沒生成好時用 dungeon.soundPath 沿路的洞口
+ * 被聖水融化（死掉）：裡面的核掉出來，變成物件「史萊姆核心」；變亮縮回地板的不算
  * 碰到別的東西（別隻史萊姆、地上的物件）就推開、斜著繞過去
  */
 export class Slimes {
@@ -70,7 +72,7 @@ export class Slimes {
     this.scene.add(this.group)
     this.materials = {
       body: new THREE.MeshStandardMaterial({ color: 0x62d46e, emissive: 0x0c3a14, roughness: 0.18, metalness: 0, transparent: true, opacity: 0.82 }),
-      core: new THREE.MeshStandardMaterial({ color: 0x2f9a45, emissive: 0x06200a, roughness: 0.5 }),
+      core: new THREE.MeshStandardMaterial(SLIME_CORE),
       eye: new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.2 }),
       shine: new THREE.MeshBasicMaterial({ color: 0xffffff }),
       blush: new THREE.MeshBasicMaterial({ color: 0xff8fa8, transparent: true, opacity: 0.55 }),
@@ -171,6 +173,11 @@ export class Slimes {
     const soil = new SoilSpill(this.soilMaterial, [{ at, vel: new THREE.Vector3(1, 0, 0), time: 0, start: at, wall: 1 }], null)
     const drops = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3)), this.dropMaterial)
     return [createSlime(this.geometries, this.materials), soil.points, drops]
+  }
+
+  /** 一隻只拿來看的（標題畫面 ui/titleScene.js）：不會動、不算在 list 裡 */
+  createModel() {
+    return createSlime(this.geometries, this.materials)
   }
 
   /** 測試用：在玩家前方 distance 公尺（找不到空的地板就近一點、偏一點）生一隻，不管亮度、距離、冷卻；回傳有沒有生出來 */
@@ -318,6 +325,7 @@ export class Slimes {
       slime.state = 'melt'
       slime.time = 0
       slime.from = mesh.position.y
+      this._dropCore(slime)
       return true
     }
     if (slime.state === 'melt') {
@@ -481,6 +489,17 @@ export class Slimes {
   _spitAll(slime) {
     slime.stomach?.forEach(({ item }) => item.isSwallowed && this.items.spitOut(item, item.object.position.clone()))
     slime.stomach = []
+  }
+
+  /** 開始融化：模型裡的核換成掉在原地的物件（身體在它周圍慢慢攤平），撿得起來 */
+  _dropCore(slime) {
+    const core = slime.mesh.getObjectByName('core')
+    core.visible = false
+    if (!this.items) return
+    const { bottom } = ITEM_TYPES.slimeCore
+    const at = core.getWorldPosition(new THREE.Vector3())
+    at.y = Math.max(at.y - bottom, (slime.ground ?? 0) + 0.02) // 還沒整隻竄出來的：從地板上開始
+    this.items.add('slimeCore', at, slime.yaw)
   }
 
   _updateSoil(soil, delta) {
@@ -781,6 +800,7 @@ function createSlime(g, m) {
   body.name = 'body'
   body.renderOrder = 2 // 半透明：在裡面的核、眼睛之後畫
   const core = new THREE.Mesh(g.core, m.core)
+  core.name = 'core'
   core.position.set(0, SIZE.h * 0.38, -0.04)
   mesh.add(core, body)
   ;[-1, 1].forEach(side => {

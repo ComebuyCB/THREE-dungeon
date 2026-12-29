@@ -37,6 +37,7 @@ const GRIP = {
   lifeSoil: BOTTLE_GRIP,
   ironSword: { at: [0, -0.02, 0], axis: [0, 1, 0], r: 0.017 },
   magicBook: { at: [0.12, 0, 0.03], axis: [0, 0, -1], r: 0.033, normal: [-1, 0, 0] },
+  slimeCore: { at: [0, 0, 0], axis: [0, 1, 0], r: 0.14, radiusAt: t => Math.sqrt(Math.max(0, 0.14 ** 2 - t * t)) },
 }
 const DEFAULT_GRIP = { at: [0, 0, 0], axis: [0, 1, 0], r: 0.04 }
 const PALM = { half: 0.015, center: 0.045, grip: 0.08 } // 手掌一半的厚度、手掌中心離手腕多遠、握東西時柄貼在掌心哪裡（靠近指根，手指才包得住）

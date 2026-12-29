@@ -1,5 +1,6 @@
-import RAPIER from '@dimforge/rapier3d-compat'
 import * as THREE from 'three'
+
+let RAPIER = null // Physics.load() 才下載：標題畫面用不到
 
 const STEP = 1 / 60
 const SHIFT = new THREE.Vector3()
@@ -54,12 +55,15 @@ export class Physics {
     this.wanted = new Map() // 等著慢慢建的圖塊：編號 → cell
     this.usedAt = new Map() // 圖塊編號 → 最後一次用到的時間（秒）
     this.isQueryDirty = true // 形狀加了、拿掉了：射線查詢前要先更新（每次都更新很慢）
+    this.isKeeping = false // 固定形狀先不丟（一次丟很多，下一步要 40 毫秒）：開場跑進來的時候（main.js）
     this.time = 0
   }
 
   /** 載入 Rapier（WebAssembly），建立前要先等它 */
-  static load() {
-    return RAPIER.init()
+  static async load() {
+    const { default: rapier } = await import('@dimforge/rapier3d-compat')
+    await rapier.init()
+    RAPIER = rapier
   }
 
   // public
@@ -109,7 +113,19 @@ export class Physics {
       if (this.statics.has(cell.n)) this.usedAt.set(cell.n, performance.now() / 1000) // 還在附近：不要丟掉
       else this.wanted.set(cell.n, cell)
     })
-    const end = performance.now() + this.budget
+    this.work(this.budget)
+  }
+
+  /** 走進起點房之前（main.js）：這些圖塊的形狀先分好幾個畫面建好，放物件時才不用一次建；回傳還有沒有 */
+  prebuild(cells, ms) {
+    cells.forEach(cell => this.statics.has(cell.n) || this.wanted.set(cell.n, cell))
+    this.work(ms)
+    return this.wanted.size > 0
+  }
+
+  /** 排隊的圖塊建幾毫秒 */
+  work(ms) {
+    const end = performance.now() + ms
     while (performance.now() < end) {
       if (!this.building) {
         const [cell] = this.wanted.values()
@@ -197,7 +213,7 @@ export class Physics {
   update(delta, bodies) {
     this._thaw()
     const awake = bodies.filter(body => body.isEnabled() && !body.isSleeping())
-    this._prune(Math.max(this.maxTiles, awake.length * 4))
+    if (!this.isKeeping) this._prune(Math.max(this.maxTiles, awake.length * 4))
     if (!awake.length) {
       this.time = 0
       return

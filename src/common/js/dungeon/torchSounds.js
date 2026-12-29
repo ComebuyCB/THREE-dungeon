@@ -46,10 +46,14 @@ export class TorchSounds {
     this.sources = [] // { position: THREE.Vector3, volume: number }
     this.playing = new Map() // source → PositionalAudio
     this.pool = []
-    if (this.url) new THREE.AudioLoader().load(this.url, buffer => (this.buffer = buffer))
   }
 
   // public
+
+  /** 下載聲音檔（按下開始才做，標題畫面用不到） */
+  load() {
+    if (this.url) new THREE.AudioLoader().load(this.url, buffer => (this.buffer = buffer))
+  }
 
   /** 換一批火源（重新生成地下城時）：{ position, volume } */
   setSources(list) {

@@ -17,24 +17,26 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
- *   isWeapon：武器（左鍵點一下揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）
+ *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）
  *   surface：被打到時的聲音（wood、metal）；沒有 = 悶悶的一聲
- *   drop：掉到地上的聲音（itemSounds.js 的 drop：bottle、bottleFull、sword）；沒有 = 同 surface
+ *   drop：掉到地上的聲音（itemSounds.js 的 drop：bottle、bottleFull、sword、slime）；沒有 = 同 surface
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
 const HOLY_WATER = { color: 0x4fb4e6, roughness: 0.15, emissive: 0x0c5c8c, emissiveIntensity: 0.06 }
 const LIFE_SOIL = { color: 0x4a2216, roughness: 1, emissive: 0x060c02, emissiveIntensity: 0.05 } // 跟墓地的土一樣：紅黑色（有地下城材質時用墓地土的貼圖，見 bottle）
+export const SLIME_CORE = { color: 0x2f9a45, emissive: 0x06200a, roughness: 0.5 } // 史萊姆裡面的核（slimes.js 也用）
 
 export const ITEM_TYPES = {
   redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉。', drink: 'emptyBottle', ...bottle(LIQUID) },
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按 E。', ...bottle(null) },
   holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
   lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', note: '左鍵點一下揮砍；按住左鍵蓄力再放開 = 投擲出去。', isWeapon: true, surface: 'metal', drop: 'sword', ...sword() },
+  ironSword: { name: '鐵劍', note: '左鍵揮砍；按住 Q 再按住左鍵蓄力，放開 = 投擲出去。', isWeapon: true, surface: 'metal', drop: 'sword', ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按 E 可以插上去，對著熄滅的火把按右鍵可以點燃它；沒對準時按住右鍵熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按右鍵可以點燃。', ...torch(false) },
   magicBook: { name: '華麗書本', note: '圖書館裡找到的書，封面上的法陣微微發光，好像藏著什麼魔法。', surface: 'wood', ...magicBook() },
+  slimeCore: { name: '史萊姆核心', note: '史萊姆融化之後留下來的核，圓圓的、有點彈性。', drop: 'slime', ...slimeCore() },
 }
 
 /**
@@ -252,6 +254,25 @@ function magicBook() {
     },
     shapes: RAPIER => [RAPIER.ColliderDesc.cuboid(W / 2, T / 2, D / 2).setDensity(700)],
     hold: { position: [0.24, -0.26, -0.5], rotation: [0.9, -0.3, 0.1], scale: 0.8 },
+  }
+}
+
+/** 史萊姆的核：圓球，原點在中心 */
+function slimeCore() {
+  const R = 0.14
+  return {
+    radius: R + 0.05,
+    bottom: R,
+    aim: 0.22,
+    materials: () => ({ core: new THREE.MeshStandardMaterial(SLIME_CORE) }),
+    build({ core }) {
+      const group = new THREE.Group()
+      group.add(new THREE.Mesh(new THREE.SphereGeometry(R, 28, 20), core))
+      group.add(outline(Array.from({ length: 13 }, (_, k) => [Math.sin((k / 12) * Math.PI) * R, -Math.cos((k / 12) * Math.PI) * R])))
+      return group
+    },
+    shapes: RAPIER => [RAPIER.ColliderDesc.ball(R).setDensity(300)],
+    hold: { position: [0.2, -0.17, -0.4], rotation: [0, 0, 0], scale: 0.36 },
   }
 }
 

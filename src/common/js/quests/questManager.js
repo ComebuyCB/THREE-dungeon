@@ -11,12 +11,14 @@ import { createMotes } from './motes.js'
 import { EXIT_LINTEL } from '../dungeon/openings.js'
 
 const FILL_TIME = 2.5 // 裝聖水、土要按住幾秒
+const ENTRY_UP = 3.1 // 起點房背後的柵欄：拉起來時尖刺離地多高（跟標題畫面一樣）
 const GATE_TIME = 1 // 開鐵柵欄要按住幾秒（測試用，以後會改成完成任務才能開）
 const CHEST_TIME = 3 // 打開寶箱要按住幾秒
 const CHEST_SWING = { length: 1.1, angle: 1.85 } // 蓋子打開花幾秒、往後翻幾度（弧度）
 const TRAP_SINK = 1.6 // 陷阱石塊踩下去，花幾秒陷到底
 const TRAP_DELAY = 2 // 踩到陷阱後幾秒，房間的火開始熄滅
 const TRAP_FADE = 1 // 陷阱的聲音結束後，房間的火花幾秒慢慢變暗、熄滅
+export const TRAP_REACH = { side: 0.05, height: 0.35 } // 踩到陷阱的範圍：比石塊大多少、腳離地多高以下（除錯的線也用這組）
 export const GATE_RISE = { length: 3.6, height: 3.6, delay: 0 } // 柵欄拉上去花幾秒、多高；delay = 開門的聲音先響，過多久柵欄才開始升起（設定面板「出口鐵柵欄（測試）」可調）
 
 /** 可以裝進空瓶的東西：雕像的種類 → 裝成哪一種物件、光點 */
@@ -75,6 +77,7 @@ export class QuestManager {
     this.lecterns = [] // 每張書台桌的 slots
     this.sources = [] // { type, title, name, position, motes, isUsed, cell }
     this.motes = [] // { points, cell }
+    this.entry = null // 起點房背後的柵欄 { mesh, feature, time }：走進來之後關上，打不開；time = 放下來幾秒了（null = 還沒關）
     this.gate = null // { mesh, feature, isOpen, time }
     this.chests = [] // { lid, feature, target, isOpen, time, contents }
     this.traps = [] // { mesh, feature, inverse, isPressed, time }
@@ -91,7 +94,7 @@ export class QuestManager {
       if (obj.isPoints || obj.name === 'outline') obj.material.dispose()
     })
     this.group.clear()
-    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, chests: [], traps: [], magicBooks: [], isEscaped: false, isLearned: false, counts: '' })
+    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, entry: null, chests: [], traps: [], magicBooks: [], isEscaped: false, isLearned: false, counts: '' })
     this.hasGate = !!this.dungeon.layout.exit // 有出口才有任務清單（柵欄可能還沒產生）
     this._render(true)
   }
@@ -101,6 +104,7 @@ export class QuestManager {
     features.forEach(feature => {
       const { kind } = feature
       if (kind === 'gate') this._addGate(feature)
+      if (kind === 'entryGate') this._addEntry(feature)
       if (kind === 'chest') this._addChest(feature)
       if (kind === 'trap') this._addTrap(feature)
       if (SOURCES[kind]) this._addSource(feature, SOURCES[kind])
@@ -111,7 +115,7 @@ export class QuestManager {
     this.itemManager.items.filter(item => item.type === 'magicBook' && !this.magicBooks.some(b => b.item === item)).forEach(item => this.magicBooks.push({ item, motes: this._addMotes(MAGIC_MOTES, item.object.position, null) }))
   }
 
-  /** 載入時先編譯 shader 用（main.js 的 _prepare）：光點、書上發光的字 */
+  /** 載入時先編譯 shader 用（main.js 的 _loadGame）：光點、書上發光的字 */
   createSamples() {
     const glow = new THREE.BoxGeometry(0.1, 0.1, 0.1).toNonIndexed()
     glow.setAttribute('color', new THREE.BufferAttribute(new Float32Array(glow.getAttribute('position').count * 3), 3))
@@ -164,13 +168,15 @@ export class QuestManager {
       if (!trap.isPressed) this._checkTrap(trap)
       else if (trap.time < TRAP_SINK) this._sink(trap, delta)
     })
-    const { gate } = this
+    const { gate, entry } = this
+    if (entry) {
+      entry.mesh.visible = isVisible(entry.feature.cell)
+      if (entry.time !== null && entry.time < GATE_RISE.length) this._lowerEntry(delta)
+    }
     if (gate) {
       gate.mesh.visible = isVisible(gate.feature.cell)
       if (gate.isOpen && gate.time < GATE_RISE.length) this._raise(delta)
-      const p = this._local ??= new THREE.Vector3()
-      p.copy(this.player.position).applyMatrix4(gate.inverse)
-      if (gate.isPassable && !this.isEscaped && !this.player.isNoclip && p.z > gate.feature.top && Math.abs(p.x) < 3) { // 爬到樓梯頂才算逃出去
+      if (gate.isPassable && !this.isEscaped && !this.player.isNoclip && this._isAtTop(gate)) {
         this.isEscaped = true
         this.onEscape?.()
       }
@@ -179,6 +185,13 @@ export class QuestManager {
   }
 
   // internal
+
+  /** 爬到出口的樓梯頂才算逃出去：前後、左右、高度都要在樓梯頂那一段裡（出口後面可能還有別的房間） */
+  _isAtTop({ feature, inverse }) {
+    const [min, max] = feature.escape.box
+    const p = (this._local ??= new THREE.Vector3()).copy(this.player.position).applyMatrix4(inverse)
+    return ['x', 'y', 'z'].every((axis, k) => p[axis] > min[k] && p[axis] < max[k])
+  }
 
   _addMotes(options, position, cell) {
     const points = createMotes({ ...options, uniforms: this.uniforms })
@@ -266,7 +279,28 @@ export class QuestManager {
     return slot
   }
 
-  _addGate(feature) {
+  /** 起點房背後的柵欄：一開始拉起來 */
+  _addEntry(feature) {
+    this.entry = { mesh: this._gateMesh(feature), feature, time: null }
+    this.entry.mesh.position.y = ENTRY_UP
+  }
+
+  /** 走進起點房：背後的柵欄放下來關上（跟出口打開時一樣的聲音、一樣久）；isInstant = 直接關著（跳過開場動畫） */
+  closeEntry(isInstant = false) {
+    const { entry } = this
+    if (!entry || entry.time !== null) return
+    entry.time = 0
+    if (isInstant) return this._lowerEntry(GATE_RISE.length)
+    this.sounds?.gate(GATE_RISE.length, { position: entry.feature.position, cell: entry.feature.cell })
+  }
+
+  _lowerEntry(delta) {
+    const { entry } = this
+    entry.time = Math.min(GATE_RISE.length, entry.time + delta)
+    entry.mesh.position.y = ENTRY_UP * (1 - THREE.MathUtils.smoothstep(entry.time / GATE_RISE.length, 0, 1))
+  }
+
+  _gateMesh(feature) {
     const list = gateParts(feature)
     const mesh = new THREE.Mesh(mergeGeometries(list), this.dungeon.materials.iron)
     list.forEach(g => g.dispose())
@@ -274,6 +308,11 @@ export class QuestManager {
     mesh.quaternion.setFromRotationMatrix(feature.matrix)
     mesh.rotateY(Math.PI) // 鎖的那一面朝向房間
     this.group.add(mesh)
+    return mesh
+  }
+
+  _addGate(feature) {
+    const mesh = this._gateMesh(feature)
     const gate = { mesh, feature, inverse: feature.matrix.clone().invert(), isOpen: false, isPassable: false, time: 0 }
     const open = () => {
       gate.isOpen = true
@@ -293,7 +332,7 @@ export class QuestManager {
   hitMoving(origin, direction, max) {
     const { gate } = this
     const list = this.chests.map(({ lid, feature }) => ({ object: lid, surface: surfaceOf((feature.chestKind ?? 'iron') === 'iron' ? 'iron' : 'timber') })) // 華麗的寶箱是木頭的
-    if (gate) list.push({ object: gate.mesh, surface: 'metal' })
+    ;[gate, this.entry].forEach(g => g && list.push({ object: g.mesh, surface: 'metal' }))
     let nearest = null
     list.forEach(({ object, surface }) => {
       if (!object.visible) return
@@ -372,10 +411,10 @@ export class QuestManager {
   /** 玩家的腳踩在石塊上（站在地上、不是飛行除錯）就觸發 */
   _checkTrap(trap) {
     const { player } = this
-    if (player.isNoclip || player.position.y > 0.35) return
+    if (player.isNoclip || player.position.y > TRAP_REACH.height) return
     const p = (this._trapLocal ??= new THREE.Vector3()).copy(player.position).applyMatrix4(trap.inverse)
     const [w, d] = trap.feature.size
-    if (Math.abs(p.x) > w / 2 + 0.05 || Math.abs(p.z) > d / 2 + 0.05) return
+    if (Math.abs(p.x) > w / 2 + TRAP_REACH.side || Math.abs(p.z) > d / 2 + TRAP_REACH.side) return
     trap.isPressed = true
     this.sounds?.trap?.(TRAP_SINK)
     this.itemManager?.dimCell(trap.feature.cell, TRAP_DELAY, TRAP_FADE) // 2 秒後，整個房間的火變暗、熄滅

@@ -227,7 +227,7 @@ void main() {
   gl_FragColor = vec4( vec3( 0.62, 0.7, 0.76 ) * alpha, 1.0 );
   #ifdef USE_FOG
     #ifdef FOG_EXP2
-      gl_FragColor.rgb *= exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+      gl_FragColor.rgb *= fogLight();
     #endif
   #endif
   #include <tonemapping_fragment>

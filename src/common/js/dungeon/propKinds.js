@@ -9,7 +9,7 @@ import { bookshelfParts, bookPileParts, readingDeskParts } from './library.js'
 /**
  * 每種擺設：總共幾款（count）、怎麼做出一款（make(rng, 第幾款)）；propPool.js 用
  * simple = 低畫質怎麼減面（simplify.js）：limit = 每個方向最多幾格、every = 每幾個零件只留一個；null = 不減面
- * 款式跟地下城的種子無關，所以選單時就先全部做好（TileBuilder.prepareSteps），走到新的房間才不會頓一下
+ * 款式跟地下城的種子無關，所以看標題時就先做好（main.js 的 _buildProps），走到新的房間才不會頓一下
  */
 export const PROP_KINDS = {
   rock: { count: 14, make: rng => rockParts(rng, 4), simple: { limit: 8 } },

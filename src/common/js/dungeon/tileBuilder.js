@@ -54,6 +54,8 @@ const GATE = { width: 4.9, height: 4.4, depth: 0.5 } // 鐵柵欄（兩側、上
  * 每一邊的座標框：u = 沿著牆（-half ~ half）、v = 從圖塊邊緣往內的深度（0 = 邊緣、wall = 牆內面）
  */
 export class TileBuilder {
+  static STAIR_SLOPE = STAIRS.slope // 出口的樓梯每公尺升高多少（entryStairs.js）
+
   constructor(options) {
     const def = {
       materials: null, // createDungeonMaterials() 的材質（全部圖塊共用）
@@ -109,7 +111,7 @@ export class TileBuilder {
         if (isBottom && Math.abs(u) < this.half + EXIT_HALF + 0.5) {
           const shift = v => ({ ...v, u0: v.u0 + u, u1: v.u1 + u })
           const plan = planOpening(layout, cell, DIRS[2], this, true, cell.walls.S)
-          cell.openings.S = { ...plan, door: plan.door + u, voids: plan.voids.map(shift), holes: plan.holes.map(shift), isBlocked: true }
+          cell.openings.S = { ...plan, door: plan.door + u, voids: plan.voids.map(shift), holes: plan.holes.map(shift), isBlocked: true, isEntry: layout.entry === 'gate' } // isEntry = 沒有堵死，看得到後面的樓梯
         }
       }
     })
@@ -309,6 +311,7 @@ export class TileBuilder {
     if (isHall) this.height = height * 1.5 // 中央大廳：房間 1.5 倍高
     try {
       const list = []
+      yield* this.props.warm('sconce', 'blueSconce')
       for (const cell of cells) {
         list.push(this._begin(isHall ? this._tallCell(cell) : cell, rngOf(cell)))
         yield
@@ -328,7 +331,7 @@ export class TileBuilder {
   }
 
   /**
-   * 載入時先編譯 shader 用（main.js 的 _prepare）：每種材質一小塊，頂點資料的格式跟真的一樣（格式不同會再編譯一次）
+   * 載入時先編譯 shader 用（main.js 的 _loadGame）：每種材質一小塊，頂點資料的格式跟真的一樣（格式不同會再編譯一次）
    * 新增材質（textures.js、water.js）時不用改這裡，除非頂點資料的格式不一樣
    */
   createSamples() {
@@ -423,6 +426,7 @@ export class TileBuilder {
     else DIRS.forEach(dir => this._thin(this._isPartition(cell, dir), () => this._buildSide(dir, !!(cell.mask & dir.bit) || !!cell.openings?.[dir.key]?.isBlocked, torchPlan.get(dir) ?? [], ctx)))
     this._buildGoneCorners(ctx)
     this._buildPartitionCorners(ctx)
+    const late = createRandom(mixSeed(this.layout?.seed ?? 1, 97000 + cell.n))
     let count = 0 // 教學（torchPattern = 'half'）：其他的火把輪流點亮、熄滅
     torchPlan.forEach((list, dir) => list.forEach((u, k) => {
       const shrine = ctx.shrines.find(s => s.dir === dir)
@@ -432,7 +436,7 @@ export class TileBuilder {
       // 起點崩塌的那面牆：倒塌石的西邊（+x）熄滅、東邊（-x）點燃；南牆的座標框 +u = -x
       const isStartWall = dir.key === 'S' && this._isStartWall(cell)
       const isEast = isStartWall && cell.x - u < cell.room.cells.reduce((t, c) => t + c.x, 0) / cell.room.cells.length
-      const torch = this._thin(this._isPartition(cell, dir), () => this._buildTorch(this._frame(dir), u, ctx, isShrine ? shrine.states[k] ?? half : isStartWall ? (isEast ? 'lit' : 'dead') : isToExit ? 'lit' : half)) // 隔牆上的火把貼著比較薄的牆面
+      const torch = this._thin(this._isPartition(cell, dir), () => this._buildTorch(this._frame(dir), u, ctx.lateTorches.has(dir) ? { ...ctx, rng: late } : ctx, isShrine ? shrine.states[k] ?? half : isStartWall ? (isEast ? 'lit' : 'dead') : isToExit ? 'lit' : half)) // 隔牆上的火把貼著比較薄的牆面
       if (isShrine) shrine.torches.push(torch)
     }))
     return ctx
@@ -609,7 +613,7 @@ export class TileBuilder {
       })
     }
 
-    stairParts(rng.fork(), { width: STAIRS.half * 2 + 0.2, length, rise, landing: 0, step: 0.3, isLastLow: true }).forEach(([key, g]) => {
+    stairParts(rng.fork(), { width: STAIRS.half * 2 + 0.2, length, rise, landing: 0, step: 0.3, isLastLow: this._buildExitTop === TileBuilder.prototype._buildExitTop }).forEach(([key, g]) => {
       g.translate(0, 0, start).applyMatrix4(exit.matrix)
       hulls.push(hullPoints(g, key))
       addReady(key, g)
@@ -628,6 +632,29 @@ export class TileBuilder {
         ctx.ceiling.block(matrix, x1 - x0 - rng.range(0.02, 0.045), s1 - s0 - rng.range(0.02, 0.045), roofDepth, rng, { relief: 1.3, grid: 0.55, jointDark: 0.085, open: ['+y', '-y'] })
       })
     })
+    this._buildExitTop(ctx, { end, length, floorAt, roof, rise })
+    const box = (...range) => {
+      const [minX, maxX, minZ, maxZ] = exit.area(...range)
+      const collider = { type: 'box', minX, maxX, minZ, maxZ }
+      colliders.push(collider)
+      return collider
+    }
+    box(-half, half, end - 0.6, end + 0.5) // 洞口的石頭：不能走出去
+    features.push({ kind: 'moonlight', position: exit.toLocal(0, end + 0.8).setY(roof(end) - 0.6) }) // 洞口照進來的月光（main.js 放一盞淡藍的燈）
+    const middle = exit.toLocal(0, start + length / 2)
+    colliders.push({ type: 'slope', x: middle.x, z: middle.z, dx: -exit.door.x, dz: -exit.door.z, half: length / 2, side: STAIRS.half + 0.1, y0: 0, y1: rise })
+    // 鐵柵欄：在門口的牆裡
+    const at = -half + wall * 0.55
+    const collider = box(-STAIRS.half - 0.3, STAIRS.half + 0.3, at - 0.12, at + 0.12)
+    const matrix = exit.matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, at))
+    // 逃出去的範圍（快爬到洞口時）：柵欄座標裡的方框 [最小, 最大]，從樓梯頂那一段的地板到洞口的天花板
+    const escape = { box: [[-STAIRS.half, floorAt(end - STAIRS.escape) - 0.5, end - STAIRS.escape - at], [STAIRS.half, roof(end), end - at]] }
+    features.push({ kind: 'gate', position: new THREE.Vector3(0, 1.3, 0).applyMatrix4(matrix), matrix, collider, escape, ...GATE })
+  }
+
+  /** 出口樓梯頂端的洞口：石堆與藤蔓 */
+  _buildExitTop(ctx, { end, length, floorAt, roof, rise }) {
+    const { exit, rng, addProp } = ctx
     // 洞口：地上堆著長了藤蔓的大石頭（擋住往下看，也擋住人）
     const own = rng.fork()
     for (let x = -STAIRS.half + 0.3; x < STAIRS.half; x += own.range(0.7, 1)) {
@@ -647,21 +674,19 @@ export class TileBuilder {
       }
     }
     this._exitVines(ctx, { end, floorAt, roof, rise, run, low })
-    const box = (...range) => {
-      const [minX, maxX, minZ, maxZ] = exit.area(...range)
-      const collider = { type: 'box', minX, maxX, minZ, maxZ }
-      colliders.push(collider)
-      return collider
-    }
-    box(-half, half, end - 0.6, end + 0.5) // 洞口的石頭：不能走出去
-    features.push({ kind: 'moonlight', position: exit.toLocal(0, end + 0.8).setY(roof(end) - 0.6) }) // 洞口照進來的月光（main.js 放一盞淡藍的燈）
-    const middle = exit.toLocal(0, start + length / 2)
-    colliders.push({ type: 'slope', x: middle.x, z: middle.z, dx: -exit.door.x, dz: -exit.door.z, half: length / 2, side: STAIRS.half + 0.1, y0: 0, y1: rise })
-    // 鐵柵欄：在門口的牆裡
-    const at = -half + wall * 0.55
-    const collider = box(-STAIRS.half - 0.3, STAIRS.half + 0.3, at - 0.12, at + 0.12)
-    const matrix = exit.matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, at))
-    features.push({ kind: 'gate', position: new THREE.Vector3(0, 1.3, 0).applyMatrix4(matrix), matrix, collider, top: end - STAIRS.escape - at, ...GATE }) // top = 走到柵欄後面多遠算逃出去（快爬到洞口時）
+  }
+
+  /** 起點背後開著的門（entry = 'gate'）：柵欄會動，由 quests/questManager.js 做；玩家走不回去（樓梯只是佈景），門口留一條空的路 */
+  _buildEntryGate(R) {
+    R.rng.fork() // 跟 _buildStartRubble 一樣用掉一支：後面的擺設不會跟著變
+    const z = -this.half + this.wall * 0.55
+    const dx = R.center.x
+    const inner = this.half - this.wall
+    const matrix = new THREE.Matrix4().makeTranslation(dx, 0, z).multiply(new THREE.Matrix4().makeRotationY(Math.PI))
+    R.colliders.push({ type: 'box', minX: dx - EXIT_HALF - 0.4, maxX: dx + EXIT_HALF + 0.4, minZ: -this.half, maxZ: z + 0.12 })
+    R.hulls.push(hullPoints(new THREE.BoxGeometry(GATE.width, GATE.height, 0.12).translate(dx, GATE.height / 2, z), 'iron'))
+    for (let s = 0.5; s < 6; s += 0.8) R.placed.push({ x: dx, z: -inner + s, r: 1.9 })
+    R.features.push({ kind: 'entryGate', position: new THREE.Vector3(dx, 1.3, z), matrix, ...GATE })
   }
 
   /**
@@ -869,9 +894,10 @@ export class TileBuilder {
       for (let k = 0; k < 90 && !isClear(dir, u, 3 - Math.floor(k / 30)); k++) u = rng.range(-inner + 0.75, inner - 0.75)
       if (isClear(dir, u, 0)) plan.set(dir, [...(plan.get(dir) ?? []), u]) // 小圖塊的牆可能被洞口、破洞佔滿：這支就不放
     }
-    // 走廊：一面牆 1 支在正中間、或 2 支在兩側等距；雕像一定在一面牆的正中間（雕像比較高：那面牆的火把 0 支或兩側 2 支）；有門的牆不掛
+    // 走廊：沒有門的牆至少 1 支，1 支在正中間、或 2 支在兩側等距；雕像一定在一面牆的正中間（雕像比較高：那面牆的火把在兩側 2 支）；有門的牆不掛
     const isCorridor = cell.room?.kind === 'corridor'
     ctx.statueWall = null
+    ctx.lateTorches = new Set() // 補上的火把（走廊每面牆至少一支）：用另外一支亂數，其他的擺設不會跟著變
     if (isCorridor) {
       const solid = DIRS.filter(d => !(cell.mask & d.bit) && !cell.openings?.[d.key]?.isBlocked && !shrines.some(s => s.dir === d))
       if (!shrines.length && solid.length && rng.chance(0.55)) ctx.statueWall = rng.pick(solid)
@@ -880,10 +906,17 @@ export class TileBuilder {
         const shrine = shrines.find(s => s.dir === dir)
         if (shrine) return plan.set(dir, [shrine.u - SHRINE_TORCH, shrine.u + SHRINE_TORCH])
         if (cell.mask & dir.bit) return
-        if (dir === ctx.statueWall) return rng.chance(0.5) && plan.set(dir, [-pair, pair])
         const r = rng.next()
-        if (r < 0.45) plan.set(dir, [0])
-        else if (r < 0.75) plan.set(dir, [-pair, pair])
+        if (dir === ctx.statueWall) {
+          if (r >= 0.5) ctx.lateTorches.add(dir)
+          return plan.set(dir, [-pair, pair]) // 一般的雕像不一定放得下，所以兩側一定有
+        }
+        const isPair = r >= 0.45 && r < 0.75
+        if (r >= 0.75) ctx.lateTorches.add(dir)
+        const holes = cell.wallHoles?.[dir.key]?.holes ?? []
+        const fits = us => us.every(u => holes.every(h => u < h.u0 - 0.35 || u > h.u1 + 0.35)) // 牆上的破洞在那裡：換一種掛法
+        const ways = isPair ? [[-pair, pair], [0]] : [[0], [-pair, pair]]
+        plan.set(dir, ways.find(fits) ?? [-pair, pair].filter(u => fits([u])).slice(0, 1))
       })
     }
     if (!isCorridor) DIRS.forEach(dir => {
@@ -995,6 +1028,7 @@ export class TileBuilder {
       const w = wide + cell.openings[d.key].extra
       areas.push(d.x ? [near, far, c - w, c + w] : [c - w, c + w, near, far])
     })
+    if (cell.openings?.S?.isEntry) areas.push([cell.openings.S.door * -1 - wide, cell.openings.S.door * -1 + wide, -half, -room])
     if (!exit) areas.push(...this._goneAreas(cell, room))
     add('joint', new THREE.PlaneGeometry(half * 2, half * 2).rotateX(-Math.PI / 2).translate(0, -0.1, 0))
     const look = this._flatLook(ctx.roomRng(3), 5, 5, ctx.roomBounds)
@@ -1769,7 +1803,9 @@ export class TileBuilder {
     })
 
     // 起點（固定房）：背後被堵死的門，大石頭從門口斜斜地堆到快到房間中間；旁邊躺著一片倒下來的鐵柵欄
-    if (cell.openings?.S?.isBlocked) this._buildStartRubble(R)
+    // 或是（entry = 'gate'）開著的門：拉起來的鐵柵欄，後面是進來的樓梯
+    if (cell.openings?.S?.isEntry) this._buildEntryGate(R)
+    else if (cell.openings?.S?.isBlocked) this._buildStartRubble(R)
 
     // 中央大廳（大樹樣式，tree.js）：正中間一棵大樹穿過天花板的破洞，樹下是一片土，樹根旁邊散著石頭
     if (cell.isCenter && this.hallStyle !== 'pool') {
@@ -1805,6 +1841,7 @@ export class TileBuilder {
       R.map.push({ shape: 'tree', x: hx, z: hz, r: TREE.radius })
       // 雨聲（main.js）：樹根周圍、樹冠周圍各幾個地方一起發聲
       for (let k = 0; k < 8; k++) {
+        yield
         const isTop = k % 2 === 1
         const a = (k / 8) * Math.PI * 2 + own.range(-0.3, 0.3)
         const d = isTop ? own.range(3, 4.5) : own.range(2, 4)
@@ -1854,6 +1891,7 @@ export class TileBuilder {
     // 雕像房：questPlan.js 決定整間幾座（含拿劍的）；走廊：_planTorches 決定的那面牆正中間一座；普通房每塊 25%
     const statues = theme === 'statues' ? Math.max(0, cells.reduce((sum, c) => sum + (c.statues || 3), 0) - R.shrines.length) : theme ? 0 : isCorridor ? (R.statueWall ? 1 : 0) : cell.isCenter ? 0 : perCell(0.25, cells.filter(c => !c.shrine))
     for (let k = 0; k < statues; k++) {
+      yield
       const kind = rng.chance(0.5) ? 'knight' : 'monk'
       const statue = this.props.pick(`statue_${kind}`, rng)
       const isMiddle = theme === 'statues' && k % 3 === 2 // 雕像房：每三座有一座站在房間中間
@@ -1886,7 +1924,9 @@ export class TileBuilder {
     const lifeTarget = isGraveyard ? (lifeCells ? LIFE_IN_GRAVEYARD : 0) : lifeCells // 有生命氣息的土：墓碑房有好幾處，其他房間一塊一處
     let lives = 0
     const graveRows = isGraveyard ? many(5) : theme || isCorridor ? 0 : times(0.55) // 走廊沒有墓碑
+    if (graveRows || lifeTarget) yield* this.props.warm('tomb', 'shovel')
     for (let g = Math.max(graveRows, lifeTarget); g > 0; g--) {
+      yield
       let count = isGraveyard ? rng.int(3, 6) : rng.int(2, 4)
       tryPlace(lives < lifeTarget ? 600 : isGraveyard ? 200 : 120, () => {
         if (count > 1 && rng.chance(0.03)) count--
@@ -1955,11 +1995,13 @@ export class TileBuilder {
       return isInRoom(p.x, p.z) && placed.every(o => Math.hypot(o.x - q.x, o.z - q.z) > o.r + 0.6) // 雕像先放了
     }
     let laid = 0
-    corners.filter(isEmpty).slice(0, skeletons).forEach(c => {
+    for (const c of corners.filter(isEmpty).slice(0, skeletons)) {
+      yield
       const back = cornerAt(c, 0.19)
       if (addSkeleton(new THREE.Vector3(back.x, 0, back.z), Math.atan2(-c[0], -c[1]) + rng.range(-0.25, 0.25))) laid++ // 面向室內
-    })
+    }
     for (let k = laid; k < needs; k++) {
+      yield
       tryPlace(40, () => {
         const p = nearWall(0.6, 0)
         const back = onWall(p.dir, p.dir.x ? p.z : p.x, 0.19)
@@ -1984,12 +2026,12 @@ export class TileBuilder {
         const p = onWall(wall, u, depth)
         if (placeChest(p.x, p.z, yawOf(wall) + rng.range(-0.12, 0.12), undefined, fancy())) chests++
       }
-      for (let k = many(1); k > 0; k--) tryPlace(30, () => {
+      for (let k = many(1); k > 0; yield k--) tryPlace(30, () => {
         const p = rng.chance(0.7) ? nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15) : anywhere(CHEST_SIZE.w * 0.6)
         return placeChest(p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2), undefined, fancy())
       })
       // 骷髏：寶箱附近，背靠著牆
-      for (let k = rng.int(3, 5) + Math.floor(entries.length / 2); k > 0; k--) tryPlace(30, () => {
+      for (let k = rng.int(3, 5) + Math.floor(entries.length / 2); k > 0; yield k--) tryPlace(30, () => {
         const d = rng.chance(0.6) ? wall : pickWall()
         const [a, b] = span(d)
         const back = onWall(d, rng.range(a + 0.8, b - 0.8), 0.19)
@@ -1997,6 +2039,7 @@ export class TileBuilder {
       })
     } else if (!cell.isCenter && !exit && !theme) { // 只有普通房：特殊房的東西很擠，寶箱會被圍住、埋住
       for (let k = perCell(0.3); k > 0; k--) {
+        yield
         tryPlace(40, () => {
           const p = nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15)
           if (isByHole(p, CHEST_SIZE.w * 0.5)) return false
@@ -2034,6 +2077,7 @@ export class TileBuilder {
     // 4. 破木頭擺設（furniture.js）；木製品（主題）：桌子、木條、木桶、木箱塞滿整個房間
     const wood = n => (theme === 'wood' ? many(n * 7) : times(n * (amount('wood') ?? 1)))
     for (let k = wood(0.8); k > 0; k--) {
+      yield
       tryPlace(25, () => {
         const isWall = rng.chance(0.7)
         const p = isWall ? nearWall(0.6, 0.5) : anywhere(1.3)
@@ -2042,12 +2086,14 @@ export class TileBuilder {
       })
     }
     for (let k = theme && theme !== 'wood' ? times(0.5) : wood(0.9); k > 0; k--) { // 碎木頭：每個主題都留一些
+      yield
       tryPlace(20, () => {
         const p = rng.chance(0.7) ? nearWall(0.7, 0.8) : anywhere(0.7)
         return place(this.props.pick('plankPile', rng), p.x, p.z, rng.range(0, Math.PI * 2))
       })
     }
     for (let k = wood(0.7); k > 0; k--) {
+      yield
       tryPlace(20, () => {
         const p = nearWall(0.45, 0)
         if (isByHole(p, 0.4) || isByDoor(p, 0.75)) return false // 木板寬約 1 m：門口、破洞前面都不能靠
@@ -2057,6 +2103,7 @@ export class TileBuilder {
     }
     // 破木桶：有藥水的圖塊一定要有
     for (let k = cells.filter(c => c.needsBarrel).length; k > 0; k--) {
+      yield
       const barrel = this.props.get('barrel', rng.chance(0.5) ? 3 : 7)
       tryPlace(300, () => {
         const p = nearWall(0.5, 0.4)
@@ -2066,6 +2113,7 @@ export class TileBuilder {
     yield
     // 木桶、木箱：2 ~ 4 個聚在一起
     for (let k = wood(0.8); k > 0; k--) {
+      yield
       tryPlace(20, () => {
         const p = nearWall(0.5, 0.1)
         if (!isFree(p.x, p.z, 0.45)) return false
@@ -2090,6 +2138,7 @@ export class TileBuilder {
         () => this.props.pick('table', rng),
       ]
       for (let k = many(16); k > 0; k--) {
+        yield
         tryPlace(6, () => {
           const p = rng.chance(0.55) ? nearWall(0.5, 2.5) : anywhere(0.7)
           return place(rng.pick(kinds)(), p.x, p.z, rng.range(0, Math.PI * 2))
@@ -2101,6 +2150,7 @@ export class TileBuilder {
     // 圖書館（主題）：書架沿著牆排（高的：不擋牆上的火把、破洞），書斜桌、破碎的書堆擺滿房間；其他房間偶爾有一堆破書
     if (theme === 'library') {
       for (let k = many(4.5); k > 0; k--) {
+        yield
         tryPlace(40, () => {
           const p = nearWall(0.41, 0) // 書架放大了（library.js 的 LIBRARY_SCALE）：深約 0.57 m
           if (isByHole(p, 1.25) || isByDoor(p, 1.3)) return false
@@ -2108,12 +2158,14 @@ export class TileBuilder {
         })
       }
       for (let k = many(1.8); k > 0; k--) {
+        yield
         tryPlace(30, () => {
           const p = anywhere(0.8)
           return place(this.props.pick('readingDesk', rng), p.x, p.z, rng.chance(0.7) ? Math.round(rng.range(0, 4)) * (Math.PI / 2) + rng.range(-0.15, 0.15) : rng.range(0, Math.PI * 2))
         })
       }
       for (let k = many(3); k > 0; k--) {
+        yield
         tryPlace(20, () => {
           const p = rng.chance(0.5) ? nearWall(0.55, 1.5) : anywhere(0.6)
           return place(this.props.pick('bookPile', rng), p.x, p.z, rng.range(0, Math.PI * 2))
@@ -2121,12 +2173,14 @@ export class TileBuilder {
       }
       // 再放幾張木桌、碎木板（跟一般房間的一樣）
       for (let k = many(0.7); k > 0; k--) {
+        yield
         tryPlace(25, () => {
           const p = rng.chance(0.4) ? nearWall(0.6, 0.5) : anywhere(1.3)
           return place(this.props.pick('table', rng), p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2))
         })
       }
       for (let k = many(0.9); k > 0; k--) {
+        yield
         tryPlace(20, () => {
           const p = rng.chance(0.6) ? nearWall(0.7, 0.8) : anywhere(0.7)
           return place(this.props.pick('plankPile', rng), p.x, p.z, rng.range(0, Math.PI * 2))
@@ -2134,6 +2188,7 @@ export class TileBuilder {
       }
     } else if (!theme && !cell.isCenter && !exit) {
       for (let k = perCell(0.25); k > 0; k--) {
+        yield
         tryPlace(20, () => {
           const p = nearWall(0.45, 1)
           return place(this.props.pick('bookPile', rng), p.x, p.z, rng.range(0, Math.PI * 2))
@@ -2305,6 +2360,7 @@ export class TileBuilder {
     }
     const count = Math.round(rng.int(60, 90) * area * (isRubble ? 3 : 1))
     for (let k = 0; k < count; k++) {
+      yield
       const r = rng.chance(0.15) ? rng.range(0.15, 0.24) : rng.range(0.04, 0.13)
       const p = rng.chance(0.6) ? nearWall(0, 1.3) : anywhere(0.2)
       pebble(p.x, p.z, r)
@@ -2315,6 +2371,7 @@ export class TileBuilder {
       gravel(p.x, p.z, 1.2)
       const n = rng.int(6, 12)
       for (let k = 0; k < n; k++) {
+        yield
         const a = rng.range(0, Math.PI * 2)
         const d = rng.range(0, 0.6)
         pebble(p.x + Math.cos(a) * d, p.z + Math.sin(a) * d, rng.range(0.04, 0.12))

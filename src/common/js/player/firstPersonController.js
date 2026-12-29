@@ -35,7 +35,7 @@ export class FirstPersonController {
       getCeiling: null, // (x, z) → 天花板底面多高：頭頂（眼睛 + headRoom）碰到就停
       headRoom: 0.15, // 頭頂比眼睛高多少
       crouchKey: 'KeyC', // 切換蹲著慢走
-      crouchEyeHeight: 1.1, // 蹲著時的眼睛高度（公尺）
+      crouchEyeHeight: 1.2, // 蹲著時的眼睛高度（公尺）
       crouchSpeedScale: 0.65, // 蹲著走的速度 = 走路速度 × 這個倍率
       // 每秒幾步（全速時；走得比較慢、被擋住時按比例變慢）
       walkStepRate: 1.75,
@@ -185,6 +185,24 @@ export class FirstPersonController {
     this.yaw = yaw
     this.pitch = pitch
     this._applyCamera(0)
+  }
+
+  /** 過場動畫帶著走（不管碰撞）：放到 (x, y, z)，照走了幾公尺晃動、踩腳步聲 */
+  glide(x, y, z, moved, bobWeight = 1) {
+    this.position.set(x, y, z)
+    this.eye = this.eyeHeight
+    this.bobPhase += moved * this.strideRate * Math.PI * 2
+    const step = Math.floor((this.bobPhase - Math.PI * 1.5) / (Math.PI * 2))
+    if (step !== this._lastStep) {
+      this._lastStep = step
+      if (moved) this._step()
+    }
+    this._applyCamera(bobWeight)
+  }
+
+  /** 走路時每公尺幾步 */
+  get strideRate() {
+    return this.walkStepRate / Math.max(0.01, this.walkSpeed)
   }
 
   /** 每個畫面：移動、碰撞、更新鏡頭 */

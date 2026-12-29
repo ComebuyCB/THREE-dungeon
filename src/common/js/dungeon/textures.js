@@ -23,7 +23,7 @@ const WORKERS = 2 // 同時幾個執行緒畫貼圖（編譯 shader 也要用，
 /**
  * 地下城共用的材質：牆、地板、天花板的石塊（共用一張貼圖），石縫 mortar（牆）與 joint（地板、天花板）、石頭、墓碑、雕像、土、鐵、炭火、木頭、骨頭、藤蔓
  * 材質馬上就好（可以先編譯 shader），貼圖是空的，要好幾秒的部分在 draw：在別的執行緒畫（surfaceWorker.js），畫好再填進來
- * @returns {{ materials: Record<string, THREE.Material>, draw: (onProgress: (ratio: number) => void) => Promise<void> }}
+ * @returns {{ materials: Record<string, THREE.Material>, draw: (onProgress: (ratio: number) => void, used?: THREE.Material[]) => Promise<void> }}
  */
 export function createDungeonMaterials(renderer) {
   const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
@@ -79,15 +79,24 @@ export function createDungeonMaterials(renderer) {
   materials.canopyWood = new THREE.MeshBasicMaterial({ map: materials.timber.map, vertexColors: true })
   ;[materials.wall, materials.floor, materials.trap, materials.ceiling].forEach(useFaceNormal)
   ;[materials.wall, materials.floor, materials.trap, materials.ceiling, materials.vine].forEach(material => material.color.multiplyScalar(COLOR_RANGE))
-  /** 畫貼圖、傳到顯示卡：第一次畫面之前要先畫好；onProgress(0 ~ 1) */
-  const draw = async (onProgress = () => {}) => {
-    const waiting = [...jobs]
+  const waitingFor = used => jobs.filter(job => !job.isDrawn && (!used || used.some(({ map, normalMap }) => job.textures.map.includes(map) || job.textures.normalMap.includes(normalMap))))
+  let last = Promise.resolve()
+  /** 畫貼圖、傳到顯示卡：材質第一次出現在畫面之前要先畫好；used = 只畫這些材質用到的（不給 = 全部），畫過的跳過；onProgress(0 ~ 1)；一次只跑一批（後來的等前面的畫完，才不會同一張畫兩次） */
+  const draw = (onProgress = () => {}, used = null) => {
+    if (!waitingFor(used).length) return Promise.resolve(onProgress(1))
+    return (last = last.catch(() => {}).then(() => drawAll(onProgress, used)))
+  }
+  const drawAll = async (onProgress, used) => {
+    const waiting = waitingFor(used)
+    if (!waiting.length) return onProgress(1)
+    const total = waiting.length
     let done = 0
     const run = async () => {
       const worker = new Worker(new URL('./surfaceWorker.js', import.meta.url), { type: 'module' })
       try {
         while (waiting.length) {
-          const { name, textures } = waiting.shift()
+          const job = waiting.shift()
+          const { name, textures } = job
           const maps = await new Promise((resolve, reject) => {
             worker.onmessage = ({ data }) => resolve(data.maps)
             worker.onerror = () => reject(new Error(`貼圖 ${name} 畫不出來`))
@@ -102,13 +111,14 @@ export function createDungeonMaterials(renderer) {
               await nextFrame() // 一個畫面傳一張
             }
           }
-          onProgress(++done / jobs.length)
+          job.isDrawn = true
+          onProgress(++done / total)
         }
       } finally {
         worker.terminate()
       }
     }
-    await Promise.all(Array.from({ length: WORKERS }, run))
+    await Promise.all(Array.from({ length: Math.min(WORKERS, total) }, run))
   }
   return { materials, draw }
 }

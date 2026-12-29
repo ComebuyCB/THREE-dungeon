@@ -26,11 +26,16 @@ export class ItemSounds {
     })
     this.buffers = {}
     this.placed = [] // 有位置的聲音（柵欄）：{ panner, position, cell, end }，每個畫面依聽者更新（牆會擋住，沿著能走的路傳過來）
-    const loader = new THREE.AudioLoader()
-    Object.entries(files).forEach(([name, url]) => url && loader.load(url, buffer => (this.buffers[name] = buffer)))
+    this.files = files
   }
 
   // public
+
+  /** 下載聲音檔（按下開始才做，標題畫面用不到）；還沒下載好的用合成的 */
+  load() {
+    const loader = new THREE.AudioLoader()
+    Object.entries(this.files).forEach(([name, url]) => url && loader.load(url, buffer => (this.buffers[name] = buffer)))
+  }
 
   setVolume(volume) {
     this.master.gain.value = volume
@@ -129,7 +134,8 @@ export class ItemSounds {
     const isSoft = surface === 'soft'
     const gain = (0.12 + power * 0.88) * (isSoft ? 0.35 : 1) * scale
     const play = (name, volume, options) => this._file(name, gain * volume, { place, rate: (0.94 + Math.random() * 0.12) * (isSoft ? 0.9 : 1), ...options })
-    if (kind === 'sword') play('blade', 0.5, { level: 'dropSword' })
+    if (kind === 'slime') this.squish(gain / Math.max(1, (this.listener?.distanceTo(place.position) ?? 0) / 4)) // 史萊姆核心：跟史萊姆落地一樣的「啵」
+    else if (kind === 'sword') play('blade', 0.5, { level: 'dropSword' })
     else if (kind === 'wood') play('wood', 0.6, { level: 'dropWood' })
     else play(kind, 0.6, power < 0.4 ? { stopAt: 0.1, fade: 0.05 } : {}) // 輕輕碰到：只留第一下，後面的反彈不要
   }
@@ -186,8 +192,6 @@ export class ItemSounds {
       this._tone({ from: 1250 * tone, to: 1050 * tone, length: 0.05, gain: 0.09, delay: t, attack: 0.003 })
       this._tone({ from: 310 * tone, to: 200 * tone, length: 0.06, gain: 0.16, delay: t, attack: 0.003 })
     }
-    ;[190, 431, 713, 1180].forEach((hz, n) => this._tone({ from: hz, to: hz * 0.97, length: 0.7 / (n + 1), gain: 0.3 / (n + 1), delay: length, attack: 0.004 }))
-    this._noise({ type: 'lowpass', from: 500, to: 90, q: 0.6, length: 0.35, gain: 1, delay: length })
   }
 
   /** 正在開寶箱的鎖：鎖扣一個一個撥開；回傳 { stop }（取消讀條時停掉），還沒載入好 = null */

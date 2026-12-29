@@ -183,6 +183,11 @@ export class SettingsPanel {
     debugFolder.add(game.colliderDebug, 'isPhysicsShown').name('物理世界（物件、藍）')
     debugFolder.add(game.colliderDebug, 'range', 3, 40, 1).name('畫多遠（m）')
 
+    // 看不見的範圍（除錯）：聲音（火把橘、篝火橘紅、雨水藍、出口外面淺藍、一次的聲音白）、逃生口（亮綠）、陷阱（桃紅）
+    const zoneFolder = debug.addFolder('看不見的範圍（除錯）')
+    zoneFolder.add(game.colliderDebug, 'isZonesShown').name('聲音、逃生口、陷阱')
+    zoneFolder.add(game.colliderDebug, 'zoneRange', 3, 40, 1).name('畫多遠（m）')
+
     // 道具（測試）：每一種都可以直接拿（放進背包；背包滿了就放在面前的地上）
     const itemFolder = debug.addFolder('道具（測試）')
     Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))

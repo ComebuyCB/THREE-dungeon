@@ -422,6 +422,8 @@ function holeRects(cell, { size, cells }) {
       const way = d.x ? -d.x : d.z
       data.set([(way * (h.u0 + h.u1)) / 2, (h.y0 + h.y1) / 2, (h.u1 - h.u0) / 2, (h.y1 - h.y0) / 2], 4 + (wall * HOLES_PER_SIDE + k) * 4)
     })
+    const entry = cell.openings?.[d.key]
+    if (entry?.isEntry) return (data[wall] = (d.x ? -d.x : d.z) * entry.door) // 起點背後開著的門：光照得到門洞與後面的樓梯
     const isThin = next && cell.room && next.room === cell.room && !next.isVoid
     if (!isThin) return (data[wall] = 5000)
     const at = (i, j) => (i >= 0 && j >= 0 && i < size && j < size ? cells[j * size + i] : null)

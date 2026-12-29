@@ -17,11 +17,11 @@ const GROUPS = [
     steps: [
       { id: 'pick', keys: 'E', text: '對準地上的藥水，撿起來（手上有東西時會放進背包）' },
       { id: 'drink', keys: '按住右鍵', text: '切換到藥水再喝下，喝完會留下空瓶' },
-      { id: 'toss', keys: 'Q', text: '把手上的東西放到地上' },
+      { id: 'toss', keys: 'Q', text: '點一下，把手上的東西丟到前面' },
       { id: 'takeTorch', keys: 'E', text: '對準牆上的火把，拿下來' },
       { id: 'relight', keys: '點右鍵', text: '拿著熄滅的火把對準燒著的火，讀條跑完就點燃' },
       { id: 'swing', keys: '點左鍵', text: '攻擊（揮擊）' },
-      { id: 'throw', keys: '按住左鍵', text: '蓄力投擲，按越久丟越遠' },
+      { id: 'throw', keys: 'Q + 左鍵', text: '按住 Q 再按住左鍵蓄力（Q 可以放開），放開左鍵投擲' },
       { id: 'hotkey', keys: '1 ～ 5', text: '切換手上的東西（也可以用滾輪）' },
     ],
   },

@@ -41,6 +41,7 @@ export class TorchLights {
     this.lighting.see = this.visibleCells
     this.torches = [] // { position, normal, phase, flame, halo, mixer }；isMoving = 拿在手上、掉在地上的
     this.time = 0
+    this.dim = 1 // 全部的火一起變暗（setDim）
     this.flameModel = null // 載入好的火焰動畫 { scene, animations }
 
     // 5. init
@@ -54,7 +55,7 @@ export class TorchLights {
     this.blueHaloMaterial = new THREE.SpriteMaterial({ map: makeHaloTexture(true), blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.4 }) // 出口的藍火
     // 光暈是疊加上去的：霧要讓它變暗，而不是混成霧的顏色（不然遠處黑霧裡還是一團光）
     ;[this.haloMaterial, this.blueHaloMaterial].forEach(m => (m.onBeforeCompile = shader => {
-      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#ifdef USE_FOG\n  #ifdef FOG_EXP2\n    gl_FragColor.rgb *= exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );\n  #else\n    gl_FragColor.rgb *= 1.0 - smoothstep( fogNear, fogFar, vFogDepth );\n  #endif\n#endif')
+      shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#ifdef USE_FOG\n  #ifdef FOG_EXP2\n    gl_FragColor.rgb *= fogLight();\n  #else\n    gl_FragColor.rgb *= 1.0 - smoothstep( fogNear, fogFar, vFogDepth );\n  #endif\n#endif')
     }))
     if (this.flameUrl) this._loadFlame()
   }
@@ -68,12 +69,23 @@ export class TorchLights {
     Object.keys(options).forEach(k => {
       if (options[k] !== undefined && k in this) this[k] = options[k]
     })
-    const { torchColor, torchRange } = this.lighting.uniforms
-    torchColor.value.set(this.color)
+    const { torchRange } = this.lighting.uniforms
+    this.setDim(this.dim)
     torchRange.value.set(this.distance, this.decay)
     this.torches.forEach(torch => {
       torch.flame?.scale.setScalar(this.flameScale * torch.size)
     })
+  }
+
+  /** 全部的火一起變暗（0 ~ 1；進入地下城的過場動畫）：只改顏色，不用重算火光 */
+  setDim(dim) {
+    this.dim = dim
+    const { torchColor, torchBlue } = this.lighting.uniforms
+    this.blue ??= torchBlue.value.clone()
+    torchColor.value.set(this.color).multiplyScalar(dim)
+    torchBlue.value.copy(this.blue).multiplyScalar(dim)
+    this.haloMaterial.opacity = 0.35 * dim
+    this.blueHaloMaterial.opacity = 0.4 * dim
   }
 
   /** 低、中畫質：固定的火光先算好（lightVolume.js） */
@@ -148,7 +160,7 @@ export class TorchLights {
     this.lighting.removeTorch(torch)
   }
 
-  /** 載入時先編譯 shader 用（main.js 的 _prepare）：光暈 */
+  /** 載入時先編譯 shader 用（main.js 的 _loadGame）：光暈 */
   createSamples() {
     return [this.haloMaterial, this.blueHaloMaterial].map(material => new THREE.Sprite(material))
   }
@@ -197,7 +209,7 @@ export class TorchLights {
       torch.flicker = 0.9 + amount * (0.6 * Math.sin(t * 3.1 + torch.phase) + 0.4 * Math.sin(t * 7.3 + torch.phase * 1.7))
       torch.mixer?.update(delta)
     })
-    this.flames.update(t, this.flameModel ? 0 : this.flameScale, isVisible)
+    this.flames.update(t, this.flameModel ? 0 : this.flameScale * Math.min(1, this.dim * 1.5), isVisible)
     this.lighting.update(this.intensity, t, this.torches.filter(torch => torch.isMoving))
   }
 

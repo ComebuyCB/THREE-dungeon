@@ -59,13 +59,13 @@ export class BagWindow {
 
   bindEvents() {
     this.el.addEventListener('pointermove', e => {
-      this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`
+      this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY - document.body.offsetTop}px)`
       this._setHover(this._cellAt(e))
     })
     this.el.addEventListener('pointerdown', e => {
       if (e.button === 2) this._equip(this._cellAt(e))
       if (e.button !== 0) return
-      this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`
+      this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY - document.body.offsetTop}px)`
       const k = this._cellAt(e)
       this.isPicking = k !== -1 && !this.inventory.cursor
       this._click(e, k)
@@ -130,7 +130,7 @@ export class BagWindow {
   // internal
 
   _fill(cell, item, isSelected) {
-    const src = item ? this.icons[item.type] : ''
+    const src = item ? this.icons[item.type] ?? '' : '' // 圖示還沒做好（走進來的時候，介面看不到）= 空的
     cell.img.hidden = !item
     if (item && cell.img.getAttribute('src') !== src) cell.img.src = src
     cell.el.classList.toggle('is_selected', isSelected)

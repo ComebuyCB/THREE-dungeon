@@ -225,7 +225,8 @@ uniform int torchMovingCount;
 
 vec4 torchVolumeAt( vec3 at, float half0 ) {
   vec3 uvw = vec3( ( at.xz - torchVolumeSize.xy ) * torchVolumeSize.z, clamp( at.y * torchVolumeSize.w, ${(0.5 / LAYERS).toFixed(4)}, ${(1 - 0.5 / LAYERS).toFixed(4)} ) * 0.5 + half0 );
-  return textureLod( torchVolume, uvw, 0.0 );
+  vec2 beyond = max( abs( uvw.xy - 0.5 ) - 0.5, 0.0 ) / torchVolumeSize.z; // 地圖外面（起點背後的樓梯）：越遠越暗
+  return textureLod( torchVolume, uvw, 0.0 ) * exp( - 0.6 * ( beyond.x + beyond.y ) );
 }
 `
 
