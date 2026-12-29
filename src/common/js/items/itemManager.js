@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { createRandom, mixSeed } from '../dungeon/random.js'
 import { DIRS, roomOf } from '../dungeon/layout.js'
-import { ITEM_TYPES, outline, pourLiquid } from './itemTypes.js'
+import { ITEM_TYPES, outline, pourLiquid, openBottle, bottleMouth } from './itemTypes.js'
 import { fireOutline, outlineSample } from './targetOutline.js'
 import { Physics, RAPIER } from './physics.js'
 import { LEFT } from './inventory.js'
@@ -12,6 +12,8 @@ const DOUSE_TIME = 1 // 熄滅要幾秒：對準的火 = 按一下開始、再�
 const FLY_TIME = 0.35 // 撿起來放進背包：飛到身上幾秒
 const NOISE_TIME = 4 // 丟出去之後幾秒內，撞到東西的聲音會引來史萊姆
 const POUR_TIME = 0.6 // 灑聖水、倒出土壤要按住右鍵幾秒
+// 倒的動作：按住時瓶子往前倒 angle、往左斜 side 弧度（瓶口朝前面偏左、朝下一點，看得到瓶身）、手移動 move；倒出去後停 stay 秒，再花 back 秒收回來
+const POUR_POSE = { angle: 1.85, side: 0.85, move: [0.03, 0, -0.14], stay: 0.55, back: 0.4 }
 const FIRE_TIME = 1.5 // 點火要幾秒（火把點火把、火把點營火）
 const CAMPFIRE_TIME = 1.5 // 從營火、火盆點燃火把要幾秒
 const CLICK_TIME = 0.3 // 比這個短算點一下（秒）：左鍵點一下 = 揮擊、按住超過 = 蓄力投擲
@@ -65,7 +67,7 @@ export class ItemManager {
       onTorchTaken: null, // (torch) → 牆上的火把被拿走
       onFireLit: null, // (torch) → 沒有火的營火被點燃（dungeon.torches 的一筆）
       onFireOut: null, // (torch) → 篝火、火盆熄滅（陷阱）
-      onPour: null, // (type) → 聖水、土壤灑出去（main.js：史萊姆的灑出動畫與效果）
+      onPour: null, // (type, 瓶口的位置) → 聖水、土壤灑出去（main.js：史萊姆的灑出動畫與效果）
       onChange: null, // () → 手上的物件變了、變成別種（藥水喝完）
       reach: 2.4, // 多遠拿得到（公尺，從眼睛算）
       nearRange: 3, // 多近算附近（公尺，水平距離）
@@ -100,6 +102,9 @@ export class ItemManager {
     this.outlined = null // 現在畫著外框的東西（_updateOutline）
     this.holding = null // 按住滑鼠讀條中：{ name, run, time, total, item, target }（E 的，按一下開始、再按一下停止；右鍵的要按住）；左鍵的蓄力（丟出、揮砍）沒有 run
     this.drinking = null // 正在喝：{ time, gulps }
+    this.pourTilt = 0 // 倒聖水、土壤：瓶子往前倒了多少 0 ~ 1（avatar.js 的手也用）
+    this.pourStay = 0 // 倒出去後還要停幾秒
+    this.pourItem = null // 正在倒的那一瓶
     this.swing = null // 正在揮砍：{ time, length, power, isHit }
     this._forward = new THREE.Vector3()
     this._v = new THREE.Vector3()
@@ -253,9 +258,11 @@ export class ItemManager {
 
   /** 灑出去（聖水、土壤）：瓶子變回空瓶，灑出去的動畫與效果在 main.js（onPour） */
   _pour() {
-    const { type } = this.held
+    const { type, object } = this.held
+    const mouth = bottleMouth(object)
+    this.pourStay = POUR_POSE.stay
     this.changeHeld('emptyBottle', 'pour')
-    this.onPour?.(type)
+    this.onPour?.(type, mouth)
   }
 
   /** 拿在左手或右手上 */
@@ -573,8 +580,10 @@ export class ItemManager {
       item.object.position.copy(item.body.translation())
       item.object.quaternion.copy(item.body.rotation())
     })
+    this._updatePour(delta)
     if (this.held) {
       this._followCamera(this.held, delta)
+      if (ITEM_TYPES[this.held.type].pour) openBottle(this.held.object, this.pourTilt > 0.15, this.held.type === 'holyWater')
       if (this.drinking && isActive) this._drink(delta)
     }
     if (this.offhand) this._followCamera(this.offhand, delta)
@@ -865,7 +874,13 @@ export class ItemManager {
     if (isLeft) {
       offset.x *= -1
       euler.set(euler.x, -euler.y, -euler.z)
-    } else this._poseWeapon(offset, euler)
+    } else {
+      this._poseWeapon(offset, euler)
+      const tilt = THREE.MathUtils.smoothstep(this.pourTilt, 0, 1)
+      offset.addScaledVector(this._box.set(...POUR_POSE.move), tilt)
+      euler.x -= POUR_POSE.angle * tilt
+      euler.z += POUR_POSE.side * tilt
+    }
     if (this.drinking && !isLeft) {
       // 舉到嘴邊、瓶口朝自己，越喝瓶底抬得越高，最後放回來
       const { time } = this.drinking
@@ -973,6 +988,24 @@ export class ItemManager {
     }
   }
 
+  /** 倒聖水、土壤：按住右鍵時瓶子慢慢往前倒，倒出去後停一下再收回來；放開（取消）就直接收回來 */
+  _updatePour(delta) {
+    const { held, pourItem } = this
+    if (pourItem !== held) {
+      // 途中換手、放下：瓶塞塞回去
+      if (pourItem && ITEM_TYPES[pourItem.type].pour) openBottle(pourItem.object, false)
+      this.pourItem = held
+      this.pourTilt = 0
+      this.pourStay = 0
+    }
+    const isPouring = !!held && !!ITEM_TYPES[held.type].pour && !!this.holding?.isPress
+    if (isPouring) this.pourTilt = Math.min(1, this.pourTilt + delta / POUR_TIME)
+    else if (this.pourStay > 0) {
+      this.pourStay -= delta
+      this.pourTilt = 1
+    } else this.pourTilt = Math.max(0, this.pourTilt - delta / POUR_POSE.back)
+  }
+
   /** 喝藥水：液體越來越少，喝完變成空瓶 */
   _drink(delta) {
     const { drinking, held } = this
@@ -1008,6 +1041,7 @@ export class ItemManager {
     const { fire } = item
     const isHeld = this.isInHand(item)
     if (cell) fire.cell = cell
+    fire.isHeld = isHeld // 低、中畫質：拿在手上的即時算光，掉在地上停住的存進 3D 貼圖（torchLighting.js）
     object.updateMatrixWorld()
     fire.position.copy(flame).applyMatrix4(object.matrixWorld)
     fire.size = isHeld ? object.scale.x * 0.75 : object.scale.x

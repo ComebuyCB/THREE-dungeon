@@ -26,6 +26,7 @@ export class Physics {
       restitution: 0.12, // 彈性（0 = 完全不彈）
       linearDamping: 0.35,
       angularDamping: 3, // 滾動阻力：越大越快停
+      ccdSpeed: 2.5, // 比這個快（公尺 / 秒）才檢查會不會穿過薄的東西（很花時間）；慢的每一步移動不到 5 公分，不會穿過去
       maxSpeed: 15, // 速度上限（公尺 / 秒）
       restSpeed: 0.1, // 比這個慢（公尺 / 秒）持續 restTime 秒就停住（石板有一點斜，不然會一直慢慢滾）
       restTime: 0.5,
@@ -211,6 +212,10 @@ export class Physics {
     this.time = Math.min(this.time + delta, STEP * 4)
     while (this.time >= STEP) {
       const before = awake.map(body => body.linvel())
+      awake.forEach((body, k) => {
+        const isFast = Math.hypot(before[k].x, before[k].y, before[k].z) > this.ccdSpeed
+        if (isFast !== body.isCcdEnabled()) body.enableCcd(isFast)
+      })
       this.world.step()
       awake.forEach((body, k) => this._checkImpact(body, before[k]))
       this.isQueryDirty = true // 會動的東西動了

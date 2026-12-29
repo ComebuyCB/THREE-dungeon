@@ -34,7 +34,8 @@ import { Physics } from './items/physics.js'
 import { QuestManager, GATE_RISE, QUESTS } from './quests/questManager.js'
 import { WallMarks } from './dungeon/wallMarks.js'
 import { DungeonNavigation, prepareRecast } from './dungeon/navigation.js'
-import { QUALITY } from './quality.js'
+import { QUALITY, QUALITY_NAMES, ADAPT } from './quality.js'
+import { findDeviceQuality } from './deviceQuality.js'
 
 const ESCAPE_TIME = 5
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
@@ -67,6 +68,7 @@ class DungeonGame {
       askYesEl: '.js-ask-yes', // 「是否教學」的兩個按鈕
       askNoEl: '.js-ask-no',
       minimapEl: '#minimap',
+      bigMapEl: '#bigMap', // 大地圖（Tab）
       infoEl: '.js-hud-info',
       promptEl: '.js-prompt',
       ringEl: '.js-ring', // 準心周圍的圓圈讀條
@@ -74,6 +76,7 @@ class DungeonGame {
       staminaEl: '.js-stamina',
       timerEl: '.js-timer',
       qualityEl: '.js-quality',
+      qualityHintEl: '.js-qualityHint',
       seed: null, // null = 網址的 ?seed=，沒有就隨機
       layout: { size: 12 }, // generateLayout 的選項（tileSize、loopChance 在 settings）
       flameUrl: null, // 火焰動畫 GLB（null = 程式畫的火焰）
@@ -117,7 +120,7 @@ class DungeonGame {
       },
       // 可以在右側設定面板調整的值（預設值；面板改過的值存在瀏覽器，優先使用）
       settings: {
-        quality: 'high', // 畫質：low / mid / high（選單「設定」裡切換，見 quality.js）
+        quality: 'high', // 畫質：low / mid / high（會依裝置調整，見 deviceQuality.js；選單「設定」裡切換，見 quality.js）
         exposure: 1.4, // 整體亮度（tone mapping 曝光）
         surfaceBrightness: 1.5, // 牆、地板、石頭的顏色亮度倍率
         fov: 70, // 視野角度
@@ -211,9 +214,12 @@ class DungeonGame {
     this.infoEl = document.querySelector(def.infoEl)
     this.prompt = new ActionPrompt({ promptEl: document.querySelector(def.promptEl), ringEl: document.querySelector(def.ringEl), aimEl: this.aimEl })
     this.qualityEl = document.querySelector(def.qualityEl)
+    this.qualityHintEl = document.querySelector(def.qualityHintEl)
 
     // 4. setup runtime state
-    this.defaults = { ...this.settings }
+    const device = findDeviceQuality() // 依顯示卡的速度決定預設的畫質；玩家自己選過的（存在瀏覽器）優先
+    this.defaults = { ...this.settings, quality: device.quality ?? this.settings.quality }
+    this.loweredQuality = device.isNew && device.quality !== 'high' ? device.quality : null // 這次依裝置調低成什麼畫質；沒有調低、以前就量過 = null，不提示（選單「設定」右邊的提示）
     this.settings = { ...this.defaults, ...SettingsPanel.load(this.defaults) }
     if (!QUALITY[this.settings.quality]) this.settings.quality = this.defaults.quality
     this.isPlaying = false // false = 顯示選單
@@ -314,9 +320,9 @@ class DungeonGame {
         this.torchLights.lightFire(fire)
         if (fire.name === '篝火' || fire.name === '火盆') this.campfireSounds.sources.push({ position: fire.position, cell: fire.cell })
       },
-      onPour: type => {
+      onPour: (type, mouth) => {
         this.itemSounds.pour(type === 'holyWater')
-        this.slimes.pour(type) // 聖水、土壤灑出去（聖水噴到史萊姆就有效）
+        this.slimes.pour(type, mouth) // 聖水、土壤灑出去（聖水噴到史萊姆就有效）
       },
       onFireOut: fire => {
         this.dungeon.putOutFire(fire)
@@ -385,7 +391,8 @@ class DungeonGame {
     })
     this.quests.getExtraTargets = held => this.slimes.getTargets(held) // 拿著聖水瓶：對準史萊姆可以灑聖水
     this.itemManager.quests = this.quests
-    this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons: createItemIcons(), onAction: name => this.tutorial.complete(name) })
+    const icons = createItemIcons()
+    this.bagWindow = new BagWindow({ inventory: this.inventory, itemManager: this.itemManager, icons, onAction: name => this.tutorial.complete(name) })
     this.tutorial = new Tutorial({
       player: this.player,
       onComplete: () => this.showTutorialEnd(),
@@ -401,6 +408,8 @@ class DungeonGame {
     })
     this.minimapCanvas = document.querySelector(this.minimapEl)
     this.minimap = new Minimap({ canvas: this.minimapCanvas })
+    const images = Object.fromEntries(Object.entries(icons).map(([type, src]) => [type, Object.assign(new Image(), { src })]))
+    this.bigMap = new Minimap({ canvas: document.querySelector(this.bigMapEl), isWhole: true, explored: this.minimap.explored, images })
 
     this.applySettings()
     this._applyQuality()
@@ -1123,6 +1132,7 @@ class DungeonGame {
       this._closeAsk()
     }
     const isFree = this.isMouseFree || this.isBagOpen
+    document.body.classList.toggle('is_bag', this.isPlaying && this.isBagOpen) // 大地圖與背包：其他介面讓開
     document.body.classList.toggle('is_playing', this.isPlaying && !isFree)
     document.body.classList.toggle('is_menu', !this.isPlaying && !this.isAsking && !this.isResult && !this.isTutorialEnd) // 左下角的操作說明只在選單顯示
     this.player.setEnabled(this.isPlaying, !isFree)
@@ -1130,10 +1140,39 @@ class DungeonGame {
 
   /** 套用畫質：解析度立刻生效，細緻程度在下次 dungeon.build 生效 */
   _applyQuality() {
-    const { pixelRatio, scale, tile } = QUALITY[this.settings.quality]
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatio) * scale)
+    const { scale, isBakedLight, tile } = QUALITY[this.settings.quality]
+    this._setScale(scale)
+    this.torchLights.setVolume(isBakedLight)
     Object.assign(this.dungeon.tileBuilder, tile)
+    this.dungeon.tileBuilder.props.isSimple = tile.isSimple
+    this.qualityHintEl.hidden = this.settings.quality !== this.loweredQuality // 玩家換成別的畫質就不提示
+    if (this.loweredQuality) this.qualityHintEl.textContent = `已依照你的裝置，將畫質調整為「${QUALITY_NAMES[this.loweredQuality]}」`
     this.qualityEl.querySelectorAll('input').forEach(input => (input.checked = input.value === this.settings.quality))
+  }
+
+  /** 解析度的倍率 */
+  _setScale(scale) {
+    this.scale = scale
+    this.pace = { time: 0, frames: 0 }
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, QUALITY[this.settings.quality].pixelRatio) * scale)
+  }
+
+  /** 低、中畫質：跑不到 25 fps 就把解析度調低一點，跑得動再慢慢調回來（quality.js 的 ADAPT）；elapsed = 上一個畫面花了幾秒 */
+  _adaptScale(elapsed) {
+    const { minScale, scale } = QUALITY[this.settings.quality]
+    if (minScale === scale || !this.isPlaying || elapsed > 0.25) return // 切換分頁、卡一下的不算
+    const { pace } = this
+    pace.time += elapsed
+    pace.frames++
+    if (pace.time < ADAPT.wait) return
+    const mean = pace.time / pace.frames
+    if (mean > ADAPT.slow) {
+      if (this.scale > minScale) this._setScale(Math.max(minScale, this.scale - ADAPT.step))
+      else this.pace = { time: 0, frames: 0 }
+    } else if (pace.time >= ADAPT.waitUp) {
+      if (mean < ADAPT.fast && this.scale < scale) this._setScale(Math.min(scale, this.scale + ADAPT.step))
+      else this.pace = { time: 0, frames: 0 }
+    }
   }
 
   /**
@@ -1230,6 +1269,7 @@ class DungeonGame {
     ;[this.torchSounds, this.campfireSounds, this.hallSounds, this.exitSounds].forEach(sounds => sounds.setSources([]))
     this.rain.setArea([])
     this.minimap.setLayout(layout, this.dungeon.tiles)
+    this.bigMap.setLayout(layout, this.dungeon.tiles)
     if (this.isBagOpen) this.toggleBag(false)
     this.escapeTime = 0
     document.body.classList.remove('is_escaped')
@@ -1377,6 +1417,7 @@ class DungeonGame {
       culled.push(obj)
     })
     this.torchLights.update(0)
+    this.torchLights.bake(this.renderer, true)
     this.renderer.render(this.scene, this.camera)
     culled.forEach(obj => (obj.frustumCulled = true))
   }
@@ -1403,13 +1444,19 @@ class DungeonGame {
   /** 小地圖上的點（世界座標）：紅藥水（地上的）、任務的地點、任務的道具、自己刻的記號 */
   _mapDots() {
     const QUEST_ITEMS = ['ironSword', 'emptyBottle', 'holyWater', 'lifeSoil']
+    const ITEM_NAMES = { holyWater: '聖水', lifeSoil: '生命土壤' }
+    const spot = ({ x, z }, icon, label) => ({ x, z, icon, label }) // icon、label：大地圖的圖示與名稱
     const onGround = this.itemManager.items.filter(item => item.object?.parent === this.scene || item.slot)
     const at = item => item.object.getWorldPosition(new THREE.Vector3())
     const { slots, sources, gate } = this.quests
     return {
       potions: onGround.filter(item => item.type === 'redPotion').map(at),
-      items: onGround.filter(item => QUEST_ITEMS.includes(item.type)).map(at),
-      quests: [...slots.filter(s => !s.item).map(s => s.position), ...sources.filter(s => !s.isUsed).map(s => s.position), ...(gate && !gate.isOpen ? [gate.feature.position] : [])],
+      items: onGround.filter(item => QUEST_ITEMS.includes(item.type)).map(item => ({ ...at(item), type: item.type })),
+      quests: [
+        ...slots.filter(s => !s.item).map(s => spot(s.position, ...(s.kind === 'scholar' ? ['book', '書台桌'] : ['statue', '騎士雕像']))),
+        ...sources.filter(s => !s.isUsed).map(s => spot(s.position, s.type, ITEM_NAMES[s.type])),
+        ...(gate && !gate.isOpen ? [spot(gate.feature.position, 'gate', '鐵柵欄')] : []),
+      ],
       marks: this.wallMarks.marks.map(m => m.position),
       fires: this.dungeon.torches.filter(t => ['篝火', '火盆', '燈座'].includes(t.name) && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
       slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z })) : [],
@@ -1437,6 +1484,7 @@ class DungeonGame {
     if (this.isLoading || this.isTitle) return
     const elapsed = this.clock.getDelta() // 暫停時也要讀，回來才不會跳一大段
     const delta = this.isPaused ? 0 : Math.min(elapsed, 0.05)
+    this._adaptScale(elapsed)
     this.player.update(delta)
     if (this.intro) this._updateIntro(delta)
     this._stream()
@@ -1453,6 +1501,7 @@ class DungeonGame {
     this.sky.visible = isOutside
     const isVisible = isFlying ? this.dungeon.updateVisibility(Infinity, Infinity) : this.dungeon.updateVisibility(cx, cz, isOutside ? 0 : this.scene.fog.density) // 自由視角：全部都畫
     this.torchLights.update(delta, isVisible)
+    this.torchLights.bake(this.renderer)
     WATER_UNIFORMS.time.value += delta // 水滴、雨
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
@@ -1477,7 +1526,8 @@ class DungeonGame {
     this.rain.update(delta, isFlying ? null : { x: feet.x, z: feet.z, bottom: feet.y, top: this.camera.position.y + 0.15, radius: this.player.radius })
     this.tutorial.update(delta)
     const cell = isFlying ? null : this.dungeon.getCell(this.player.position.x, this.player.position.z)
-    this.minimap.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell, this._mapDots())
+    const map = this.isBagOpen ? this.bigMap : this.minimap // 開著大地圖時小地圖藏起來
+    map.draw({ x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }, cell, this._mapDots())
     if (cell !== this.currentCell) {
       this.currentCell = cell
       this.infoEl.textContent = isFlying ? `種子 ${this.currentSeed}\n自由視角（除錯）：WASD 飛、空白鍵上、C 下、Shift 加速，P 結束` : `種子 ${this.currentSeed}\n${cell ? `${roomName(cell)}（圖塊 ${cell.n}）` : '—'}`

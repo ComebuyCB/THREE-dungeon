@@ -212,13 +212,12 @@ export class Slimes {
     })
   }
 
-  /** 把瓶子裡的東西灑出去（聖水、土壤）：從手上往前拋 */
-  pour(type) {
+  /** 把瓶子裡的東西灑出去（聖水、土壤）：從瓶口 from（世界座標）往前拋 */
+  pour(type, from) {
     const kind = POUR[type]
     if (!kind) return
     const cam = this.camera
     cam.updateMatrixWorld()
-    const from = new THREE.Vector3(0.22, -0.22, -0.45).applyMatrix4(cam.matrixWorld)
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion)
     // 跟丟瓶子一樣的力道：抬高一點角度，讓拋物線剛好經過準心（畫面正中間）那條線上 pass 公尺遠的點（前面有牆、地板就是碰到的那一點），每一滴方向、力道散開一點
     const reach = this.rayDistance ? this.rayDistance(cam.position, forward, SPLASH.pass) : SPLASH.pass
@@ -518,7 +517,7 @@ export class Slimes {
         })
       }
       if (d.landed < 0) flying++
-      pos.setXYZ(k, d.at.x, d.at.y, d.at.z)
+      pos.setXYZ(k, d.at.x, splash.time < d.delay ? -10 : d.at.y, d.at.z) // 還沒灑出來的藏在地板下，不會在瓶口堆成一團
     })
     pos.needsUpdate = true
     if (flying) return true

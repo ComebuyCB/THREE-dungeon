@@ -76,6 +76,16 @@ export class TorchLights {
     })
   }
 
+  /** 低、中畫質：固定的火光先算好（lightVolume.js） */
+  setVolume(isOn) {
+    this.lighting.setVolume(isOn)
+  }
+
+  /** 每個畫面，畫之前：重算一部分先算好的火光；isAll = 全部算完（載入時） */
+  bake(renderer, isAll = false) {
+    this.lighting.volume.update(renderer, isAll)
+  }
+
   /** 這些材質會被火把照亮 */
   applyTo(materials) {
     Object.values(materials).forEach(material => this.lighting.applyTo(material))

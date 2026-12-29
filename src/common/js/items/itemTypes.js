@@ -56,6 +56,25 @@ export function pourLiquid(object, amount) {
   pour.material.userData.level.value = e[13] + THREE.MathUtils.lerp(low, high, amount * 0.45)
 }
 
+/** 倒出去之前拔掉瓶塞、放開就塞回去；水面保持水平（土不會流動，跟著瓶子轉）；每個畫面、瓶子的位置更新後呼叫 */
+export function openBottle(object, isOpen, isLiquid) {
+  const cork = object.getObjectByName('cork')
+  if (!cork) return // 已經倒完，是空瓶
+  if (isOpen && isLiquid) {
+    pourLiquid(object, 1)
+    return
+  }
+  cork.visible = !isOpen
+  object.getObjectByName('liquid').visible = true
+  object.getObjectByName('pour').visible = false
+}
+
+/** 瓶口的位置（世界座標） */
+export function bottleMouth(object) {
+  object.updateMatrixWorld()
+  return new THREE.Vector3(0, 0.113, 0).applyMatrix4(object.matrixWorld)
+}
+
 /** 瓶子；content = 裡面裝的東西的材質（null = 空瓶）；isSoil = 裝的是土：長出小小的嫩芽 */
 function bottle(content, isSoil = false) {
   return {
@@ -68,7 +87,7 @@ function bottle(content, isSoil = false) {
       // 土壤瓶：用墓地土的貼圖（dungeon.materials.dirt），顏色跟墓地一樣；背包圖示沒有地下城材質，就用 LIFE_SOIL 的顏色
       liquid: new THREE.MeshStandardMaterial(isSoil && dungeon?.dirt?.map ? { ...content, map: dungeon.dirt.map, color: 0x8c4228 } : content ?? LIQUID), // 隔著玻璃看起來會淡一點：顏色比墓地的土更紅更深
       sprout: new THREE.MeshStandardMaterial({ color: 0x5fae3a, emissive: 0x2f7a16, emissiveIntensity: 0.08, roughness: 0.7, side: THREE.DoubleSide }),
-      pour: pourMaterial(),
+      pour: pourMaterial(content ?? LIQUID),
       cork: new THREE.MeshStandardMaterial({ color: 0x7a5636, roughness: 0.95 }),
       cord: new THREE.MeshStandardMaterial({ color: 0x4a3a26, roughness: 1 }),
     }),
@@ -238,9 +257,9 @@ function magicBook() {
 
 const torchPool = new PropPool()
 
-/** 喝的時候的液體：裝滿整個瓶子的形狀，只畫水面（世界座標的高度 level）以下的部分 */
-function pourMaterial() {
-  const material = new THREE.MeshStandardMaterial({ ...LIQUID, side: THREE.DoubleSide })
+/** 喝、灑出去的時候的液體：裝滿整個瓶子的形狀，只畫水面（世界座標的高度 level）以下的部分 */
+function pourMaterial(content) {
+  const material = new THREE.MeshStandardMaterial({ ...content, side: THREE.DoubleSide })
   const level = { value: 0 }
   material.userData.level = level
   material.customProgramCacheKey = () => 'pour'

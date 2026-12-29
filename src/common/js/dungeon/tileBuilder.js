@@ -72,6 +72,7 @@ export class TileBuilder {
       stoneDetail: 1, // 石塊格子大小的倍率（大 = 面數少）
       vineDensity: 1, // 藤蔓的密度（0 ~ 1）
       pebbleDensity: 1, // 地上小碎石的數量（0 ~ 1）
+      isSimple: false, // 減過面的擺設、泥土
     }
 
     // 1. merge options
@@ -1013,7 +1014,7 @@ export class TileBuilder {
     }, ctx.roomRng(1), ctx.roomBounds)
     if (trap?.slab) this._buildTrap(ctx)
     for (const { slabs, graves, hill } of plots.filter(p => p.slabs.length)) {
-      const soil = yield* soilSteps(slabs, graves, rng.fork(), hill)
+      const soil = yield* soilSteps(slabs, graves, rng.fork(), hill, this.isSimple)
       soil.geometries.forEach(g => addReady('dirt', g))
       hulls.push(...soil.hulls)
       slabs.forEach(([x0, x1, z0, z1]) => colliders.push({ type: 'slope', x: (x0 + x1) / 2, z: (z0 + z1) / 2, dx: 1, dz: 0, half: (x1 - x0) / 2, side: (z1 - z0) / 2, y0: SOIL_HEIGHT, y1: SOIL_HEIGHT })) // 走上去稍微高一點
