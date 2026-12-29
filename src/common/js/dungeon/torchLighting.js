@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { DIRS, DOOR_HEIGHT, PARTITION_WALL } from './layout.js'
+import { LightVolume, VOLUME_PARS, VOLUME_LIGHTS } from './lightVolume.js'
 
 const HOLES_PER_SIDE = 2 // 每面牆最多幾個破洞（openings.js）
 const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
@@ -15,6 +16,7 @@ const FIRST_LIGHT = 2 + HOLES_PER_SIDE * 4 // 燈光從第幾格開始
  * - 房間是一個整體：別的房間照進來的火，同一間的每一塊都用同一份清單
  * - 別的房間的火：沿著火 → 像素的直線，一塊一塊檢查經過的圖塊（每一塊只管自己那一側的牆面），每面牆都要從洞口、破洞穿過去
  *   （只看像素所在那一塊的牆的話，光從別的圖塊的牆穿過來也不知道，交界兩邊會差很多）
+ * - 低、中畫質：固定的火把先算好存在 3D 貼圖，每個像素查一次（lightVolume.js）；這裡的燈光清單照樣更新，算貼圖、lightLevelAt 都要用
  * - 同一間房間的火：沒有隔牆的房間裡面不切，有隔牆的一樣沿著直線檢查；像素在牆的厚度裡面（門洞的通道）才看洞口，跟走廊那一側的算法接得起來
  */
 export class TorchLighting {
@@ -32,6 +34,7 @@ export class TorchLighting {
       torchTime: { value: 0 }, // 秒，閃動用
       torchRange: { value: new THREE.Vector2(16, 1.4) }, // 照多遠（公尺）、衰減
     }
+    this.volume = new LightVolume({ uniforms: this.uniforms, pars: PARS, firstLight: FIRST_LIGHT })
   }
 
   /** 材質接上火把的燈光（要在第一次畫之前呼叫；會接在材質原本的 onBeforeCompile 後面） */
@@ -41,7 +44,7 @@ export class TorchLighting {
     material.customProgramCacheKey = () => `${key}-torch`
     material.onBeforeCompile = (shader, renderer) => {
       before.call(material, shader, renderer)
-      Object.assign(shader.uniforms, this.uniforms)
+      Object.assign(shader.uniforms, this.uniforms, this.volume.uniforms)
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vTorchWorld;')
         .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -51,9 +54,19 @@ torchLocal = instanceMatrix * torchLocal;
 #endif
 vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>\n${PARS}`)
+        .replace('#include <common>', `#include <common>\n${PARS}${VOLUME_PARS}`)
         .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)
     }
+  }
+
+  /** 低、中畫質：火光改用先算好的 3D 貼圖（lightVolume.js） */
+  setVolume(isOn) {
+    if (isOn === this.volume.isOn) return
+    this.volume.isOn = isOn
+    this.volume.uniforms.torchVolumeOn.value = isOn ? 1 : 0
+    if (isOn) this.volume.reset()
+    else this.volume.dispose()
+    this.isDirty = true
   }
 
   /**
@@ -79,6 +92,7 @@ vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
     this.rows.forEach((row, k) => (row.doorNeighbors = [...new Set([k, ...row.room].flatMap(n => this.rows[n].neighbors))]))
     this.uniforms.torchGrid.value.set(size, tileSize)
     this.layout = layout
+    this.volume.setLayout(layout)
     this.isDirty = true
   }
 
@@ -102,8 +116,13 @@ vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
   update(intensity, time, moving = []) {
     this.uniforms.torchTime.value = time
     if (!this.rows.length) return // 還沒有地下城（標題畫面）
-    const range = this.uniforms.torchRange.value.x
-    if (!this.isDirty && intensity === this.intensity && range === this.range && !moving.length && !this.moving.length) return
+    const [range, decay] = this.uniforms.torchRange.value
+    if (range !== this.range || decay !== this.decay) {
+      this.volume.reset()
+      this.decay = decay
+      this.isDirty = true
+    }
+    if (!this.isDirty && intensity === this.intensity && !moving.length && !this.moving.length) return
     this.isDirty = false
     this.intensity = intensity
     this.range = range
@@ -112,10 +131,11 @@ vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
     const far = this.rows.map(() => []) // 別的圖塊照過來的火
     this.rows.forEach((row, k) => row.lights.forEach(light => this._reachOf(light, k).forEach(n => far[n].push(light))))
     moving.forEach(torch => {
+      if (this.volume.isOn) this._checkRest(torch, time)
       if (!torch.cell) return
       const k = torch.cell.n - 1
       torch.lightEntry ??= { torch }
-      const light = Object.assign(torch.lightEntry, { x: torch.light.x, y: torch.light.y + 100, z: torch.light.z })
+      const light = Object.assign(torch.lightEntry, { x: torch.light.x, y: torch.light.y + (this._isResting(torch) ? 0 : 100), z: torch.light.z })
       own[k] = [...own[k], light]
       this._reachOf(light, k).forEach(n => far[n].push(light))
     })
@@ -144,13 +164,48 @@ vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
         data[o] = x
         data[o + 1] = y
         data[o + 2] = z
-        data[o + 3] = intensity * torch.power * (torch.level ?? 1) * 0.85 * (torch.size > 1 ? -1 : 1) * (torch.isMoving ? 0.6 + 0.4 * torch.flicker : 1) + (torch.isBlue ? 1000 : 0) // 負的 = 營火、火盆（閃動比較大）；加 1000 = 藍火
+        data[o + 3] = this._powerOf(torch) * (torch.size > 1 ? -1 : 1) + (torch.isBlue ? 1000 : 0) // 負的 = 營火、火盆（閃動比較大）；加 1000 = 藍火
       })
     })
     map.needsUpdate = true
+    if (this.volume.isOn) this._updateVolume(own.flat(), moving)
   }
 
   // internal
+
+  /** 這支火現在多亮；拿在手上、飛在空中的跟著火焰閃動 */
+  _powerOf(torch) {
+    return this.intensity * torch.power * (torch.level ?? 1) * 0.85 * (torch.isMoving && !this._isResting(torch) ? 0.6 + 0.4 * torch.flicker : 1)
+  }
+
+  /** 低、中畫質：掉在地上停住的火把跟固定的火一樣存進 3D 貼圖（拿在手上的不算） */
+  _isResting(torch) {
+    return this.volume.isOn && !!torch.isMoving && !!torch.rest?.isOn
+  }
+
+  /** 掉在地上的火把停住半秒了沒 */
+  _checkRest(torch, time) {
+    const { x, y, z } = torch.light
+    torch.rest ??= { at: new THREE.Vector3(Infinity, 0, 0), time, isOn: false }
+    if (torch.isHeld || torch.rest.at.distanceToSquared(torch.light) > 0.0025) Object.assign(torch.rest, { at: torch.rest.at.set(x, y, z), time })
+    torch.rest.isOn = !torch.isHeld && time - torch.rest.time > 0.5
+  }
+
+  _updateVolume(lights, moving) {
+    const fixed = []
+    const live = []
+    lights.forEach(light => {
+      const { torch, x, y, z } = light
+      if (torch.isMoving && !this._isResting(torch)) return
+      const at = torch.isMoving ? torch.rest.at : { x, y, z } // 停住的火把還是會微微抖動：用停下來的位置
+      fixed.push({ light: torch, x: at.x, y: at.y, z: at.z, power: this._powerOf(torch), isBlue: !!torch.isBlue })
+    })
+    moving.forEach(torch => {
+      if (torch.cell && !this._isResting(torch)) live.push({ x: torch.light.x, y: torch.light.y, z: torch.light.z, power: this._powerOf(torch), isHeld: torch.isHeld })
+    })
+    live.sort((a, b) => (b.isHeld ? 1 : 0) - (a.isHeld ? 1 : 0)) // 手上的優先
+    this.volume.setLights(fixed, live, this.range)
+  }
 
   /** 這支火（在第 k 塊）還照得到哪幾塊（不含自己、同一間房間的）；位置、範圍沒變就用上次算的 */
   _reachOf(light, k) {
@@ -404,6 +459,12 @@ uniform vec2 torchRange;
 uniform float torchTime;
 varying vec3 vTorchWorld;
 
+// 距離衰減（three.js 的 getDistanceAttenuation）
+float torchFalloff( float dist ) {
+  float edge = clamp( 1.0 - pow( dist / torchRange.x, 4.0 ), 0.0, 1.0 );
+  return edge * edge / max( pow( dist, torchRange.y ), 0.01 );
+}
+
 // 牆上的破洞：wall = 哪一面牆（holeRects 的順序），side / y = 光線穿過牆的兩個面的位置
 vec2 torchThroughHoles( int row, int wall, vec2 side, vec2 y ) {
   vec2 open = vec2( 0.0 );
@@ -477,14 +538,15 @@ float torchOpenAt( int row, int wall, float side, float y ) {
 // 光線從圖塊的邊（axis = 0：x 那條邊、1：z 那條邊）進出的那一點 q（圖塊座標），落在旁邊那面牆的厚度裡 = 沿著牆裡面走：那面牆在那一點要是開的
 float torchEdgeOpen( int row, int axis, vec3 q, vec4 insets ) {
   float torchHalf = torchGrid.y * 0.5;
+  float open = 1.0;
   if ( axis == 0 ) {
-    if ( q.z < -torchHalf + insets.z ) return torchOpenAt( row, 2, q.x, q.y );
-    if ( q.z > torchHalf - insets.w ) return torchOpenAt( row, 3, q.x, q.y );
+    if ( q.z < -torchHalf + insets.z ) open = torchOpenAt( row, 2, q.x, q.y );
+    else if ( q.z > torchHalf - insets.w ) open = torchOpenAt( row, 3, q.x, q.y );
   } else {
-    if ( q.x < -torchHalf + insets.x ) return torchOpenAt( row, 0, q.z, q.y );
-    if ( q.x > torchHalf - insets.y ) return torchOpenAt( row, 1, q.z, q.y );
+    if ( q.x < -torchHalf + insets.x ) open = torchOpenAt( row, 0, q.z, q.y );
+    else if ( q.x > torchHalf - insets.y ) open = torchOpenAt( row, 1, q.z, q.y );
   }
-  return 1.0;
+  return open;
 }
 
 // 光（l，世界座標）照到像素（p）要穿過第 cell 塊（自己那一側）的哪些牆、洞口
@@ -540,7 +602,9 @@ float torchThroughPath( vec3 l, vec3 p ) {
 `
 
 const LIGHTS = `
-{
+if ( torchVolumeOn > 0.5 ) {
+${VOLUME_LIGHTS}
+} else {
   vec2 cell = clamp( floor( vec2( -vTorchWorld.x, vTorchWorld.z ) / torchGrid.y + 0.5 ), vec2( 0.0 ), vec2( torchGrid.x - 1.0 ) );
   int row = int( cell.y * torchGrid.x + cell.x );
   vec3 center = vec3( -cell.x, 0.0, cell.y ) * torchGrid.y;

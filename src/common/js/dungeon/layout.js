@@ -39,11 +39,17 @@ export function roomOf(cell) {
 export const THEME_NAMES = { library: '圖書館', statues: '雕像房', graveyard: '墓碑房', rubble: '石堆房', wood: '木頭房', treasure: '寶藏房' }
 const KIND_NAMES = { hall: '中央大廳', start: '起點房', exit: '出口房', stairs: '出口樓梯', corridor: '走廊', room: '普通房' }
 
+/** 這一塊所在房間的名稱（不含大小） */
+export function roomTitle(cell) {
+  const { room } = cell
+  return (room.kind === 'room' && THEME_NAMES[cell.theme]) || KIND_NAMES[room.kind] || '房間'
+}
+
 /** 這一塊所在房間的名稱與大小（左上角顯示）：例如「圖書館 3 × 3」、「走廊」 */
 export function roomName(cell) {
   const room = cell.room
   if (!room) return '—'
-  const name = (room.kind === 'room' && THEME_NAMES[cell.theme]) || KIND_NAMES[room.kind] || '房間'
+  const name = roomTitle(cell)
   return room.kind === 'corridor' ? name : `${name} ${room.w} × ${room.h}`
 }
 

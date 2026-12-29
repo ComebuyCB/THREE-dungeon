@@ -3,14 +3,17 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { createRandom } from './random.js'
 import { hullPoints } from './parts.js'
 import { PROP_KINDS } from './propKinds.js'
+import { simplify } from './simplify.js'
 
 /**
  * PropPool：擺設的樣板。雕像、墓碑、火把這些零件很多，每次重做太慢，
+ * 低畫質（isSimple）用減過面的樣板（simplify.js），物理形狀一樣
  * 所以每種只做固定幾款（propKinds.js；款式跟地下城的種子無關），放的時候複製一份；重新生成地下城、切換畫質都沿用
  */
 export class PropPool {
   constructor() {
-    this.templates = new Map() // '名稱_款式' → 樣板
+    this.templates = new Map() // '名稱_款式'（減過面的加上 '_simple'）→ 樣板
+    this.isSimple = false // 低畫質：用減過面的樣板
   }
 
   /**
@@ -35,16 +38,19 @@ export class PropPool {
 
   /** 指定第 variant 款 */
   get(name, variant) {
-    const key = `${name}_${variant}`
-    if (!this.templates.has(key)) this.templates.set(key, this._create(PROP_KINDS[name].make(createRandom(hash(key)), variant)))
+    const kind = `${name}_${variant}`
+    const key = this.isSimple ? `${kind}_simple` : kind
+    if (!this.templates.has(key)) this.templates.set(key, this._create(PROP_KINDS[name].make(createRandom(hash(kind)), variant), this.isSimple && PROP_KINDS[name].simple !== null ? PROP_KINDS[name].simple ?? {} : null))
     return this.templates.get(key)
   }
 
-  _create({ parts, ...rest }) {
+  /** simple = 減面的設定（propKinds.js 的 simple；null = 不減面） */
+  _create({ parts, ...rest }, simple = null) {
     const groups = {}
     const hulls = []
-    parts.forEach(([key, geometry, isSolid]) => {
-      ;(groups[key] ??= []).push(geometry)
+    parts.forEach(([key, geometry, isSolid], k) => {
+      if (!simple) (groups[key] ??= []).push(geometry)
+      else if (!simple.every || k % simple.every === 0) (groups[key] ??= []).push(simplify(geometry, simple.limit)) // every = 每幾個零件只留一個（碎屑）
       if (isSolid) hulls.push(Object.assign(isSolid === true ? hullPoints(geometry) : isSolid, { material: key }))
     })
     const geometries = Object.entries(groups).map(([key, list]) => {
@@ -52,6 +58,7 @@ export class PropPool {
       list.forEach(g => g.dispose())
       return [key, merged]
     })
+    if (simple) parts.forEach(([, geometry]) => geometry.dispose())
     const peak = Math.max(0, ...geometries.map(([, g]) => {
       g.computeBoundingBox()
       return g.boundingBox.max.y

@@ -1,4 +1,20 @@
-import { DIRS, roomOf, THEME_NAMES } from '../dungeon/layout.js'
+import { DIRS, roomOf, roomTitle, THEME_NAMES } from '../dungeon/layout.js'
+import { drawMapIcon } from './mapIcons.js'
+
+const LEGEND_WIDTH = 168 // 大地圖左邊的圖例多寬（CSS 像素）
+const TERRAIN_ICONS = { square: 'statue', chest: 'chest', tree: 'tree' } // 地形（tileBuilder 的 map）→ 圖示；落石堆照實際大小畫，沒有圖示
+const LEGEND = [
+  { icon: 'player', name: '你的位置' },
+  { icon: 'gate', color: '#fff', name: '任務地點（白框）' },
+  { icon: 'ironSword', name: '任務道具' },
+  { icon: 'redPotion', name: '紅色藥水' },
+  { icon: 'chest', name: '寶箱' },
+  { icon: 'statue', name: '雕像' },
+  { icon: 'fire', name: '火堆' },
+  { icon: 'deadFire', name: '熄滅的火堆' },
+  { icon: 'mark', name: '刻的記號' },
+  { icon: 'unknown', name: '還沒去過' },
+]
 
 /**
  * Minimap：左上角的小地圖（北在上、東在右）
@@ -8,11 +24,15 @@ import { DIRS, roomOf, THEME_NAMES } from '../dungeon/layout.js'
  *   地形：褐色 = 土（墓碑房、大樹下面）、白灰色方塊 = 雕像、橘褐色小長方形 = 寶箱、灰色半圓 = 起點堵住門的落石堆、綠色圓 = 中央的大樹、橘點 / 灰圈 = 燒著 / 熄滅的火堆
  *   紅點 = 地上的紅藥水、白圈 = 任務的地點、黃點 = 任務的道具（鐵劍、空瓶、聖水瓶、土壤瓶）、白色叉叉 = 玩家自己刻的記號
  * - 除錯（full，按 O 切換）：整張地圖、圖塊編號、全部的點；特殊房的正中間寫房名的第一個字（石、雕、圖、墓、木、寶）
+ * - 大地圖（isWhole，按 Tab）：範圍是整座地下城，畫法跟平常的小地圖一樣（只畫走過的），點換成看得懂的圖示、寫上房名，左邊有圖例
  */
 export class Minimap {
   constructor(options) {
     const def = {
       canvas: null, // <canvas>
+      isWhole: false, // 大地圖：放得下整座地下城，跟著畫面大小
+      explored: null, // 進去過的圖塊（Set）：大地圖跟小地圖共用
+      images: {}, // 大地圖的物件圖示：{ 種類: Image }
       padding: 6,
       roomColor: 'rgba(214, 176, 120, .28)', // 整張地圖（除錯）的房間
       floorColor: 'rgba(74, 64, 52, .92)', // 進去過的房間的地板：深色的石頭
@@ -47,7 +67,8 @@ export class Minimap {
     // 4. setup runtime state
     this.layout = null
     this.isFull = false // 除錯用：整張地圖
-    this.explored = new Set() // 進去過的圖塊
+    this.explored ??= new Set()
+    this.unit = 1 // 一個 CSS 像素是畫布的幾像素（大地圖依螢幕的倍率畫，才不會糊）
   }
 
   // public
@@ -56,7 +77,7 @@ export class Minimap {
   setLayout(layout, tiles = []) {
     this.layout = layout
     this.tiles = tiles
-    this.explored = new Set()
+    this.explored.clear()
   }
 
   /** 切換整張地圖（除錯） */
@@ -73,6 +94,7 @@ export class Minimap {
   draw(player, current, dots = {}) {
     if (!this.layout) return
     if (current) roomOf(current).forEach(c => this.explored.add(c)) // 走進房間 = 整間都看過了
+    if (this.isWhole) this._fitCanvas()
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
     if (this.isFull) this._drawFull(player, current, dots)
     else this._drawLocal(player, current, dots)
@@ -80,18 +102,36 @@ export class Minimap {
 
   // internal
 
-  /** 以玩家為中心：進去過的圖塊照實際大小畫（牆的厚度留空，洞口打開）；點只畫在進去過的圖塊裡 */
+  /** 畫布的像素數跟著畫面大小 */
+  _fitCanvas() {
+    const { canvas } = this
+    this.unit = window.devicePixelRatio || 1
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight].map(v => Math.round(v * this.unit))
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+  }
+
+  /** 畫面的中心與比例：小地圖以玩家為中心；大地圖 = 整座地下城放在圖例右邊的空間正中間 */
+  _frame(player) {
+    const { canvas, unit, view, layout: { size, tileSize } } = this
+    const [W, H] = [canvas.width, canvas.height]
+    if (!this.isWhole) return { s: W / (tileSize * view), cx: W / 2, cy: H / 2, x: player.x, z: player.z }
+    const [left, gap] = [LEGEND_WIDTH * unit, 24 * unit]
+    const mid = ((size - 1) / 2) * tileSize
+    return { s: Math.min(W - left - gap, H - gap * 2) / (size * tileSize), cx: left + (W - left - gap) / 2, cy: H / 2, x: -mid, z: mid }
+  }
+
+  /** 以玩家為中心（大地圖 = 整座地下城）：進去過的圖塊照實際大小畫（牆的厚度留空，洞口打開）；點只畫在進去過的圖塊裡 */
   _drawLocal(player, current, dots) {
     const { ctx, canvas, layout } = this
     const { tileSize } = layout
     const W = canvas.width
     const H = canvas.height
-    const view = this.view // 看得到幾個圖塊寬
-    const s = W / (tileSize * view) // 每公尺幾像素
-    const at = (x, z) => [W / 2 - (x - player.x) * s, H / 2 - (z - player.z) * s]
+    const { s, cx, cy, ...center } = this._frame(player) // s = 每公尺幾像素
+    const at = (x, z) => [cx - (x - center.x) * s, cy - (z - center.z) * s]
     const half = tileSize / 2
     const inner = half - this.wall
-    const reach = tileSize * (view / 2 + 1)
+    const reach = this.isWhole ? Infinity : tileSize * (this.view / 2 + 1)
     const { size } = layout
     const next = new Set() // 跟進去過的圖塊相通、還沒進去過的
     this.explored.forEach(c => DIRS.forEach(d => {
@@ -121,7 +161,7 @@ export class Minimap {
     })
     // 2. 牆：進去過的房間，有牆的那幾邊畫一條亮線（洞口留空）；整面打通的那一邊不畫
     ctx.strokeStyle = this.wallLineColor
-    ctx.lineWidth = 2
+    ctx.lineWidth = 2 * this.unit
     ctx.lineCap = 'square'
     ctx.beginPath()
     shown.filter(c => this.explored.has(c)).forEach(c => DIRS.forEach(d => {
@@ -146,6 +186,13 @@ export class Minimap {
       return [...this.explored].some(c => c.i === i && c.j === j)
     }
     const known = Object.fromEntries(Object.entries(dots).map(([k, list]) => [k, list.filter(isInExplored)]))
+    if (this.isWhole) {
+      this._drawIcons(known, at, s)
+      this._drawNames(shown, at, inner)
+      this._drawLegend()
+      this._drawPlayer(...at(player.x, player.z), player.yaw, 1.7 * this.unit)
+      return
+    }
     this._drawDots(known, at, 1)
     ctx.strokeStyle = this.wallColor
     ctx.strokeRect(0.5, 0.5, W - 1, H - 1)
@@ -205,6 +252,100 @@ export class Minimap {
     this._drawPlayer(...at(player.x, player.z), player.yaw)
   }
 
+  /** 大地圖的圖示：地形的在下面，任務的在最上面；任務的地點寫上名稱 */
+  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [] }, at, s) {
+    const { ctx, unit, images } = this
+    this.taken = [] // 圖示、名稱占掉的地方 [x, y, 半寬, 半高]：房名要讓開
+    const icon = (name, p, r, color) => {
+      const [x, y] = at(p.x, p.z)
+      drawMapIcon(ctx, name, x, y, r * unit, images, color)
+      this.taken.push([x, y, r * unit, r * unit])
+    }
+    this.explored.forEach(c => this.tiles?.[c.n - 1]?.map?.forEach(m => {
+      if (TERRAIN_ICONS[m.shape]) icon(TERRAIN_ICONS[m.shape], { x: c.x + m.x, z: c.z + m.z }, m.shape === 'tree' ? 14 : 10)
+    }))
+    fires.forEach(p => icon(p.isLit ? 'fire' : 'deadFire', p, 10))
+    potions.forEach(p => icon('redPotion', p, 11))
+    items.forEach(p => icon(p.type, p, 13))
+    const spots = quests.filter((p, k) => quests.findIndex(q => q.icon === p.icon && Math.hypot(q.x - p.x, q.z - p.z) < 2) === k) // 書台桌左右兩個位置算一個
+    spots.forEach(p => icon(p.icon, p, 15, '#fff'))
+    slimes.forEach(p => icon('slime', p, 11))
+    marks.forEach(p => this._drawCross(...at(p.x, p.z), 7 * unit, 3 * unit))
+    spots.forEach(p => {
+      const [x, y] = at(p.x, p.z)
+      this._write(p.label, x, y + 25 * unit, 13, '#fff')
+      this.taken.push([x, y + 25 * unit, p.label.length * 6.5 * unit, 8 * unit])
+    })
+  }
+
+  /** 大地圖的房名：寫在房間裡，從上往下挑第一個不會壓到圖示的高度（都會壓到 = 壓到最少的）；走廊、普通房不寫 */
+  _drawNames(shown, at, inner) {
+    const rooms = new Set(shown.filter(c => this.explored.has(c) && c.room && !['corridor', 'stairs'].includes(c.room.kind)).map(c => c.room))
+    rooms.forEach(({ cells, kind }) => {
+      if (kind === 'room' && !THEME_NAMES[cells[0].theme]) return
+      const [xs, zs] = [cells.map(c => c.x), cells.map(c => c.z)]
+      const [x, y] = at((Math.min(...xs) + Math.max(...xs)) / 2, Math.max(...zs) + inner)
+      const bottom = at(0, Math.min(...zs) - inner)[1]
+      const name = roomTitle(cells[0])
+      const [w, h] = [name.length * 7.5 * this.unit, 9 * this.unit]
+      const overlaps = top => this.taken.filter(([tx, ty, tw, th]) => Math.abs(tx - x) < tw + w && Math.abs(ty - top) < th + h).length
+      const step = 8 * this.unit
+      let best = { top: y + step * 2, count: Infinity }
+      for (let top = y + step * 2; top <= bottom - step * 2 && best.count; top += step) {
+        const count = overlaps(top)
+        if (count < best.count) best = { top, count }
+      }
+      this._write(name, x, best.top, 15, '#ffe2ae')
+    })
+    const stairs = shown.filter(c => c.isExit || c.isStairsPart) // 看得到的樓梯正中間，讓開鐵柵欄的名稱
+    const middle = axis => stairs.reduce((sum, c) => sum + c[axis], 0) / stairs.length
+    if (stairs.length) this._write('出口', ...at(middle('x'), middle('z')), 15, '#cfe4ff')
+  }
+
+  /** 大地圖左邊的圖例 */
+  _drawLegend() {
+    const { ctx, unit, images } = this
+    const x = 36 * unit
+    LEGEND.forEach(({ icon, color, name }, k) => {
+      const y = (88 + k * 34) * unit
+      if (icon === 'player') this._drawPlayer(x, y, Math.PI, 1.7 * unit)
+      else if (icon === 'mark') this._drawCross(x, y, 7 * unit, 3 * unit)
+      else if (icon === 'unknown') {
+        ctx.fillStyle = this.unknownColor
+        ctx.fillRect(x - 11 * unit, y - 9 * unit, 22 * unit, 18 * unit)
+      } else drawMapIcon(ctx, icon, x, y, 12 * unit, images, color)
+      this._write(name, x + 22 * unit, y, 14, '#e9e2d6', 'left')
+    })
+  }
+
+  _drawCross(x, y, r, width) {
+    const { ctx } = this
+    ctx.beginPath()
+    ctx.moveTo(x - r, y - r)
+    ctx.lineTo(x + r, y + r)
+    ctx.moveTo(x + r, y - r)
+    ctx.lineTo(x - r, y + r)
+    ;[['rgba(0, 0, 0, .8)', 2], ['#fff', 1]].forEach(([color, wide]) => {
+      ctx.strokeStyle = color
+      ctx.lineWidth = width * wide
+      ctx.stroke()
+    })
+  }
+
+  /** 有黑邊的字，疊在圖示、牆上也看得清楚 */
+  _write(text, x, y, size, color, align = 'center') {
+    const { ctx, unit } = this
+    ctx.font = `600 ${size * unit}px "Noto Serif TC", serif`
+    ctx.textAlign = align
+    ctx.textBaseline = 'middle'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 4 * unit
+    ctx.strokeStyle = 'rgba(0, 0, 0, .85)'
+    ctx.strokeText(text, x, y)
+    ctx.fillStyle = color
+    ctx.fillText(text, x, y)
+  }
+
   /** 圖塊裡的地形：土、雕像、落石堆、大樹（圖塊座標 → 世界座標：x + c.x、z + c.z） */
   _drawTerrain(c, at, s) {
     const tile = this.tiles?.[c.n - 1]
@@ -216,6 +357,7 @@ export class Minimap {
       ctx.fillRect(ax, ay, (x1 - x0) * s + 0.5, (z1 - z0) * s + 0.5)
     })
     tile.map?.forEach(m => {
+      if (this.isWhole && TERRAIN_ICONS[m.shape]) return // 大地圖畫成圖示（_drawIcons）
       const [x, y] = at(c.x + m.x, c.z + m.z)
       const r = m.shape === 'square' ? Math.max(3, m.r * s) : m.r * s // 雕像至少 6 像素寬，看得清楚
       if (m.shape === 'chest') {
@@ -285,17 +427,23 @@ export class Minimap {
   }
 
   /** 玩家：指向面向的三角形。面向：世界前方 (-sin yaw, -cos yaw) → 畫面（右 = 東 = -x、下 = 南 = -z） */
-  _drawPlayer(px, py, yaw) {
+  _drawPlayer(px, py, yaw, scale = 1) {
     const { ctx } = this
     ctx.save()
     ctx.translate(px, py)
     ctx.rotate(Math.atan2(Math.cos(yaw), Math.sin(yaw)))
+    ctx.scale(scale, scale)
     ctx.fillStyle = this.playerColor
     ctx.beginPath()
     ctx.moveTo(7, 0)
     ctx.lineTo(-5, 5)
     ctx.lineTo(-5, -5)
     ctx.closePath()
+    if (this.isWhole) {
+      ctx.strokeStyle = '#000'
+      ctx.lineWidth = 3
+      ctx.stroke()
+    }
     ctx.fill()
     ctx.restore()
   }

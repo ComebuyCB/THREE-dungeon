@@ -264,7 +264,7 @@ export class Avatar {
     }
     const grip = GRIP[held.type] ?? DEFAULT_GRIP
     const { object } = held
-    const raise = side === 'right' ? this.itemManager.throwLift : 0
+    const raise = side === 'right' ? Math.max(this.itemManager.throwLift, this.itemManager.pourTilt) : 0 // 瓶子往前倒時也一樣，手掌才不會翻轉
     object.updateMatrixWorld()
     // 第一人稱的物件縮小放近：手也跟著縮一點（不然手比瓶子大很多），縮放前的手 = k
     const k = this.model.scale.x * (this.isFirst ? THREE.MathUtils.lerp(1, object.scale.x, 0.6) : 1)

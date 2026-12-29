@@ -9,6 +9,7 @@ import { solid, hullPoints } from './parts.js'
 
 const { smoothstep, lerp } = THREE.MathUtils
 const STEP = 0.085 // 土面格子大小（公尺）
+const STEP_SIMPLE = 0.13 // 低畫質
 const SPREAD = 0.06 // 往旁邊的石板底下多鋪一點，不會有縫
 export const SOIL_HEIGHT = 0.07 // 整片高出石板多少
 const MOUND = 0.13 // 每座墳再隆起多少
@@ -17,15 +18,17 @@ const MOUND = 0.13 // 每座墳再隆起多少
  * @param {number[][]} slabs 拿掉的石板 [x0, x1, z0, z1][]
  * @param {{ x: number, z: number, yaw: number }[]} graves 墓碑的位置與朝向（墳在碑的前面）
  * @param {((x: number, z: number) => number) | null} hill 再往上堆多高（中央大廳的大樹：越靠樹越高）
+ * @param {boolean} isSimple 低畫質：格子大一點、土塊少一點（範圍、物理形狀一樣）
  * @returns {{ geometries: THREE.BufferGeometry[], hulls: Float32Array[] }} 幾何（材質 dirt）與物理形狀；整塊都是土的約 100 ms，中間停好幾下（yield），可以分好幾個畫面做
  */
-export function* soilSteps(slabs, graves, rng, hill = null) {
+export function* soilSteps(slabs, graves, rng, hill = null, isSimple = false) {
+  const step = isSimple ? STEP_SIMPLE : STEP
   const x0 = Math.min(...slabs.map(s => s[0])) - SPREAD
   const x1 = Math.max(...slabs.map(s => s[1])) + SPREAD
   const z0 = Math.min(...slabs.map(s => s[2])) - SPREAD
   const z1 = Math.max(...slabs.map(s => s[3])) + SPREAD
-  const nx = Math.ceil((x1 - x0) / STEP)
-  const nz = Math.ceil((z1 - z0) / STEP)
+  const nx = Math.ceil((x1 - x0) / step)
+  const nz = Math.ceil((z1 - z0) / step)
   const xAt = i => lerp(x0, x1, i / nx)
   const zAt = j => lerp(z0, z1, j / nz)
   const isInside = (x, z) => slabs.some(s => x >= s[0] - SPREAD - 1e-6 && x <= s[1] + SPREAD + 1e-6 && z >= s[2] - SPREAD - 1e-6 && z <= s[3] + SPREAD + 1e-6)
@@ -43,7 +46,7 @@ export function* soilSteps(slabs, graves, rng, hill = null) {
     steps.forEach(([di, dj, d]) => {
       const isOut = i + di < 0 || i + di > nx || j + dj < 0 || j + dj > nz
       const near = isOut ? -1 : far[k + dj * row + di]
-      far[k] = Math.min(far[k], near < 0 ? 0 : near + d * STEP)
+      far[k] = Math.min(far[k], near < 0 ? 0 : near + d * step)
     })
   }
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) spread(i, j, [[-1, 0, 1], [0, -1, 1], [-1, -1, 1.41], [1, -1, 1.41]])
@@ -98,7 +101,7 @@ export function* soilSteps(slabs, graves, rng, hill = null) {
 
   // 4. 土塊：土面上、墳上，也散到旁邊的石板上（越遠越少、越小）
   const area = slabs.reduce((sum, s) => sum + (s[1] - s[0]) * (s[3] - s[2]), 0)
-  for (let k = Math.round(area * 26); k > 0; k--) {
+  for (let k = Math.round(area * (isSimple ? 14 : 26)); k > 0; k--) {
     if (k % 50 === 0) yield
     const x = rng.range(x0 - 0.4, x1 + 0.4)
     const z = rng.range(z0 - 0.4, z1 + 0.4)

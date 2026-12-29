@@ -28,7 +28,7 @@ const GROUPS = [
   {
     title: '背包',
     steps: [
-      { id: 'bag', keys: 'Tab', text: '打開、關上背包' },
+      { id: 'bag', keys: 'Tab', text: '打開、關上地圖與背包' },
       { id: 'bagTake', keys: '右鍵', text: '指著一個東西，拿到手上' },
       { id: 'bagMove', keys: '左鍵', text: '拿起東西，移到別格' },
       { id: 'bagDrop', keys: 'Q', text: '指著一個東西，丟掉' },

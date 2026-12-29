@@ -2,7 +2,7 @@ import { ITEM_TYPES } from '../items/itemTypes.js'
 import { LEFT } from '../items/inventory.js'
 
 /**
- * BagWindow：背包視窗（E）與畫面下方的快捷列
+ * BagWindow：背包視窗（Tab，跟大地圖一起打開，在畫面右邊）與畫面下方的快捷列
  * - 左鍵拿起物件（跟著鼠標），再按：空格 = 放下、有物件 = 互換、視窗外 = 丟棄；也可以按住拖過去放開
  * - 指著物件按右鍵：拿在手上（選那一格）；按 Q：丟棄
  * - 六格 = 快捷鍵 1 ~ 6；選中的那格亮起來 = 拿在手上。快捷列也一樣

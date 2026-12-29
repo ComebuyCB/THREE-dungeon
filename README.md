@@ -30,7 +30,7 @@ npx serve .
 | 按住左鍵 | 手上有物件時蓄力（有讀條）：0.5 秒以上放開就扔出去，越久越遠，2 秒最遠；短按沒有動作。拿著鐵劍 = 揮砍：點一下普通揮，按住蓄力（1.2 秒蓄滿）再放開更有力 |
 | 滑鼠左鍵 | 在背包裡 = 拿起、放下、互換，放到視窗外就丟掉 |
 | Q | 輕輕丟出手上的物件；在背包裡 = 丟掉指著的物件 |
-| E | 開關背包（遊戲不暫停，可以邊走邊開） |
+| Tab | 開關大地圖（左邊 2/3）與背包（右邊 1/3）；遊戲不暫停，可以邊走邊開 |
 | F | 在前面的牆或地板刻一個記號（迷路時用；小地圖上也看得到） |
 | O | 除錯用：小地圖切換成整張地圖 |
 | P | 除錯用的自由視角：WASD 往看的方向飛、空白鍵上、C 下、Shift 加速，穿過任何東西、全部圖塊都畫、沒有霧；主角（探險修士）留在原地，飛出去就看得到自己的樣子；再按一次回到原本站的地方 |
@@ -46,6 +46,7 @@ npx serve .
 | `src/common/js/dungeon/tileBuilder.js` | 一個圖塊：牆、洞口、天花板、擺設、火把位置、碰撞 |
 | `src/common/js/dungeon/dungeonBuilder.js` | 把每一塊放到世界座標，碰撞查詢 |
 | `src/common/js/quality.js` | 畫質（低 / 中 / 高）各自的解析度與細緻程度 |
+| `src/common/js/deviceQuality.js` | 第一次開啟時量顯示卡的速度，挑跑得動的畫質當預設 |
 | `src/common/js/dungeon/openings.js` | 洞口的輪廓、牆上看得到隔壁的破洞（相鄰兩塊共用） |
 | `src/common/js/dungeon/rocks.js` | 地上的石頭：大石頭、碎石、掉下來的方石塊、碎屑 |
 | `src/common/js/dungeon/geometry.js` | 幾何工具：擺放、貼圖座標、石塊、石頭 |
@@ -88,7 +89,8 @@ npx serve .
 | `src/common/js/monsters/slimes.js` | 史萊姆：太暗的地方從地板竄出來、跳向玩家；聖水灑到會融化 |
 | `src/common/js/ui/loadingScreen.js` | 載入進度條 |
 | `src/common/js/player/firstPersonController.js` | 第一人稱移動與碰撞 |
-| `src/common/js/ui/minimap.js` | 左上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 任務地點 / 任務道具 / 記號；O 切換整張地圖 |
+| `src/common/js/ui/mapIcons.js` | 大地圖（Tab）的圖示：雕像、寶箱、火堆、柵欄、書台桌、物件… |
+| `src/common/js/ui/minimap.js` | 左上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 任務地點 / 任務道具 / 記號；O 切換整張地圖；大地圖（Tab）也是它畫的 |
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
 | `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |
