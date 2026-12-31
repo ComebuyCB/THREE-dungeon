@@ -37,6 +37,10 @@ npx serve .
 | 1 ~ 6 | 選背包的一格，拿著那格的物件（空的就是空手）；滾輪也可以切換 |
 | Esc | 背包開著 = 關背包；否則開選單（遊戲暫停）、再按一次回到遊戲；「回到標題」丟掉現在的地下城，「設定」可以調畫質（低 / 中 / 高）、滑鼠靈敏度、亮度、音量；標題的「單人遊戲」→「從頭開始」可以換種子碼（開始玩之後就固定）；「讀取存檔」可以從某個存檔開始、刪除、下載成檔案、在別的裝置匯入 |
 
+## 物件檢視
+
+開 `viewer.html`（一樣要用本機伺服器）：一次看一種物件（← → 換），切換低 / 中 / 高畫質、看面數，試調減面的設定，算整張地圖用了幾面。調好按「複製」，再寫回 `propKinds.js`（每種擺設的 `simple`）或 `quality.js`。
+
 ## 檔案
 
 | 檔案 | 內容 |
@@ -46,6 +50,7 @@ npx serve .
 | `src/common/js/dungeon/tileBuilder.js` | 一個圖塊：牆、洞口、天花板、擺設、火把位置、碰撞 |
 | `src/common/js/dungeon/dungeonBuilder.js` | 把每一塊放到世界座標，碰撞查詢 |
 | `src/common/js/quality.js` | 畫質（低 / 中 / 高）各自的解析度與細緻程度 |
+| `src/common/js/viewer/` | 物件檢視（`viewer.html`）：`modelViewer.js` = 畫面與面板、`modelList.js` = 有哪些物件、`mapUsage.js` = 算整張地圖的用量 |
 | `src/common/js/deviceQuality.js` | 第一次開啟時量顯示卡的速度，挑跑得動的畫質當預設 |
 | `src/common/js/saves.js` | 存檔（localStorage，可以有很多個）：種子碼、走到第幾層；合併匯入的檔案 |
 | `src/common/js/net/multiplayer.js` | 多人連線（試做）：玩家、物品、機關的同步 |

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>物件檢視 - Dungeon</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="src/common/css/viewer.css">
+  <!-- importmap：跟 index.html 一樣 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+        "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js",
+        "peerjs": "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/+esm",
+        "@recast-navigation/core": "https://cdn.jsdelivr.net/npm/@recast-navigation/core@0.44.0/dist/index.mjs",
+        "@recast-navigation/generators": "https://cdn.jsdelivr.net/npm/@recast-navigation/generators@0.44.0/dist/index.mjs",
+        "@recast-navigation/wasm": "https://cdn.jsdelivr.net/npm/@recast-navigation/wasm@0.44.0/dist/recast-navigation.wasm-compat.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 物件檢視（viewer/modelViewer.js）：看每一種物件的面數、切換畫質、試調減面 -->
+  <aside class="viewer_list">
+    <div class="viewer_list-head">
+      <h1 class="viewer_title">物件檢視</h1>
+      <div class="viewer_tabs js-sort" role="group" aria-label="排列方式">
+        <button type="button" data-value="group">依分類</button>
+        <button type="button" data-value="faces">依面數</button>
+      </div>
+    </div>
+    <div class="viewer_list-body js-list"></div>
+  </aside>
+
+  <main class="viewer_stage js-stage">
+    <div class="viewer_bar">
+      <div class="viewer_tabs js-quality" role="group" aria-label="畫質">
+        <button type="button" data-value="low">低</button>
+        <button type="button" data-value="mid">中</button>
+        <button type="button" data-value="high">高</button>
+      </div>
+      <div class="viewer_tabs js-mode" role="group" aria-label="顯示方式">
+        <button type="button" data-value="real">貼圖</button>
+        <button type="button" data-value="wire">貼圖＋線框</button>
+        <button type="button" data-value="clay">素色</button>
+        <button type="button" data-value="density">面的大小</button>
+      </div>
+      <label class="viewer_check"><input class="js-compare" type="checkbox">並排三種畫質</label>
+      <label class="viewer_check"><input class="js-turn" type="checkbox">自動旋轉</label>
+    </div>
+    <div class="viewer_labels js-labels"></div>
+    <div class="viewer_legend js-legend" hidden>
+      <span>每一面的邊長（紅 = 面很密）</span><i class="viewer_legend-bar"></i><div class="viewer_legend-marks"><span>1 公分</span><span>5 公分</span><span>25 公分</span><span>1 公尺</span></div>
+    </div>
+    <p class="viewer_status js-status" aria-live="polite"></p>
+    <nav class="viewer_nav">
+      <button class="js-prev" type="button">‹ 上一個</button>
+      <div class="viewer_nav-name">
+        <strong class="js-name"></strong>
+        <span class="viewer_variant js-variant-row"><button class="js-variant-prev" type="button" aria-label="上一款">‹</button><span class="js-variant"></span><button class="js-variant-next" type="button" aria-label="下一款">›</button></span>
+      </div>
+      <button class="js-next" type="button">下一個 ›</button>
+    </nav>
+  </main>
+
+  <aside class="viewer_panel js-panel">
+    <section>
+      <h2>面數</h2>
+      <table class="viewer_table js-table"></table>
+      <p class="viewer_note js-size"></p>
+    </section>
+    <section>
+      <h2>每種材質的面數</h2>
+      <ul class="viewer_parts js-parts"></ul>
+    </section>
+    <section>
+      <h2 class="js-tune-title"></h2>
+      <p class="viewer_note js-tune-note"></p>
+      <div class="js-tune"></div>
+      <button class="viewer_btn js-tune-reset" type="button">改回遊戲的設定</button>
+    </section>
+    <section>
+      <h2>整張地圖用了多少</h2>
+      <p class="viewer_note js-usage"></p>
+      <button class="viewer_btn js-usage-run" type="button"></button>
+    </section>
+    <section>
+      <h2>筆記</h2>
+      <div class="viewer_tabs js-verdict" role="group" aria-label="這個物件的面數">
+        <button type="button" data-value="less">面太多</button>
+        <button type="button" data-value="ok">剛好</button>
+        <button type="button" data-value="more">面太少</button>
+      </div>
+      <p class="viewer_note js-notes"></p>
+      <button class="viewer_btn js-copy" type="button">複製全部的調整與筆記</button>
+      <textarea class="viewer_text js-text" rows="6" readonly hidden aria-label="調整與筆記"></textarea>
+    </section>
+    <p class="viewer_keys">← → 換物件　↑ ↓ 換款式　1 2 3 畫質　W 線框　C 並排<br>左鍵拖曳旋轉、右鍵平移、滾輪縮放</p>
+  </aside>
+
+  <script type="module" src="src/common/js/viewer/modelViewer.js"></script>
+</body>
+</html>
