@@ -1,6 +1,5 @@
 import * as THREE from 'three'
 
-const STEP = 0.5 // 水平每格幾公尺
 const STEP_Y = 0.7 // 垂直每格幾公尺
 const LAYERS = 14 // 垂直幾層（14 × 0.7 = 9.8 m，蓋得到中央大廳與出口的樓梯）
 const BUDGET = 30000 // 每個畫面最多重算幾格（HD 530 約 3 ms）
@@ -16,7 +15,7 @@ const MOVING = 4 // 同時最多幾支會動的火把即時算（離鏡頭最近
 export class LightVolume {
   /** @param {object} uniforms TorchLighting 的 uniforms；pars = 擋光的 GLSL 函式；firstLight = 燈光從第幾格開始 */
   constructor({ uniforms, pars, firstLight }) {
-    this.isOn = false
+    this.step = 0 // 水平每格幾公尺（畫質決定）；0 = 沒有用
     this.target = null
     this.baked = new Map() // 已經算進貼圖的火：light → { x, y, z, power }
     this.dirty = null // 還沒開始重算的範圍 [x0, z0, x1, z1]（世界座標）
@@ -25,6 +24,7 @@ export class LightVolume {
       torchVolume: { value: new THREE.Data3DTexture(new Uint8Array(4), 1, 1, 1) },
       torchVolumeOn: { value: 0 },
       torchVolumeSize: { value: new THREE.Vector4(1, 1, 1, 0) }, // 1 / 世界大小（x、y、z）、貼圖從圖塊邊緣開始的位移
+      torchVolumeLift: { value: 0 }, // 查貼圖時往表面外面移幾公尺
       torchBlueBox: { value: new THREE.Vector4(1, 1, -1, -1) }, // 藍火照得到的範圍（x0, z0, x1, z1）；沒有 = 空的
       torchMoving: { value: Array.from({ length: MOVING }, () => new THREE.Vector4()) },
       torchMovingCount: { value: 0 },
@@ -49,6 +49,19 @@ export class LightVolume {
 
   // public
 
+  get isOn() {
+    return this.step > 0
+  }
+
+  /** 換格子大小（換畫質）；0 = 不用，把貼圖丟掉 */
+  setStep(step) {
+    this.step = step
+    this.uniforms.torchVolumeOn.value = step ? 1 : 0
+    this.uniforms.torchVolumeLift.value = step * 0.7 // 格子對角線的一半
+    if (step) this.reset()
+    else this.dispose()
+  }
+
   /** 換一座地下城：貼圖大小跟著圖塊，全部重算 */
   setLayout({ size, tileSize }) {
     this.layout = { size, tileSize }
@@ -62,12 +75,12 @@ export class LightVolume {
     this.dirty = null
     this.uniforms.torchBlueBox.value.set(1, 1, -1, -1)
     this.isFresh = true // 下一次先整張清成黑的
-    if (!this.layout) return
+    if (!this.layout || !this.isOn) return
     const { size, tileSize } = this.layout
     this.span = size * tileSize
     // 世界座標 x = -格子的 i × 圖塊大小、z = j × 圖塊大小（圖塊中心）
     this.origin = [tileSize / 2 - this.span, -tileSize / 2]
-    this.cells = Math.ceil(this.span / STEP)
+    this.cells = Math.ceil(this.span / this.step)
     this.uniforms.torchVolumeSize.value.set(this.origin[0], this.origin[1], 1 / this.span, 1 / (LAYERS * STEP_Y))
     this.layerUniforms.gridOrigin.value.set(this.origin[0], this.origin[1], this.span / this.cells, 0)
   }
@@ -219,6 +232,7 @@ export const VOLUME_PARS = `
 uniform highp sampler3D torchVolume;
 uniform float torchVolumeOn;
 uniform vec4 torchVolumeSize;
+uniform float torchVolumeLift;
 uniform vec4 torchBlueBox;
 uniform vec4 torchMoving[ ${MOVING} ];
 uniform int torchMovingCount;
@@ -236,8 +250,8 @@ export const VOLUME_LIGHTS = `
   #else
   vec3 facing = nonPerturbedNormal;
   #endif
-  // 往表面外面移一點再查：格子有半公尺大，貼著牆查會混到牆裡面（黑的）
-  vec3 at = vTorchWorld + ( vec4( facing, 0.0 ) * viewMatrix ).xyz * 0.35;
+  // 往表面外面移一點再查：貼著牆查會混到牆裡面（黑的）
+  vec3 at = vTorchWorld + ( vec4( facing, 0.0 ) * viewMatrix ).xyz * torchVolumeLift;
   vec4 warm = torchVolumeAt( at, 0.0 );
   // 閃動：越亮（越靠近火）越明顯
   float flicker = 0.1 * smoothstep( 4.0, 14.0, warm.w ) * ( 0.6 * sin( torchTime * 2.3 + dot( vTorchWorld.xz, vec2( 0.31, 0.23 ) ) ) + 0.4 * sin( torchTime * 5.1 + dot( vTorchWorld.xz, vec2( 0.17, 0.41 ) ) ) );

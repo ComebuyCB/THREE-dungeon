@@ -103,6 +103,11 @@ export class SoilSpill {
     return isLeft
   }
 
+  /** 還在飛的土（每一條拋物線取一粒）的位置：碰到史萊姆用 */
+  get flying() {
+    return this.grains.filter((g, k) => k % EACH === 0 && this.time >= g.delay && !g.isResting).map(g => g.at)
+  }
+
   dispose() {
     this.points.dispose() // 形狀、材質是共用的
   }

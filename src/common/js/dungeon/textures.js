@@ -126,14 +126,15 @@ export function createDungeonMaterials(renderer) {
 /**
  * 青苔的多寡、顏色（設定面板用；套用到有青苔的材質）
  * @param {Record<string, THREE.Material>} materials
- * @param {{ amount: number, color: THREE.ColorRepresentation, brightness?: number, grime?: number }} options amount 0 = 沒有青苔；grime 0 = 沒有髒污
+ * @param {{ amount: number, color: THREE.ColorRepresentation, brightness?: number, grime?: number, streak?: number }} options amount 0 = 沒有青苔；grime 0 = 沒有髒污；streak = 水痕是平常的幾倍深
  */
-export function setMoss(materials, { amount, color, brightness = 1, grime = 1 }) {
+export function setMoss(materials, { amount, color, brightness = 1, grime = 1, streak = 1 }) {
   Object.values(materials).forEach(material => {
     const u = material.userData.moss
     if (!u) return
     u.mossAmount.value = amount
     u.grimeAmount.value = grime
+    u.streakAmount.value = streak
     u.mossColor.value.set(color).multiplyScalar(brightness)
   })
 }
@@ -162,6 +163,7 @@ function addMoss(material, mossMap, { base, low, up }) {
     mossColor: { value: new THREE.Color(0x4f5f2c) },
     mossWeights: { value: new THREE.Vector3(base, low, up) },
     grimeAmount: { value: 1 },
+    streakAmount: { value: 1 },
     grimeTop: { value: ROOM_HEIGHT }, // 天花板高度（天花板邊的積塵）
   }
   material.userData.moss = uniforms
@@ -182,6 +184,7 @@ uniform float mossAmount;
 uniform vec3 mossColor;
 uniform vec3 mossWeights;
 uniform float grimeAmount;
+uniform float streakAmount;
 uniform float grimeTop;
 varying vec3 vMossWorld;
 varying vec3 vMossNormal;`)
@@ -206,7 +209,7 @@ varying vec3 vMossNormal;`)
   // 水痕：垂直面上沿著牆取樣、往下拉長；越高越明顯（從天花板滲下來）
   float along = abs(wn.x) > abs(wn.z) ? vMossWorld.z : vMossWorld.x; // 只取主要的軸，歪斜的石面水痕才不會扭曲
   float streak = texture2D(mossMap, vec2(along * 0.12, vMossWorld.y * 0.012 + 0.5)).b;
-  grime += vert * smoothstep(0.52, 0.7, streak) * 0.5 * smoothstep(0.3, 3.5, vMossWorld.y);
+  grime += vert * smoothstep(0.52, 0.7, streak) * 0.5 * streakAmount * smoothstep(0.3, 3.5, vMossWorld.y);
   // 牆腳、天花板邊的積塵與陰影
   grime += vert * (smoothstep(0.9, 0.0, vMossWorld.y) * 0.3 + smoothstep(grimeTop - 0.8, grimeTop, vMossWorld.y) * 0.3);
   diffuseColor.rgb *= 1.0 - clamp(grime * grimeAmount, 0.0, 0.85);

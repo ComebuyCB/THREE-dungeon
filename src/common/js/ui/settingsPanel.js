@@ -1,5 +1,7 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { PLAYER } from '../player/vitals.js'
+import { STATS as SLIME } from '../monsters/slimes.js'
 import { SOUND_GROUPS, levelKey } from '../audio/soundLevels.js'
 
 const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
@@ -169,6 +171,24 @@ export class SettingsPanel {
     const warp = key => () => game.gotoRoom(key) || console.warn('這張地圖沒有', key)
     ;[['library', '圖書館'], ['statues', '雕像房'], ['graveyard', '墓碑房'], ['rubble', '石堆房'], ['wood', '木頭房'], ['treasure', '寶藏房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 特殊房：${name}`))
     ;[['hall', '中央大廳'], ['start', '起點房'], ['exit', '出口房']].forEach(([key, name]) => warpFolder.add({ go: warp(key) }, 'go').name(`➜ 固定房：${name}`))
+
+    // 戰鬥（測試）：目前血量、攻擊力、防禦力；改了馬上有用，不會存起來（重新整理就變回預設）
+    const fightFolder = debug.addFolder('戰鬥（測試）')
+    const vitals = {
+      get health() {
+        return Math.round(game.vitals.health)
+      },
+      set health(value) {
+        if (!game.isTitle && !game.isLoading && !game.isResult && !game.escapeTime) game.vitals.setHealth(value)
+      },
+    }
+    fightFolder.add(vitals, 'health', 0, PLAYER.health, 1).name('目前血量（0 = 倒地）').listen()
+    fightFolder.add(PLAYER, 'attack', 0, 1000, 10).name('角色攻擊力')
+    fightFolder.add(PLAYER, 'defense', 0, 1000, 10).name('角色防禦力')
+    fightFolder.add(ITEM_TYPES.ironSword, 'attack', 0, 1000, 10).name('鐵劍增加的攻擊力')
+    fightFolder.add(SLIME, 'attack', 0, 1000, 10).name('史萊姆攻擊力')
+    fightFolder.add(SLIME, 'defense', 0, 1000, 10).name('史萊姆防禦力')
+    fightFolder.add(SLIME, 'hops', 1, 6, 1).name('史萊姆幾跳攻擊一次')
 
     // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
     const slimeFolder = debug.addFolder('史萊姆（測試）')

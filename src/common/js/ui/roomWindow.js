@@ -16,6 +16,7 @@ export class RoomWindow {
       onStart: null, // () → 房主按了開始
       onNew: null, // () → 房主要從頭開始（換新的種子碼）
       onSaves: null, // () → 房主要選存檔
+      getWarning: () => '', // () → 加入別人的房間，開始之後會不會弄丟自己的上次進度
       getRun: null, // () → { run, seed }：房主選的存檔（沒有 = null）與種子碼
       screenEl: '#startScreen', // 整個選單
       openEl: '.js-room-open',
@@ -150,7 +151,7 @@ export class RoomWindow {
     this.run.querySelector('.js-room-seed-row').hidden = !!run // 從頭開始：種子碼可以改（menuSettings.js）
     this.newRun.hidden = !run
     this.list.replaceChildren(...PLAYER_COLORS.slice(0, room.size).map((color, seat) => this._seat(room, color, seat)))
-    if (room.isOn) this.write(!room.isHost ? '等房主開始…' : room.players.length < 2 ? '把房號給朋友，等他們加入' : '人到齊就可以開始')
+    if (room.isOn) this.write(!room.isHost ? `等房主開始…${this.getWarning()}` : room.players.length < 2 ? '把房號給朋友，等他們加入' : '人到齊就可以開始')
   }
 
   write(text) {

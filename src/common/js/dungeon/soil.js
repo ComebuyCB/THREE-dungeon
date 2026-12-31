@@ -9,7 +9,7 @@ import { solid, hullPoints } from './parts.js'
 
 const { smoothstep, lerp } = THREE.MathUtils
 const STEP = 0.085 // 土面格子大小（公尺）
-const STEP_SIMPLE = 0.13 // 低畫質
+const STEP_SIMPLE = 0.13 // 減面時（isSimple）
 const SPREAD = 0.06 // 往旁邊的石板底下多鋪一點，不會有縫
 export const SOIL_HEIGHT = 0.07 // 整片高出石板多少
 const MOUND = 0.13 // 每座墳再隆起多少
@@ -18,7 +18,7 @@ const MOUND = 0.13 // 每座墳再隆起多少
  * @param {number[][]} slabs 拿掉的石板 [x0, x1, z0, z1][]
  * @param {{ x: number, z: number, yaw: number }[]} graves 墓碑的位置與朝向（墳在碑的前面）
  * @param {((x: number, z: number) => number) | null} hill 再往上堆多高（中央大廳的大樹：越靠樹越高）
- * @param {boolean} isSimple 低畫質：格子大一點、土塊少一點（範圍、物理形狀一樣）
+ * @param {boolean} isSimple 減面：格子大一點、土塊少一點（範圍、物理形狀一樣）
  * @returns {{ geometries: THREE.BufferGeometry[], hulls: Float32Array[] }} 幾何（材質 dirt）與物理形狀；整塊都是土的約 100 ms，中間停好幾下（yield），可以分好幾個畫面做
  */
 export function* soilSteps(slabs, graves, rng, hill = null, isSimple = false) {

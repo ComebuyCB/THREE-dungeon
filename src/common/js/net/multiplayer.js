@@ -5,6 +5,8 @@ import { ITEM_TYPES } from '../items/itemTypes.js'
 
 const RATE = 1 / 30 // 每隔幾秒送一次位置
 const DELAY = 0.09 // 別人丟的東西晚幾秒播放（跟人物一樣，才會從手上飛出去）
+const FRIENDLY = 0.2 // 玩家打到玩家：傷害只剩幾成
+const HIT = { angle: 0.5, up: 0.25 } // 揮擊打得到隊友：左右偏多少以內（弧度）、準心比頭頂高 / 比腳底低多少以內（公尺）
 const AWAY = 'away' // 在別人的背包裡、消失了
 
 /**
@@ -13,6 +15,7 @@ const AWAY = 'away' // 在別人的背包裡、消失了
  * - 物品：每個物品有編號（item.id，每台一樣）。每次送之前比對狀態（在地上、別人身上、火把台、任務的位置、種類），變了才送；
  *   誰丟的、踢到的，就由誰的電腦算物理，飛的途中一直送位置，停下來送最後的位置；別台照著播放，不自己算
  * - 機關：寶箱、柵欄、陷阱、書台桌、土壤、篝火：狀態變了才送，別台做一樣的事
+ * - 玩家之間：會互相擋住（bodies，每台只推自己）；揮擊打得到（strike），由打的人判斷、被打的人自己扣生命
  * - 兩個人同時拿同一個：編號小的拿到（房主 = 0）
  * - 自己的地下城還沒做完時，收到的先排隊
  * 還沒同步的：史萊姆（多人時不出現）、倒數、刻的記號、腳步聲
@@ -64,7 +67,7 @@ export class Multiplayer {
     return this.room.isOn && this.isPlaying
   }
 
-  /** 加入別人的房間：進度記在房主那邊，這裡不存檔 */
+  /** 加入別人的房間（種子碼、樓層由房主決定；進度每個人各自記） */
   get isGuest() {
     return this.room.isOn && !this.room.isHost
   }
@@ -92,6 +95,35 @@ export class Multiplayer {
   /** 小地圖上的點 */
   get dots() {
     return [...this.players.values()].filter(p => p.state && !p.isHidden).map(({ body, seat }) => ({ x: body.position.x, z: body.position.z, color: PLAYER_COLORS[seat] }))
+  }
+
+  /** 會擋路的其他玩家（自己的碰撞用）：推不動，自己退開；每台都一樣，所以擠在一起會互相讓開 */
+  get bodies() {
+    const { player } = this.game
+    return [...this.players.values()].filter(other => other.isSolid && other.body.position.y < player.position.y + player.eye).map(other => {
+      const { x, y, z } = other.body.position
+      return { x, z, r: player.radius, top: y + other.eye, push: () => 0 }
+    })
+  }
+
+  /** 揮擊：打準心前面最近的玩家；回傳 { distance, surface }，沒打到 = null */
+  strike(origin, forward, reach, attack) {
+    if (!this.isOn) return null
+    const flat = Math.hypot(forward.x, forward.z) || 1e-6
+    const { slimes, player } = this.game
+    const [hit] = [...this.players].filter(([, other]) => other.isSolid).map(([index, other]) => {
+      const { x, y, z } = other.body.position
+      const [dx, dz] = [x - origin.x, z - origin.z]
+      const far = Math.hypot(dx, dz)
+      const off = Math.acos(Math.min(1, Math.max(-1, (dx * forward.x + dz * forward.z) / (Math.max(far, 1e-6) * flat))))
+      const distance = Math.max(0, far - player.radius)
+      const aim = origin.y + (forward.y / flat) * distance // 準心那條線到他身上時多高
+      const isHit = distance < reach && off < HIT.angle && aim > y - HIT.up && aim < y + other.eye + HIT.up
+      return isHit && (!slimes.canSee || slimes.canSee(origin, other.body.position.clone().setY(y + other.eye * 0.7))) ? { index, distance } : null
+    }).filter(Boolean).sort((a, b) => a.distance - b.distance)
+    if (!hit) return null
+    this.room.send({ t: 'hit', to: hit.index, attack })
+    return { distance: hit.distance, surface: 'soft' }
   }
 
   /** 每個畫面（遊戲中）；isVisible(cell) = 圖塊看不看得到 */
@@ -146,6 +178,7 @@ export class Multiplayer {
       if (!this.clocks.has(from)) this.clocks.set(from, new Clock(DELAY))
       this.clocks.get(from).receive(message.s, now)
     }
+    if (message.t === 'hit') return message.to === this.room.index && this.game.hurtByPlayer(message.attack, FRIENDLY) // 跟地下城做好了沒有無關，馬上算
     if (message.t !== 'player') return this.queue.push(message)
     if (this.game.isLoading || this.game.isTitle) return // 還在載入：之後再顯示
     if (!this.players.has(from)) this.players.set(from, new RemotePlayer({ ...(this.members.get(from) ?? { seat: from, name: this._nameOf(from) }), game: this.game }))
@@ -166,7 +199,7 @@ export class Multiplayer {
   }
 
   _sendPlayer(now) {
-    const { player, itemManager: hands, castHand, escapeTime, isResult } = this.game
+    const { player, itemManager: hands, castHand, escapeTime, isResult, vitals } = this.game
     const { position: p, velocity: v, yaw, pitch, bobPhase } = player
     const { swing, holding, drinking } = hands
     this.room.send({
@@ -175,6 +208,7 @@ export class Multiplayer {
       v: [p.x, p.y, p.z, yaw, pitch, v.x, v.z, bobPhase].map(round),
       a: +player.isAirborne,
       k: +player.isCrouch,
+      z: +(vitals.state !== 'up'), // 倒地
       h: hands.held?.type ?? null,
       o: hands.offhand?.type ?? null,
       w: swing ? [round(swing.time), swing.length, +swing.isWeapon] : 0,

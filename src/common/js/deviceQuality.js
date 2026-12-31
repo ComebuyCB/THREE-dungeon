@@ -4,8 +4,8 @@
  */
 
 const DEVICE_KEY = 'dungeonMake.deviceQuality'
-const BASE = { draw: 23, pixels: 1.63e6, high: 250, mid: 75 } // 基準的顯示卡：畫一次測試圖幾毫秒；遊戲在這麼多像素時，高、中畫質每個畫面幾毫秒（實測）
-const LIMIT = { high: 36, mid: 45 } // 推算出來每個畫面不超過幾毫秒才用這個畫質（中畫質太慢還會自動降解析度，放寬一點）
+const BASE = { draw: 23, pixels: 1.63e6, high: 180, mid: 55 } // 基準的顯示卡：畫一次測試圖幾毫秒；遊戲在這麼多像素時，高、中畫質每個畫面幾毫秒（實測）
+const LIMIT = { high: 36, mid: 85 } // 推算出來每個畫面不超過幾毫秒才用這個畫質（中畫質太慢會自動降解析度，降完約快三成，所以放寬到基準的顯示卡用 1080p 也選中畫質）
 const SIZE = 512 // 測試圖的邊長
 const ENOUGH = 12 // 一輪至少要量到幾毫秒才準：太快就一次多畫幾張
 const TOO_SLOW = 150 // 一張就超過這麼久（沒有顯示卡、軟體模擬）：不用再量了

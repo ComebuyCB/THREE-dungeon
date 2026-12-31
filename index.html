@@ -56,11 +56,12 @@
       <p class="index_start-seed js-seed" aria-live="polite"></p>
     </div>
 
-    <!-- 逃生成功的結算（main.js 的 showResult） -->
+    <!-- 過關、逃生成功、死亡的結算（main.js 的 showResult） -->
     <div class="index_start-box index_result" role="dialog" aria-labelledby="resultTitle">
       <h2 id="resultTitle" class="index_settings-title">逃出地下城！</h2>
       <dl class="index_result-list js-result-list"></dl>
       <div class="index_settings-actions">
+        <button class="index_start-sub js-result-save" type="button">存檔</button>
         <button class="index_start-sub js-result-again" type="button">重新再來</button>
         <button class="index_start-sub js-result-new" type="button">更換種子碼</button>
       </div>
@@ -76,7 +77,7 @@
       </div>
     </div>
 
-    <!-- 存檔（ui/saveWindow.js）：標題才有 -->
+    <!-- 存檔（ui/saveWindow.js）：標題 = 讀取，過關的結算 = 存檔 -->
     <div class="index_start-box index_saves" role="dialog" aria-labelledby="savesTitle">
       <h2 id="savesTitle" class="index_settings-title">讀取存檔</h2>
       <ul class="index_saves-list js-saves-list"></ul>
@@ -156,6 +157,7 @@
         <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
         <button class="index_start-sub js-settings-close" type="button">返回</button>
       </div>
+      <button class="index_settings-clear js-data-clear" type="button">刪除本機所有儲存資料</button>
     </div>
   </div>
 
@@ -174,7 +176,7 @@
     <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水、熄滅手上的火把</li>
     <li><kbd>中鍵</kbd>左右手交換</li>
     <li class="index_keys-group">互動</li>
-    <li><kbd>E</kbd>拿取、放置</li>
+    <li><kbd>E</kbd>拿取、放置、搬起石頭史萊姆</li>
     <li><kbd>點右鍵</kbd>點燃、熄滅對準的火（再按取消）</li>
     <li><kbd>E</kbd>對準目標讀條：裝水、開啟（再按中斷）</li>
     <li><kbd>F</kbd>在牆上、地上刻記號</li>
@@ -204,10 +206,19 @@
     <ul class="index_tutorial-list js-quest-list"></ul>
   </div>
 
-  <!-- 左上角：生命值（還沒有作用）、體力值；右邊是數值 -->
+  <!-- 受傷：畫面四周閃一下紅色 -->
+  <div class="index_hurt js-hurt" aria-hidden="true"></div>
+  <!-- 倒地：還有幾秒死亡、怎麼爬起來 -->
+  <div class="index_down js-down" role="status">
+    <p class="index_down-title">你倒下了</p>
+    <p class="index_down-text"><kbd>E</kbd>念咒語爬起來</p>
+    <p class="index_down-text js-down-time" aria-hidden="true"></p>
+  </div>
+
+  <!-- 左上角：生命值、體力值（數值在長條裡）；生命右邊的盾牌 = 這一層倒地後還能爬起來幾次 -->
   <div class="index_vitals" aria-hidden="true">
-    <div class="index_vital is_health"><span>生命</span><i class="js-health"></i><b></b></div>
-    <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"></i><b></b></div>
+    <div class="index_vital is_health"><span>生命</span><i class="js-health"><b></b></i><span class="index_rises js-rises"><svg viewBox="0 0 24 24"><path d="M12 2 21 5v7c0 5-3.6 8.4-9 10-5.4-1.6-9-5-9-10V5z"/></svg><b></b></span></div>
+    <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"><b></b></i></div>
   </div>
 
   <!-- 逃生成功 -->

@@ -1,4 +1,5 @@
 import { SettingsPanel } from './settingsPanel.js'
+import { Saves } from '../saves.js'
 
 /** 選單的設定：data-key（settings 的欄位）→ 顯示的文字 */
 const FORMATS = {
@@ -6,6 +7,9 @@ const FORMATS = {
   brightness: value => `${Math.round(value * 100)}%`,
   volume: value => `${Math.round(value * 100)}%`,
 }
+
+/** 「刪除本機所有儲存資料」每按一次換成下一句，按完最後一句才刪 */
+const CLEAR_STEPS = ['刪除本機所有儲存資料', '確定要刪除？存檔與設定都會不見', '最後確認：刪除後無法復原']
 
 /**
  * MenuSettings：選單裡的「設定」頁（畫質、滑鼠靈敏度、亮度、音量），給玩家用的；細項在右側的設定面板
@@ -21,6 +25,7 @@ export class MenuSettings {
       openEl: '.js-settings-open',
       closeEl: '.js-settings-close',
       resetEl: '.js-settings-reset',
+      clearEl: '.js-data-clear', // 刪除本機所有儲存資料
       seedEl: '.js-seed-input', // 種子碼（標題的「單人遊戲」頁、多人遊戲的房間）
       randomEl: '.js-seed-random',
     }
@@ -38,8 +43,11 @@ export class MenuSettings {
     this.seedInputs = [...document.querySelectorAll(def.seedEl)]
     this.inputs = [...document.querySelector(def.el).querySelectorAll('input[data-key]')]
 
+    this.clear = document.querySelector(def.clearEl)
+
     // 4. setup runtime state
     this.isOpen = false
+    this.clearStep = 0 // 刪除資料按到第幾次確認
 
     // 5. init
     this.init()
@@ -58,6 +66,12 @@ export class MenuSettings {
       this._apply()
       this.game.setQuality(this.game.defaults.quality)
     })
+    this.clear.addEventListener('click', () => {
+      if (this.clearStep < CLEAR_STEPS.length - 1) return this._askClear(this.clearStep + 1)
+      Saves.clearAll()
+      location.reload()
+    })
+    this.clear.addEventListener('blur', () => this._askClear(0)) // 點別的地方 = 不刪了
     // 種子碼：填好（按 Enter、點別的地方）就換；只能填數字（程式改過內容，瀏覽器就不一定發出 change，所以用 blur）
     this.seedInputs.forEach(input => {
       input.addEventListener('input', () => (input.value = input.value.replace(/\D/g, '')))
@@ -95,6 +109,7 @@ export class MenuSettings {
   toggle(isOpen) {
     this.isOpen = isOpen
     this.screen.classList.toggle('is_setting', isOpen)
+    this._askClear(0)
     if (isOpen) this.refresh()
   }
 
@@ -110,6 +125,12 @@ export class MenuSettings {
   }
 
   // internal
+
+  _askClear(step) {
+    this.clearStep = step
+    this.clear.textContent = CLEAR_STEPS[step]
+    this.clear.classList.toggle('is_sure', step > 0)
+  }
 
   /** 換種子碼；不給 = 隨機；填 0、空白 = 不換 */
   _setSeed(seed) {

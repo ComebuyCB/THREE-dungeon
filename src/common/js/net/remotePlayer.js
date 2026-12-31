@@ -21,7 +21,7 @@ export class RemotePlayer {
     this.state = null // 最後收到的
     this.isHidden = false // 已經逃出去了
     const { player, itemManager } = game
-    this.body = { position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
+    this.body = { position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isDown: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
     this.hands = ItemManager.createHands(itemManager)
     this.castHand = { lift: 0, glow: { visible: false } }
     this.avatar = new Avatar({ scene: game.scene, camera: game.camera, player: this.body, itemManager: this.hands, castHand: this.castHand, applyLight: materials => game.torchLights.applyTo(materials) })
@@ -60,7 +60,7 @@ export class RemotePlayer {
     const [x, y, z, yaw, pitch, vx, vz, phase] = values
     body.position.set(x, y, z)
     body.velocity.set(vx, 0, vz)
-    Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k })
+    Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k, isDown: !!state.z })
     // 兩次訊息之間：動作自己往前走
     ;[hands.swing, hands.holding, hands.drinking].forEach(action => action && (action.time += delta))
     if (hands.swing?.time > hands.swing?.length) hands.swing = null
@@ -79,7 +79,18 @@ export class RemotePlayer {
     avatar.update(delta)
     avatar.model.visible = isShown
     this.label.visible = isShown
-    this.label.position.set(x, y + (body.isCrouch ? body.crouchEyeHeight : body.eyeHeight) + 0.42, z)
+    this.label.position.set(x, y + this.eye + 0.42, z)
+  }
+
+  /** 眼睛離腳底多高 */
+  get eye() {
+    const { body } = this
+    return body.isDown ? this.game.player.downEyeHeight : body.isCrouch ? body.crouchEyeHeight : body.eyeHeight
+  }
+
+  /** 會擋路、打得到：在場、站著（倒地的可以跨過去） */
+  get isSolid() {
+    return !!this.state && !this.isHidden && !this.body.isDown
   }
 
   /** 手上燒著的火（聲音用） */

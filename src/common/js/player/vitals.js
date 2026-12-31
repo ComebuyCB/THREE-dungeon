@@ -1,0 +1,117 @@
+/** 玩家的數值（體力 = 畫面上顯示的最大值，消耗的快慢在 firstPersonController.js 的 stamina） */
+export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100 }
+const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）
+const DOWN = { time: 60, rises: 1, health: 0.3, safe: 5 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷
+const REST = { healed: 0.5, down: 0.1 } // 到下一層時：站著的回復幾成；倒著爬過去的只有幾成
+
+/**
+ * 傷害 = 攻擊力 × 100 ÷（100 + 防禦力），最少 1
+ * 防禦 0 = 全額、100 = 一半、300 = 四分之一：防禦再高也不會變成完全打不動，每多一點都有用
+ */
+export function damageOf(attack, defense) {
+  return Math.max(1, Math.round((attack * 100) / (100 + defense)))
+}
+
+/**
+ * Vitals：玩家的生命：站著（up）→ 生命歸零倒地（down，只能爬行）→ 自己念咒語爬起來，或時間到死亡（dead）
+ */
+export class Vitals {
+  constructor(options) {
+    const def = {
+      onHurt: null, // (damage) → 受傷
+      onDown: null, // () → 倒地
+      onRise: null, // () → 爬起來
+      onDie: null, // () → 死亡
+    }
+
+    // 1. merge options
+    Object.keys(def).forEach(k => {
+      if (options?.[k] !== undefined) def[k] = options[k]
+    })
+
+    // 2. assign public config
+    Object.assign(this, def)
+
+    // 4. setup runtime state
+    this.reset()
+  }
+
+  // public
+
+  /** 新的一層：health = 帶過來的生命（沒有 = 全滿）；isUndying = 教學：最少剩 1，不會倒地 */
+  reset(health = null, isUndying = false) {
+    this.health = Math.min(PLAYER.health, health ?? PLAYER.health)
+    this.isUndying = isUndying
+    this.state = 'up'
+    this.safeTime = 0 // 還有幾秒不會受傷
+    this.downTime = 0 // 倒地：還有幾秒死亡
+    this.rises = DOWN.rises // 還可以自己爬起來幾次
+  }
+
+  get isDown() {
+    return this.state === 'down'
+  }
+
+  /** 走到下一層時有多少生命 */
+  get nextHealth() {
+    if (this.state !== 'up') return Math.round(PLAYER.health * REST.down)
+    return Math.min(PLAYER.health, this.health + PLAYER.health * REST.healed)
+  }
+
+  /** 被攻擊；scale = 傷害再乘多少（隊友打到的比較輕）；回傳扣了多少（0 = 沒有受傷） */
+  hurt(attack, scale = 1) {
+    if (this.state !== 'up' || this.safeTime > 0) return 0
+    const damage = Math.max(1, Math.round(damageOf(attack, PLAYER.defense) * scale))
+    this.health = Math.max(this.isUndying ? 1 : 0, this.health - damage)
+    this.safeTime = SAFE_TIME
+    this.onHurt?.(damage)
+    if (!this.health) this._fall()
+    return damage
+  }
+
+  heal(amount) {
+    if (this.state === 'up') this.health = Math.min(PLAYER.health, this.health + amount)
+  }
+
+  /** 測試用（設定面板）：直接改生命；0 = 倒地，倒地時改成大於 0 = 站起來（不算爬起來的次數） */
+  setHealth(health) {
+    if (this.state === 'dead') return
+    this.health = Math.max(this.isUndying ? 1 : 0, health)
+    if (this.isDown && this.health) {
+      this.state = 'up'
+      this.onRise?.()
+    } else if (!this.isDown && !this.health) this._fall()
+  }
+
+  /** 倒地時自己爬起來 */
+  rise() {
+    if (!this.isDown) return
+    this.rises--
+    this.state = 'up'
+    this.health = PLAYER.health * DOWN.health
+    this.safeTime = DOWN.safe
+    this.onRise?.()
+  }
+
+  update(delta) {
+    this.safeTime = Math.max(0, this.safeTime - delta)
+    if (!this.isDown) return
+    this.downTime = Math.max(0, this.downTime - delta)
+    if (!this.downTime) this._die()
+  }
+
+  // internal
+
+  /** 生命歸零：還能自己爬起來 = 倒地；不能（單人就是全部的人都倒了）= 結束 */
+  _fall() {
+    if (!this.rises) return this._die()
+    this.state = 'down'
+    this.downTime = DOWN.time
+    this.onDown?.()
+  }
+
+  _die() {
+    this.state = 'dead'
+    this.onDie?.()
+  }
+}

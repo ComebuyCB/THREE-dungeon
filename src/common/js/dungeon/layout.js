@@ -97,9 +97,10 @@ export function countOpenings(mask) {
  *      兩間貼著的房間，同一邊的門要隔一格；房間同一邊的兩個門通到兩格相鄰的走廊，這兩格走廊之間是牆
  * 出發點（start）= 起點房最下面一排正中間那一塊（背後的南牆是地圖外圈，有一個被堵死的門）
  * entry（起點房背後那道門）：'gate' = 開著的門，走進來之後鐵柵欄關上（entryStairs.js）；'rubble' = 被崩塌的石頭堵死，從倒下的柵欄上站起來
+ * hallStyle（中央大廳）：'tree' = 大樹、'pool' = 大水池；只帶給 dungeonBuilder.js，不影響格局
  * 出口（exit）= 樓梯（1 × 2）接著出口房的那一格（往外的長樓梯從這一格蓋到下一格，isStairsPart）
  * 走廊只留連得到的；死路的走廊大部分拿掉（留下來的也少一格），變成空地；中央大廳每一面的門、起點房旁邊都不會是死路；房間不會是死路（至少 2 個門）
- * @returns {{ size, tileSize, seed, start, exit, center, cells, rooms }}
+ * @returns {{ size, tileSize, seed, start, exit, center, cells, rooms, entry, hallStyle }}
  *   cells 依編號排列（n = j × size + i + 1）：{ i, j, n, mask, type, rotation, x, z, isStart, isCenter, isVoid, isStairsPart, gone, room }；x / z = 圖塊中心的世界座標
  *   room = { id, kind: 'hall' | 'start' | 'exit' | 'stairs' | 'room' | 'corridor', w, h, cells }
  */
@@ -108,7 +109,7 @@ export function generateLayout(options = {}) {
   // 放不下、連不起來：換一組亂數再來（最後一次不限制走廊的長度，一定連得起來）
   for (let attempt = 0; attempt < 40; attempt++) {
     const plan = planLayout(options, createRandom(attempt ? mixSeed(seed, 5000 + attempt) : seed), attempt < 39)
-    if (plan) return { ...assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300)))), entry: options.entry ?? 'rubble' }
+    if (plan) return { ...assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300)))), entry: options.entry ?? 'rubble', hallStyle: options.hallStyle ?? 'tree' }
   }
   return null
 }

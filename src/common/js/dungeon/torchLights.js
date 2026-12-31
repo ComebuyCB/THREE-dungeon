@@ -88,9 +88,9 @@ export class TorchLights {
     this.blueHaloMaterial.opacity = 0.4 * dim
   }
 
-  /** 低、中畫質：固定的火光先算好（lightVolume.js） */
-  setVolume(isOn) {
-    this.lighting.setVolume(isOn)
+  /** 低、中畫質：固定的火光先算好（lightVolume.js）；step = 每格幾公尺，0 = 每個像素即時算 */
+  setVolume(step) {
+    this.lighting.setVolume(step)
   }
 
   /** 每個畫面，畫之前：重算一部分先算好的火光；isAll = 全部算完（載入時） */

@@ -1,12 +1,16 @@
 const SAVES_KEY = 'dungeonMake.saves'
-const VERSION = 1
+const KEY_PREFIX = 'dungeonMake.' // 這個遊戲存在瀏覽器的東西都是這個開頭（存檔、設定、名字、畫質…）
+const VERSION = 2
+export const SLOT_COUNT = 5 // 手動存檔有幾格
+export const LAST = 'last' // 「上次進度」的編號；手動存檔的編號 = 0 ~ 4
 
 /**
- * Saves：存檔（localStorage），可以有很多個；下載成檔案，到別的裝置匯入
- * - 內容 { version, saves: [{ seed, floor, time, isDone }] }：只記種子碼與走到第幾層，讀檔 = 那一層從頭再來
- * - 一個種子碼只有一個存檔：重新開始（換了種子碼）才會多一個
- * - time = 上次開始玩的時間（毫秒）；isDone = 已經通關，只留紀錄、不能再接著玩
- * - 每次寫入前先重讀：同時開兩個分頁也不會蓋掉對方的存檔
+ * Saves：存檔（localStorage）：「上次進度」一個（自動）＋手動存檔 5 格；下載成檔案，到別的裝置匯入
+ * - 內容 { version, last, slots }；一筆 = { seed, floor, time, isDone, health, bag }：只記一層的開頭，讀檔 = 那一層從頭再來
+ * - health = 進這一層時的生命值；bag = { slots, left } 背包每一格的物件種類（空格 = null）；null = 剛開始玩，用預設的
+ * - 上次進度：開始玩、走到下一層時自動更新；手動存檔只能在換層的時候存（跟上次進度一樣的內容）
+ * - time = 存的時間（毫秒）；isDone = 已經通關，不能再接著玩
+ * - 每次寫入前先重讀：同時開兩個分頁也不會蓋掉對方的手動存檔
  */
 export class Saves {
   constructor(options) {
@@ -23,7 +27,8 @@ export class Saves {
     Object.assign(this, def)
 
     // 4. setup runtime state
-    this.list = []
+    this.last = null
+    this.slots = Array(SLOT_COUNT).fill(null)
 
     // 5. init
     this.load()
@@ -33,70 +38,74 @@ export class Saves {
 
   load() {
     try {
-      const text = localStorage.getItem(SAVES_KEY)
-      this.list = text ? parse(text) : []
+      const data = JSON.parse(localStorage.getItem(SAVES_KEY))
+      if (data?.version !== VERSION) return // 沒有存檔、以前的格式：當成空的
+      this.last = clean(data.last)
+      this.slots = this.slots.map((_, k) => clean(data.slots?.[k]))
     } catch {
       // 無痕模式、內容壞了：用目前記得的
     }
   }
 
-  /** 最近玩的（標題的「繼續遊戲」）；沒有 = null */
+  /** 標題的「繼續遊戲」：還能接著玩的上次進度；沒有 = null */
   get latest() {
-    return this.sorted.find(save => this.canPlay(save)) ?? null
+    return this.canPlay(this.last) ? this.last : null
   }
 
-  /** 新的在前面 */
-  get sorted() {
-    return [...this.list].sort((a, b) => b.time - a.time)
+  /** key = LAST 或第幾格 */
+  get(key) {
+    return (key === LAST ? this.last : this.slots[key]) ?? null
   }
 
   canPlay(save) {
-    return !save.isDone && this.hasFloor(save.floor)
+    return !!save && !save.isDone && this.hasFloor(save.floor)
   }
 
-  find(seed) {
-    return this.list.find(save => save.seed === seed) ?? null
+  /** 從 next 開始玩（null = 新的一局）會不會弄丟上次進度：還能玩、不是同一個進度、也沒有手動存起來 */
+  willLose(next) {
+    const { last } = this
+    return this.canPlay(last) && !isSame(last, next) && !this.slots.some(save => isSame(save, last))
   }
 
-  /** 開始玩這個種子碼：有玩到一半的就接著玩，沒有、已經通關 = 從第 1 層開始 */
-  start(seed) {
-    this._change(() => {
-      const before = this.find(seed)
-      const floor = before && this.canPlay(before) ? before.floor : 1
-      this.list = [...this.list.filter(save => save !== before), { seed, floor, time: Date.now(), isDone: false }]
-    })
-    return this.find(seed)
+  /** 更新上次進度；回傳存好的那一筆 */
+  record(save) {
+    this._change(() => (this.last = clean({ ...save, time: Date.now() })))
+    return this.last
   }
 
-  /** 改某一個存檔（values：floor、time、isDone）；回傳改好的，已經被刪掉 = null */
-  update(seed, values) {
-    this._change(() => (this.list = this.list.map(save => (save.seed === seed ? { ...save, ...values } : save))))
-    return this.find(seed)
+  /** 把上次進度存到第 k 格 */
+  keep(k) {
+    this._change(() => (this.slots[k] = this.last))
   }
 
-  remove(seed) {
-    this._change(() => (this.list = this.list.filter(save => save.seed !== seed)))
+  remove(k) {
+    this._change(() => (this.slots[k] = null))
   }
 
-  /** 檔案的內容（list = 要放哪幾個） */
-  toText(list = this.list) {
-    return JSON.stringify({ version: VERSION, saves: list }, null, 2)
-  }
-
-  /** 匯入檔案：跟現有的合併，同一個種子碼留進度比較遠的；回傳新增、更新了幾個。不是存檔就丟出錯誤 */
+  /** 匯入檔案：放進空的格子；回傳 { count, full }：放了幾個、放不下幾個。不是存檔就丟出錯誤 */
   merge(text) {
-    const saves = parse(text)
-    let count = 0
+    const { saves } = JSON.parse(text)
+    if (!Array.isArray(saves)) throw new Error('不是存檔')
+    const result = { count: 0, full: 0 }
     this._change(() => {
-      saves.forEach(save => {
-        const k = this.list.findIndex(other => other.seed === save.seed)
-        if (k >= 0 && progress(save) <= progress(this.list[k])) return
-        if (k >= 0) this.list[k] = save
-        else this.list.push(save)
-        count++
+      saves.map(clean).filter(save => save && !this.slots.some(other => isSame(other, save))).forEach(save => {
+        const k = this.slots.indexOf(null)
+        if (k < 0) return result.full++
+        this.slots[k] = save
+        result.count++
       })
     })
-    return count
+    return result
+  }
+
+  /** 檔案的內容 */
+  static toFile(save) {
+    return JSON.stringify({ version: VERSION, saves: [save] }, null, 2)
+  }
+
+  /** 刪掉這個遊戲存在瀏覽器的全部資料（存檔、設定、名字、畫質…）；同一個網址的其他專案不受影響 */
+  static clearAll() {
+    Object.keys(localStorage).filter(key => key.startsWith(KEY_PREFIX)).forEach(key => localStorage.removeItem(key))
   }
 
   // internal
@@ -105,23 +114,31 @@ export class Saves {
     this.load()
     run()
     try {
-      localStorage.setItem(SAVES_KEY, this.toText())
+      localStorage.setItem(SAVES_KEY, JSON.stringify({ version: VERSION, last: this.last, slots: this.slots }))
     } catch (err) {
       console.warn('存檔寫不進瀏覽器', err)
     }
   }
 }
 
-/** 檔案、localStorage 的文字 → 存檔；不對的項目丟掉，整個格式不對就丟出錯誤 */
-function parse(text) {
-  const { saves } = JSON.parse(text)
-  if (!Array.isArray(saves)) throw new Error('不是存檔')
-  const isCount = value => Number.isSafeInteger(value) && value > 0
-  return saves
-    .filter(save => save && isCount(save.seed) && isCount(save.floor))
-    .map(({ seed, floor, time, isDone }) => ({ seed, floor, time: isCount(time) ? time : 1, isDone: isDone === true }))
+/** 是不是同一個進度（不管什麼時候存的） */
+export function isSame(a, b) {
+  const text = ({ seed, floor, health, bag }) => JSON.stringify([seed, floor, health ?? null, bag ?? null])
+  return !!a && !!b && text(a) === text(b)
 }
 
-function progress({ floor, isDone }) {
-  return isDone ? Infinity : floor
+/** 只留認得的欄位；種子碼、樓層不對 = null */
+function clean(save) {
+  const isCount = value => Number.isSafeInteger(value) && value > 0
+  if (!save || !isCount(save.seed) || !isCount(save.floor)) return null
+  const { seed, floor, time, isDone, health, bag } = save
+  const typeOf = value => (typeof value === 'string' ? value : null)
+  return {
+    seed,
+    floor,
+    time: isCount(time) ? time : 1,
+    isDone: isDone === true,
+    health: isCount(health) ? health : null,
+    bag: Array.isArray(bag?.slots) ? { slots: bag.slots.map(typeOf), left: typeOf(bag.left) } : null,
+  }
 }

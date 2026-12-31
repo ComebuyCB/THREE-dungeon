@@ -8,16 +8,17 @@ import { bookshelfParts, bookPileParts, readingDeskParts } from './library.js'
 
 /**
  * 每種擺設：總共幾款（count）、怎麼做出一款（make(rng, 第幾款)）；propPool.js 用
- * simple = 低畫質怎麼減面（simplify.js）：limit = 每個方向最多幾格、every = 每幾個零件只留一個；null = 不減面
+ * simple = 減面時（isSimple）怎麼減（simplify.js）：limit = 每個方向最多幾格、every = 每幾個零件只留一個；null = 不減面
+ * lite = 減面時改用這個做（亂數一樣 = 同一顆石頭，只是面少）：石頭的稜線對齊過（rocks.js），事後再減面會咬出缺口
  * 款式跟地下城的種子無關，所以看標題時就先做好（main.js 的 _buildProps），走到新的房間才不會頓一下
  */
 export const PROP_KINDS = {
-  rock: { count: 14, make: rng => rockParts(rng, 4), simple: { limit: 8 } },
-  stone: { count: 14, make: rng => rockParts(rng, 3), simple: { limit: 7 } },
+  rock: { count: 14, make: rng => rockParts(rng, 4), lite: rng => rockParts(rng, 3) },
+  stone: { count: 14, make: rng => rockParts(rng, 3), lite: rng => rockParts(rng, 2) },
   pebble: { count: 18, make: rng => rockParts(rng, 1), simple: null },
   boulder: { count: 10, make: boulderParts, simple: null },
-  slab: { count: 6, make: rng => blockParts(rng, true) },
-  block: { count: 6, make: rng => blockParts(rng, false) },
+  slab: { count: 6, make: rng => blockParts(rng, true), lite: rng => blockParts(rng, true, 4) },
+  block: { count: 6, make: rng => blockParts(rng, false), lite: rng => blockParts(rng, false, 4) },
   gravel: { count: 6, make: gravelParts, simple: { every: 2 } },
   bracket: { count: 4, make: bracketParts },
   torch: { count: 4, make: rng => torchParts(rng, true) },

@@ -7,13 +7,13 @@ import { simplify } from './simplify.js'
 
 /**
  * PropPool：擺設的樣板。雕像、墓碑、火把這些零件很多，每次重做太慢，
- * 低畫質（isSimple）用減過面的樣板（simplify.js），物理形狀一樣
+ * 減面時（quality.js 的 isSimple，目前三種畫質都沒開）用減過面的樣板（simplify.js，石頭用 propKinds.js 的 lite），物理形狀一樣
  * 所以每種只做固定幾款（propKinds.js；款式跟地下城的種子無關），放的時候複製一份；重新生成地下城、切換畫質都沿用
  */
 export class PropPool {
   constructor() {
     this.templates = new Map() // '名稱_款式'（減過面的加上 '_simple'）→ 樣板
-    this.isSimple = false // 低畫質：用減過面的樣板
+    this.isSimple = false // 用減過面的樣板
   }
 
   /**
@@ -51,7 +51,11 @@ export class PropPool {
   get(name, variant) {
     const kind = `${name}_${variant}`
     const key = this.isSimple ? `${kind}_simple` : kind
-    if (!this.templates.has(key)) this.templates.set(key, this._create(PROP_KINDS[name].make(createRandom(hash(kind)), variant), this.isSimple && PROP_KINDS[name].simple !== null ? PROP_KINDS[name].simple ?? {} : null))
+    if (!this.templates.has(key)) {
+      const { make, lite, simple = {} } = PROP_KINDS[name]
+      const isLite = this.isSimple && lite
+      this.templates.set(key, this._create((isLite ? lite : make)(createRandom(hash(kind)), variant), this.isSimple && !isLite ? simple : null))
+    }
     return this.templates.get(key)
   }
 

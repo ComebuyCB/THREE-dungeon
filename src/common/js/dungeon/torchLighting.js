@@ -59,13 +59,10 @@ vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
     }
   }
 
-  /** 低、中畫質：火光改用先算好的 3D 貼圖（lightVolume.js） */
-  setVolume(isOn) {
-    if (isOn === this.volume.isOn) return
-    this.volume.isOn = isOn
-    this.volume.uniforms.torchVolumeOn.value = isOn ? 1 : 0
-    if (isOn) this.volume.reset()
-    else this.volume.dispose()
+  /** 低、中畫質：火光改用先算好的 3D 貼圖（lightVolume.js）；step = 每格幾公尺，0 = 不用 */
+  setVolume(step) {
+    if (step === this.volume.step) return
+    this.volume.setStep(step)
     this.isDirty = true
   }
 

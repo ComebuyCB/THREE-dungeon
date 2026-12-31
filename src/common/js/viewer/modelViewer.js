@@ -5,11 +5,17 @@ import { createDungeonMaterials, setMoss } from '../dungeon/textures.js'
 import { createWaterMaterials } from '../dungeon/water.js'
 import { nextFrame } from '../ui/loadingScreen.js'
 import { QUALITY_NAMES } from '../quality.js'
-import { createModelList } from './modelList.js'
+import { createModelList, createPerson } from './modelList.js'
 import { countMap, USAGE_SEED } from './mapUsage.js'
 
 const KEY = 'dungeonMake.viewer' // localStorage：畫質、試調的值、筆記
 const QUALITIES = ['low', 'mid', 'high']
+// 火把光：跟遊戲的 settings 一樣（main.js 的 torch…、ambient…、exposure、surfaceBrightness）
+const TORCH = { color: 0xffa25a, distance: 20, decay: 1.25 }
+const EXPOSURE = { bright: 1.1, torch: 1.4 * 1.5 } // 遊戲的整體亮度 × 牆面亮度
+const AMBIENT = { sky: 0x5d606e, ground: 0x1c1915, intensity: 1.4 }
+const LIGHT = { power: 16, angle: 40, height: 1.6, away: 1 } // 火把光的滑桿：亮度（16 = 遊戲裡的火把）、方向（度，0 = 正前方）、高度、離物件邊緣多遠（公尺）
+const SIZE_NAMES = ['最小', '一般', '最大'] // modelList.js 的 sizes
 const VERDICTS = { less: '面太多', ok: '剛好', more: '面太少' }
 const MOSS = { amount: 0.6, color: 0x4f5f2c, grime: 1 }
 const SIZES = [[0.01, 0xff2a2a], [0.05, 0xffc02a], [0.25, 0x46d070], [1, 0x3a7dff]].map(([size, color]) => [Math.log(size), new THREE.Color(color)]) // 面的大小 → 顏色（viewer.html 的圖例）
@@ -21,9 +27,11 @@ const MATERIAL_NAMES = {
 
 const $ = selector => document.querySelector(selector)
 const number = value => Math.round(value).toLocaleString('en-US')
+const length = meters => (meters < 1 ? `${Number((meters * 100).toFixed(meters < 0.1 ? 1 : 0))} 公分` : `${meters.toFixed(2)} 公尺`)
 
 /**
  * ModelViewer：物件檢視（viewer.html）：一次看一種物件，切換低、中、高畫質，看面數、試調減面
+ * 大小跟遊戲裡一樣（石頭有大有小，可以切換），旁邊站著主角當比例尺
  * 試調的值只在這一頁有用，不會改到遊戲；用「複製」拿出來，再寫回 propKinds.js、quality.js
  */
 class ModelViewer {
@@ -51,6 +59,10 @@ class ModelViewer {
     this.quality = QUALITIES.includes(saved.quality) ? saved.quality : 'high'
     this.tunes = saved.tunes ?? {} // 試調過的：'畫質/物件' → 值
     this.verdicts = saved.verdicts ?? {} // 物件 → less、ok、more
+    this.size = 1 // 會縮放的（石頭）看哪一個：0 最小、1 一般、2 最大
+    this.isPersonOn = saved.isPersonOn ?? true // 旁邊站著主角
+    this.isTorchOn = saved.isTorchOn ?? false // 光源：false = 明亮、true = 火把光
+    this.light = { ...LIGHT, ...saved.light }
     this.sort = 'group'
     this.mode = 'real'
     this.isCompare = false
@@ -70,28 +82,31 @@ class ModelViewer {
     const renderer = (this.renderer = new THREE.WebGLRenderer({ antialias: true }))
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.1
     this.stage.prepend(renderer.domElement)
     this.scene = new THREE.Scene()
     this.scene.background = new THREE.Color(0x2b2724)
     const env = new THREE.PMREMGenerator(renderer)
     this.scene.environment = env.fromScene(new RoomEnvironment(), 0.04).texture
-    this.scene.environmentIntensity = 0.5
     env.dispose()
     const light = (color, intensity, ...at) => {
       const sun = new THREE.DirectionalLight(color, intensity)
       sun.position.set(...at)
-      this.scene.add(sun)
+      return sun
     }
-    light(0xffe2bc, 4, 3, 5, 4)
-    light(0x9fc0ff, 1.6, -4, 3, -3)
-    this.scene.add(new THREE.HemisphereLight(0xcfd8e8, 0x4a3f34, 1.6))
+    // 兩組光源，一次只開一組（_applyLight）
+    this.bright = new THREE.Group().add(light(0xffe2bc, 4, 3, 5, 4), light(0x9fc0ff, 1.6, -4, 3, -3), new THREE.HemisphereLight(0xcfd8e8, 0x4a3f34, 1.6))
+    this.dark = new THREE.Group()
+    this.torch = new THREE.PointLight(TORCH.color, LIGHT.power, TORCH.distance, TORCH.decay)
+    this.torch.add(new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffc27a, toneMapped: false }))) // 看得到光在哪
+    this.dark.add(this.torch, new THREE.HemisphereLight(AMBIENT.sky, AMBIENT.ground, AMBIENT.intensity))
+    this.scene.add(this.bright, this.dark)
     this.root = new THREE.Group()
     this.scene.add(this.root)
     this.camera = new THREE.PerspectiveCamera(35, 1, 0.005, 200)
     this.controls = new OrbitControls(this.camera, renderer.domElement)
     this.controls.enableDamping = true
     this.controls.autoRotateSpeed = 1.5
+    this.controls.zoomToCursor = true // 主角旁邊的小石子：滑鼠指著它滾輪就能靠近看
 
     const { materials, draw } = createDungeonMaterials(renderer)
     this.materials = { ...materials, ...createWaterMaterials() }
@@ -99,6 +114,8 @@ class ModelViewer {
     this.density = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })
     this.wire = new THREE.MeshBasicMaterial({ color: 0x35e0ff, wireframe: true, transparent: true, opacity: 0.4, toneMapped: false })
     this.list = createModelList(this.materials)
+    this.person = createPerson()
+    this.scene.add(this.person)
     this.index = Math.max(0, this.list.findIndex(entry => entry.id === decodeURIComponent(location.hash.slice(1))))
 
     this.bindEvents()
@@ -126,6 +143,18 @@ class ModelViewer {
     })
     tabs('.js-quality', value => this.setQuality(value))
     tabs('.js-mode', value => this.setMode(value))
+    tabs('.js-light', value => this.setLight(value === 'torch'))
+    $('.js-light-tune').addEventListener('input', e => {
+      this.light[e.target.dataset.key] = Number(e.target.value)
+      this._save()
+      this._applyLight()
+    })
+    $('.js-light-reset').addEventListener('click', () => {
+      this.light = { ...LIGHT }
+      this._save()
+      this._applyLight()
+    })
+    tabs('.js-scale', value => this.setSize(Number(value)))
     tabs('.js-sort', value => {
       this.sort = value
       this.renderList()
@@ -147,6 +176,7 @@ class ModelViewer {
     $('.js-variant-prev').addEventListener('click', () => this.stepVariant(-1))
     $('.js-variant-next').addEventListener('click', () => this.stepVariant(1))
     $('.js-compare').addEventListener('change', e => this.setCompare(e.target.checked))
+    $('.js-person').addEventListener('change', e => this.setPerson(e.target.checked))
     $('.js-turn').addEventListener('change', e => (this.controls.autoRotate = e.target.checked))
     $('.js-tune').addEventListener('input', e => this._tune(e.target))
     $('.js-tune-reset').addEventListener('click', () => {
@@ -170,6 +200,9 @@ class ModelViewer {
         Digit2: () => this.setQuality('mid'),
         Digit3: () => this.setQuality('high'),
         KeyW: () => this.setMode(this.mode === 'wire' ? 'real' : 'wire'),
+        KeyS: () => this.entry.sizes && this.setSize((this.size + 1) % SIZE_NAMES.length),
+        KeyL: () => this.setLight(!this.isTorchOn),
+        KeyP: () => this.setPerson(!this.isPersonOn),
         KeyC: () => this.setCompare(!this.isCompare),
       }[e.code]
       if (!run) return
@@ -215,6 +248,26 @@ class ModelViewer {
     this._scanList()
   }
 
+  /** 換大小：鏡頭不動，才看得出差多少 */
+  setSize(size) {
+    this.size = size
+    this.show()
+  }
+
+  setPerson(isPersonOn) {
+    this.isPersonOn = isPersonOn
+    this._save()
+    this.show(true)
+  }
+
+  /** 換光源：明亮（看清楚形狀）、火把光（跟遊戲裡一樣暗） */
+  setLight(isTorchOn) {
+    this.isTorchOn = isTorchOn
+    this._save()
+    this._applyLight()
+    this.renderTabs()
+  }
+
   setMode(mode) {
     this.mode = mode
     this._applyMode()
@@ -255,7 +308,9 @@ class ModelViewer {
       this.root.add(item.group)
     })
     this.root.updateMatrixWorld(true)
-    this._grid(gap * list.length)
+    this._placePerson()
+    this._applyLight()
+    this._grid(this._bounds().getSize(new THREE.Vector3()).x)
     this._applyMode()
     if (isFit) this._fit()
     this.labels.replaceChildren(...(this.isCompare ? this.shown.map(({ quality }) => create('span', quality === this.quality ? 'is_current' : '', `${QUALITY_NAMES[quality]}　${number(this._statsOf(entry, this.variant, quality).faces)} 面`)) : []))
@@ -268,6 +323,11 @@ class ModelViewer {
     press('.js-quality', this.quality)
     press('.js-mode', this.mode)
     press('.js-sort', this.sort)
+    press('.js-light', this.isTorchOn ? 'torch' : 'bright')
+    $('.js-light-panel').hidden = !this.isTorchOn
+    press('.js-scale', String(this.size))
+    $('.js-scale').hidden = !this.entry.sizes
+    $('.js-person').checked = this.isPersonOn
     press('.js-verdict', this.verdicts[this.entry.id])
     $('.js-legend').hidden = this.mode !== 'density'
   }
@@ -315,10 +375,16 @@ class ModelViewer {
       row('跟高比', s => `${Math.round((s.faces / stats.high.faces) * 100)}%`),
       row('頂點', s => number(s.vertices)),
       row('網格', s => s.meshes),
-      row('大小', s => `${number(s.bytes / 1024)} KB`),
+      row('記憶體', s => `${number(s.bytes / 1024)} KB`),
     )
     const now = stats[quality]
-    $('.js-size').textContent = `寬 ${now.size.x.toFixed(2)} × 高 ${now.size.y.toFixed(2)} × 深 ${now.size.z.toFixed(2)} 公尺。${entry.note ?? ''}`
+    const sizeText = scale => ['x', 'y', 'z'].map(axis => length(now.size[axis] * scale)).join(' × ')
+    $('.js-size').textContent = [
+      `遊戲裡的大小（寬 × 高 × 深）：${sizeText(this._scaleOf(entry))}。`,
+      entry.sizes && `這種東西有大有小，寬從 ${length(now.size.x * entry.sizes[0])}到 ${length(now.size.x * entry.sizes[2])}，現在看的是「${SIZE_NAMES[this.size]}」。`,
+      entry.lift < 1 && '下面有一部分埋在地下。',
+      entry.note,
+    ].filter(Boolean).join('')
 
     // 每種材質
     const parts = Object.entries(now.parts).sort((a, b) => b[1] - a[1])
@@ -341,6 +407,11 @@ class ModelViewer {
     if (this.sort === 'group') return this.list
     const faces = entry => this.stats.get(this._statsKey(entry, 0, this.quality))?.faces ?? 0
     return [...this.list].sort((a, b) => faces(b) - faces(a))
+  }
+
+  /** 遊戲裡縮放幾倍 */
+  _scaleOf(entry) {
+    return entry.sizes?.[this.size] ?? 1
   }
 
   _tuneKey(entry = this.entry, quality = this.quality) {
@@ -392,7 +463,9 @@ class ModelViewer {
     })
     group.updateMatrixWorld(true)
     const box = new THREE.Box3().setFromObject(group)
-    if (entry.isLifted) group.position.y -= box.min.y
+    const scale = this._scaleOf(entry) // 數值（measure）記的是還沒縮放的，換大小不用重算
+    group.scale.multiplyScalar(scale)
+    if (entry.lift) group.position.y -= box.min.y * scale * entry.lift
     const key = this._statsKey(entry, variant, quality)
     if (!this.stats.has(key)) this.stats.set(key, measure(group, box))
     return group
@@ -409,8 +482,43 @@ class ModelViewer {
     })
   }
 
-  _fit() {
+  /** 主角站在物件左邊；正在看主角自己就不用 */
+  _placePerson() {
+    const { person } = this
+    person.visible = this.isPersonOn && this.entry.id !== 'explorer'
+    person.position.x = 0
+    const half = new THREE.Box3().setFromObject(person).max.x
+    person.position.x = new THREE.Box3().setFromObject(this.root).min.x - half - 0.2
+  }
+
+  /** 開關兩組光源，把火把光擺到滑桿的位置（繞著物件轉） */
+  _applyLight() {
+    const { isTorchOn, torch, light } = this
+    this.bright.visible = !isTorchOn
+    this.dark.visible = isTorchOn
+    this.renderer.toneMappingExposure = EXPOSURE[isTorchOn ? 'torch' : 'bright']
+    this.scene.environmentIntensity = isTorchOn ? 0 : 0.5 // 遊戲裡沒有環境反射
     const box = new THREE.Box3().setFromObject(this.root)
+    const center = box.getCenter(new THREE.Vector3())
+    const far = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) / 2 + light.away
+    const angle = THREE.MathUtils.degToRad(light.angle)
+    torch.intensity = light.power
+    torch.position.set(center.x + Math.sin(angle) * far, light.height, center.z + Math.cos(angle) * far)
+    $('.js-light-tune').querySelectorAll('input').forEach(input => {
+      const { key, unit } = input.dataset
+      input.value = light[key]
+      input.nextElementSibling.textContent = `${light[key]}${unit}`
+    })
+  }
+
+  /** 畫面上全部的東西的範圍 */
+  _bounds() {
+    const box = new THREE.Box3().setFromObject(this.root)
+    return this.person.visible ? box.union(new THREE.Box3().setFromObject(this.person)) : box
+  }
+
+  _fit() {
+    const box = this._bounds()
     const { center, radius } = box.getBoundingSphere(new THREE.Sphere())
     const size = box.getSize(new THREE.Vector3())
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2))
@@ -429,6 +537,7 @@ class ModelViewer {
     this.grid = new THREE.GridHelper(count * step, count, 0x7a6a55, 0x443c34)
     this.grid.position.y = -0.001
     this.scene.add(this.grid)
+    $('.js-grid').textContent = `地上一格 ${step < 1 ? '10 公分' : '1 公尺'}`
   }
 
   _applyMode() {
@@ -467,7 +576,7 @@ class ModelViewer {
     const base = entry.base(quality)
     const values = this._values(entry, quality)
     $('.js-tune-title').textContent = `${QUALITY_NAMES[quality]}畫質的設定`
-    $('.js-tune-note').textContent = !entry.tunes.length ? '這個物件沒有畫質設定，三種畫質都一樣。要改面數得改模型的程式。' : '拉動看看效果，不會改到遊戲。'
+    $('.js-tune-note').textContent = !entry.tunes.length ? '這個物件沒有畫質設定，三種畫質都一樣。要改面數得改模型的程式。' : `${entry.usage?.prop ? '減面只能把面變少：關掉減面就是原始模型，已經是最精細的，要更精細得改模型的程式。' : ''}拉動看看效果，不會改到遊戲。`
     $('.js-tune-reset').hidden = !entry.tunes.length
     $('.js-tune-reset').disabled = !this.tunes[this._tuneKey()]
     const box = $('.js-tune')
@@ -615,7 +724,7 @@ class ModelViewer {
 
   _save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ quality: this.quality, tunes: this.tunes, verdicts: this.verdicts }))
+      localStorage.setItem(KEY, JSON.stringify({ quality: this.quality, tunes: this.tunes, verdicts: this.verdicts, isPersonOn: this.isPersonOn, isTorchOn: this.isTorchOn, light: this.light }))
     } catch {
       // 無痕模式等存不了：這次還是可以用
     }

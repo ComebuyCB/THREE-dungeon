@@ -19,9 +19,10 @@ import { bottleRadius } from '../items/itemTypes.js'
 const VIEW = { back: 2.4, up: 0.3, side: 0.55, margin: 0.25 } // 鏡頭在眼睛後面多遠、高多少、往右多少；碰到牆時離牆多少
 // 手上物件的位置：右肩往前下方 base（鏡頭座標：x 右、y 上、-z 前）；第一人稱拿法的變化（揮、丟、喝）放大 scale 倍加上去
 const HOLD = { base: [0.04, -0.27, -0.33], scale: 1.5 }
-const EYE = 0.128 // 眼睛在頭的關節上面多高（explorer.js 的眼珠）
+export const EYE = 0.128 // 眼睛在頭的關節上面多高（explorer.js 的眼珠）
 const CROUCH = { lean: 0.5, torso: 0.62, foot: 0.06, max: 0.62 } // 蹲下：上半身往前彎多少（弧度）、髖到眼睛多長（算彎腰低了多少）、腳在髖前面多少、髖最多降多少（公尺，縮放前）
 const ANKLE = BODY.hips - BODY.thigh - BODY.shin // 站直時腳踝離地多高
+const PRONE = { back: 1.4, up: 0.2, arm: 2.5, reach: 0.5, elbow: 1, knee: 0.9, surge: 0.1 } // 倒地爬行：腳在頭後面多遠、身體離地多高（公尺，縮放前）、手臂往頭上伸多少、左右手輪流多往前伸多少、拉的時候手肘與膝蓋彎多少（弧度）、身體前後擺多少
 const FIRST = { forward: 0.17, down: 0.36, up: 0.11, shrug: 0.3 } // 第一人稱：鏡頭在頭（關節）前面多遠（平視、低頭 = 脖子往前探，越過胸口看得到腳）、上面多高（身體縮放前）；肩膀最多往前送多遠
 /**
  * 每種物件的握點（物件自己的座標）：at = 柄的中心、axis = 柄的方向（拇指那一側朝 +axis）、r = 柄的半徑；
@@ -41,6 +42,8 @@ const GRIP = {
   magicBook: { at: [0.12, 0, 0.03], axis: [0, 0, -1], r: 0.033, normal: [-1, 0, 0] },
   slimeCore: { at: [0, 0, 0], axis: [0, 1, 0], r: 0.14, radiusAt: t => Math.sqrt(Math.max(0, 0.14 ** 2 - t * t)) },
 }
+// 空手的右拳（掌心離鏡頭：x 右、y 上、z 前後，公尺）：rest = 平常舉在右下角，punch = 打出去
+const FIST = { rest: [0.23, -0.23, -0.48], punch: [0.06, -0.13, -0.66], turn: [0.8, 1.45], out: 0.35, back: 0.45 } // turn = 拳頭轉多少（弧度：0 = 拇指朝上、π/2 = 掌心朝下）；out、back = 揮擊的幾成時打到底、開始收回來
 const DEFAULT_GRIP = { at: [0, 0, 0], axis: [0, 1, 0], r: 0.04 }
 const PALM = { half: 0.015, center: 0.045, grip: 0.08 } // 手掌一半的厚度、手掌中心離手腕多遠、握東西時柄貼在掌心哪裡（靠近指根，手指才包得住）
 const THUMB_LEAN = 0.35 // 握東西時拇指往上（拇指那一側）斜多少（弧度）
@@ -65,11 +68,14 @@ export class Avatar {
     this.applyLight?.(materials)
     this.materials = materials
     this.model = root
+    this.model.rotation.order = 'YXZ' // 倒地：先轉方向再趴下
     this.joints = joints
     this.model.visible = false
     this.scene.add(root)
 
     this.isOn = false // 第三人稱
+    this.isFistUp = false // 空手時右拳舉在畫面右下角（遊戲中才舉，main.js）
+    this.fist = 0 // 右拳舉起來多少
     this.isFirstBody = true // 第一人稱也畫身體（設定）
     this.view = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() }
     this.phase = 0 // 步伐（弧度）：左腳往前 = sin > 0
@@ -77,6 +83,8 @@ export class Avatar {
     this.move = 0 // 0 = 站著、1 = 走著（平順地換過去）
     this.run = 0 // 0 = 走、1 = 跑
     this.crouch = 0
+    this.prone = 0 // 倒地（趴著）
+    this.crawl = 0 // 正在爬（手腳在動）
     this.air = 0 // 在空中
     this.bodyYaw = 0
     this.gripWeight = { right: 0, left: 0 } // 手有多少在握東西（平順地換過去）
@@ -104,7 +112,7 @@ export class Avatar {
 
   /** 第一人稱看到自己的身體（沒有第三人稱、沒有自由視角） */
   get isFirst() {
-    return this.isFirstBody && !this.isShown && !this.player.isNoclip
+    return this.isFirstBody && !this.isShown && !this.player.isNoclip && !this.player.isDown // 倒地：眼睛貼著地面，看不到自己的身體
   }
 
   /** 畫得到人物：第三人稱，或自由視角（P）時留在原地給自己看 */
@@ -136,9 +144,12 @@ export class Avatar {
     if (isFirst) this._placeFirst()
     this._grip('right', this.itemManager.held, delta)
     this._grip('left', this.itemManager.offhand, delta)
-    if (!this.itemManager.held) {
+    if (this.itemManager.held) this.fist = 0
+    else {
+      this._fistArm(delta)
       this._castArm()
       this._followArm()
+      if (this.itemManager.carrying) this._carryArms()
     }
   }
 
@@ -198,11 +209,13 @@ export class Avatar {
     const isBack = along < -0.35
     this.move = damp(this.move, smoothstep(speed, 0.05, 0.7), 10, delta)
     this.run = damp(this.run, smoothstep(speed, player.walkSpeed * 1.1, player.runSpeed * 0.95), 6, delta)
-    this.crouch = damp(this.crouch, player.isCrouch ? 1 : 0, 10, delta)
+    this.crouch = damp(this.crouch, player.isCrouch && !player.isDown ? 1 : 0, 10, delta)
+    this.prone = damp(this.prone, player.isDown ? 1 : 0, 6, delta)
     this.air = damp(this.air, player.isAirborne ? 1 : 0, 12, delta)
     // 步伐跟著腳步聲（firstPersonController.js 的 bobPhase：每個週期一步，依各姿勢的「每秒步數」）；動畫一個循環 = 左右各一步
     const steps = player.bobPhase ?? 0
     this.phase += ((isBack ? -1 : 1) * (steps - (this._steps ?? steps))) / 2
+    this.crawl = damp(this.crawl, player.isDown && steps !== this._steps ? 1 : 0, 6, delta)
     this._steps = steps
     const { move, run, crouch, air } = this
     const p = this.phase
@@ -211,7 +224,8 @@ export class Avatar {
     const turn = !isBack && speed > 0.25 ? THREE.MathUtils.clamp(Math.atan2(-side, Math.max(along, 0.2)), -1.05, 1.05) : 0
     this.bodyYaw = damp(this.bodyYaw, turn, 8, delta)
     this.model.position.copy(player.position)
-    this.model.rotation.y = player.yaw + Math.PI + this.bodyYaw // 模型面向 +z、玩家 yaw 0 = 看 -z
+    this.model.rotation.set((this.prone * Math.PI) / 2, player.yaw + Math.PI + this.bodyYaw, 0) // 模型面向 +z、玩家 yaw 0 = 看 -z
+    this.model.position.addScaledVector(forward, (Math.sin(steps) * PRONE.surge * this.crawl - PRONE.back) * this.prone * this.model.scale.x).y += PRONE.up * this.prone * this.model.scale.x
 
     // 髖：上下起伏、左右扭；蹲下
     const amp = THREE.MathUtils.lerp(0.42, 0.78, run) * (1 - crouch * 0.4) * move
@@ -258,8 +272,60 @@ export class Avatar {
       j[`${name}Hand`].scale.setScalar(1)
       j[`${name}Fingers`].rotation.set(0.25 + run * 0.9, 0, 0)
       j[`${name}Thumb`].rotation.set(0.3 + run * 0.5, 0, -s * 0.5)
+      if (this.prone < 0.01) return
+      // 趴著爬：這隻手往前伸直，另一隻彎著手肘往後拉；同一邊的反側膝蓋往前收
+      const { lerp } = THREE.MathUtils
+      const pull = (1 - swing) * 0.5 * this.crawl
+      j[`${name}Arm`].rotation.x = lerp(j[`${name}Arm`].rotation.x, -PRONE.arm - swing * PRONE.reach * this.crawl, this.prone)
+      j[`${name}Fore`].rotation.x = lerp(j[`${name}Fore`].rotation.x, -0.15 - pull * PRONE.elbow, this.prone)
+      j[`${name}Leg`].rotation.x = lerp(j[`${name}Leg`].rotation.x, -pull * PRONE.knee * 0.35, this.prone)
+      j[`${name}Shin`].rotation.x = lerp(j[`${name}Shin`].rotation.x, pull * PRONE.knee, this.prone)
     })
+    // 趴著：抬頭看前面
+    j.neck.rotation.x -= this.prone * 0.5
+    j.head.rotation.x -= this.prone * 0.5
+  }
 
+  /** 空手：第一人稱右拳舉在畫面右下角；左鍵 = 往準心打出去、邊打邊轉成掌心朝下（第三人稱只有出拳時舉起來） */
+  _fistArm(delta) {
+    const { swing, carrying, isDown } = this.itemManager
+    const isUp = !carrying && !isDown && (swing || (this.isFirst && this.isFistUp))
+    this.fist = THREE.MathUtils.damp(this.fist, isUp ? 1 : 0, swing ? 30 : 8, delta)
+    const weight = this.fist * (1 - this.castHand.lift)
+    if (weight < 0.01) return
+    const { joints } = this
+    const { lerp, smoothstep } = THREE.MathUtils
+    const k = this.model.scale.x
+    const t = swing ? swing.time / swing.length : 1
+    const out = t < FIST.out ? Math.sin((t / FIST.out) * (Math.PI / 2)) : 1 - smoothstep(t, FIST.back, 1)
+    const frame = this.isFirst ? this.camera.quaternion : new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, this.body.yaw)
+    const axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(frame)
+    const at = FIST.rest.map((v, n) => lerp(v, FIST.punch[n], out))
+    at[1] += Math.sin(this.phase * 2) * 0.008 * this.move // 走路時輕輕晃
+    const palm = this.isFirst ? axis(...at).add(this.camera.position) : joints.rightArm.getWorldPosition(new THREE.Vector3()).add(axis(at[0] - 0.24, at[1] + 0.12, at[2] + 0.1))
+    // y = 往手腕（拳頭朝前）；邊打邊轉成掌心朝下
+    const roll = lerp(...FIST.turn, out)
+    const thumb = axis(-Math.sin(roll), Math.cos(roll), 0)
+    const back = axis(0, 0, 1)
+    const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(thumb, back, new THREE.Vector3().crossVectors(thumb, back)))
+    const wrist = palm.clone().addScaledVector(back, PALM.center * k)
+    if (this.isFirst) this._reach('right', wrist)
+    solveArm(joints, 'right', wrist, axis(1, -1.4, 0), weight)
+    setWorldQuaternion(joints.rightHand, turn, weight)
+    // 握緊拳頭
+    joints.rightFingers.rotation.x *= 1 - weight
+    clenchDigits(joints.rightHand, joints.rightThumb, weight)
+    joints.rightHand.updateMatrixWorld(true)
+  }
+
+  /** 搬東西：兩手往前抱住兩側 */
+  _carryArms() {
+    const { joints } = this
+    ;[['left', 1], ['right', -1]].forEach(([name, s]) => {
+      joints[`${name}Arm`].rotation.set(-0.7, 0, s * 0.42)
+      joints[`${name}Fore`].rotation.set(-0.75, 0, -s * 0.2)
+      joints[`${name}Arm`].updateMatrixWorld(true)
+    })
   }
 
   /**
@@ -401,6 +467,18 @@ function setDigits(hand, weight) {
   const { fingers, thumb } = hand.userData.digits
   fingers.forEach(({ bends }) => bends.forEach(bend => (bend.gripWeight = weight)))
   thumb.tip.gripWeight = weight
+}
+
+/** 右手握拳：四指每一節彎到底，拇指橫過來壓在手指前面（手的座標：x = 拇指那一側、-y = 指尖、-z = 掌心） */
+function clenchDigits(hand, thumb, weight) {
+  const { fingers, thumb: { tip } } = hand.userData.digits
+  setDigits(hand, weight)
+  fingers.forEach(({ bends }) => bends.forEach((bend, n) => (bend.grip = [1.5, 1.7, 1.2][n])))
+  tip.grip = 0.75
+  const y = new THREE.Vector3(0.2, 0.62, 0.76).normalize() // 指尖的反方向
+  const x = new THREE.Vector3().crossVectors(y, new THREE.Vector3(0.75, 0.3, -0.6)).normalize() // 指甲朝外（拇指那一側、前面）
+  const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)))
+  thumb.quaternion.slerp(turn, weight)
 }
 
 /**

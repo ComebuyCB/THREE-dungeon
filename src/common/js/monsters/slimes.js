@@ -4,6 +4,7 @@ import { onSlope, onRect } from '../player/firstPersonController.js'
 import { slimeOutline } from '../items/targetOutline.js'
 import { SoilSpill } from '../items/soilSpill.js'
 import { ITEM_TYPES, SLIME_CORE } from '../items/itemTypes.js'
+import { damageOf } from '../player/vitals.js'
 
 /**
  * 生怪的規則（main.js 的倒數計時剩 startAt 秒以下才開始）
@@ -13,6 +14,12 @@ import { ITEM_TYPES, SLIME_CORE } from '../items/itemTypes.js'
  * - 每 cooldown 秒生一隻（從開始竄出算）
  */
 export const SPAWN = { startAt: 7 * 60, dark: 0.05, minDistance: 20, floor: 2, cooldown: 60, failCooldown: 30, rise: 6, sink: 1, melt: 4, tries: 14, every: 0.5 }
+export const STATS = { health: 500, attack: 10, defense: 10, hops: 2 } // hops = 每跳幾下（落地的「啵」）攻擊一次
+const TOUCH = 0.08 // 追到離玩家身體多近就停下來（公尺）；這個距離內就會攻擊
+const HURT_TIME = 0.25 // 被打到：縮一下幾秒
+const KNOCK = { speed: 3.2, decay: 8 } // 被打到往後退：一開始多快（公尺 / 秒）、每秒慢下來的快慢；總共退 speed ÷ decay = 0.4 m（一直揮擊就碰不到玩家：可以無傷打怪）
+const STONE = { hit: 0.3, reach: 2.4, front: 0.7, up: 0.5, gap: 0.12 } // 土壤碰到身體外多近就變成石頭；多近搬得起來；搬著時在玩家前面多遠、眼睛高度的幾成；放下時跟玩家隔多遠（公尺）
+const STRIKE = { angle: 0.9, up: 0.5 } // 揮擊打得到：左右偏多少以內（弧度）、不能抬頭看太高
 const SLOPE_STEP = 0.4 // 斜坡邊緣比腳下高出這麼多就爬不上去（公尺，跟玩家一樣）
 const SIZE = { r: 0.48, h: 0.62 } // 史萊姆：跟寶箱差不多大（寬約 1 m、高約 0.6 m）
 // 灑出去（聖水、土壤）：從手上往前拋，掉到地上停住、淡掉；聖水的水滴碰到史萊姆附近（hit 公尺內）就有效
@@ -22,7 +29,7 @@ const POUR = {
   lifeSoil: { count: 110, isSoil: true, time: 0.5, spread: 1.7 }, // 一粒一粒的土（soilSpill.js，每一條拋物線好幾粒），比水散、倒得久一點
 }
 const HOP = 0.62 // 跳一下幾秒（壓扁 → 彈起來）
-const NEAR = 1.6 // 離玩家這麼近就停下來（公尺）
+const NEAR = 1.6 // 離玩家這麼近，不用看就知道玩家在旁邊（公尺）
 const DIRS_OF = cell => DIRS.filter(d => cell.mask & d.bit) // 這個圖塊有洞口的那幾邊
 const DIR_VEC = new THREE.Vector3()
 const HEAR = 16 // 跳的聲音最遠聽得到幾公尺（沿著能走的路）
@@ -38,7 +45,9 @@ const SENSE = { walk: 10, run: 20 } // 聽得到腳步：走路 10 m、跑步 20
 /**
  * Slimes：可愛的史萊姆（綠色半透明、大眼睛），會慢慢跳向玩家（速度 = 蹲走）
  * 走法：導航網格（navigation.js，Recast）的最短路徑，會繞開牆角、擺設；還沒生成好時用 dungeon.soundPath 沿路的洞口
- * 被聖水融化（死掉）：裡面的核掉出來，變成物件「史萊姆核心」；變亮縮回地板的不算
+ * 戰鬥：碰到玩家就攻擊（onBite）；被揮擊打到扣生命，歸零就融化。會擋路，玩家走過來會被慢慢推開（bodies）
+ * 被土壤撒到：整隻變成石頭（stone），永遠不能動，當成擋路的石頭（stones，站得上去）；還是可以攻擊、灑聖水，也可以搬到別的地方（target.carry）
+ * 被聖水融化、打死：裡面的核掉出來，變成物件「史萊姆核心」；變亮縮回地板的不算
  * 碰到別的東西（別隻史萊姆、地上的物件）就推開、斜著繞過去
  */
 export class Slimes {
@@ -55,7 +64,8 @@ export class Slimes {
       sounds: null, // ItemSounds：squish（跳一下落地的聲音）
       items: null, // ItemManager：bottlesNear、swallow、spitOut、destroy（吞地上的瓶子）
       canSee: null, // (from, to) → 中間沒有牆擋住
-      onCleanse: null, // () → 有一隻被聖水消滅（教學用）
+      onCleanse: null, // () → 有一隻被消滅（教學用）
+      onBite: null, // (attack) → 碰到玩家、攻擊
     }
 
     // 1. merge options
@@ -72,6 +82,7 @@ export class Slimes {
     this.scene.add(this.group)
     this.materials = {
       body: new THREE.MeshStandardMaterial({ color: 0x62d46e, emissive: 0x0c3a14, roughness: 0.18, metalness: 0, transparent: true, opacity: 0.82 }),
+      stone: new THREE.MeshStandardMaterial({ color: 0x8a5f38, emissive: 0x120a04, roughness: 0.95, metalness: 0, transparent: true, opacity: 0.86 }), // 變成石頭的身體
       core: new THREE.MeshStandardMaterial(SLIME_CORE),
       eye: new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.2 }),
       shine: new THREE.MeshBasicMaterial({ color: 0xffffff }),
@@ -85,7 +96,8 @@ export class Slimes {
 
     // 4. runtime state
     this.isShownOnMap = true // 測試：小地圖顯示史萊姆
-    this.list = [] // { mesh, body, x, z, state: 'rise' | 'sink' | 'live', time, check, yaw, hop, path, pathTime }
+    this._squash = new THREE.Vector3()
+    this.list = [] // { mesh, body, x, z, state: 'rise' | 'sink' | 'live' | 'splashed' | 'melt' | 'stone' | 'carried', health, time, check, yaw, hop, path, pathTime }
     this.reset()
   }
 
@@ -112,9 +124,10 @@ export class Slimes {
    * 每個畫面
    * @param {number} delta
    * @param {{ isActive: boolean, timeLeft: number, canSpawn: boolean, isVisible: (cell) => boolean }} state
-   *   isActive = 遊戲進行中（暫停、逃生後不動）；canSpawn = 這張地圖會生怪（教學沒有）
+   *   isActive = 遊戲進行中（暫停、逃生後不動）；isIgnored = 玩家倒地了：不追、不攻擊；canSpawn = 這張地圖會生怪（教學沒有）
    */
-  update(delta, { isActive, timeLeft, canSpawn, isVisible }) {
+  update(delta, { isActive, isIgnored = false, timeLeft, canSpawn, isVisible }) {
+    this.isIgnored = isIgnored
     this.list.forEach(slime => {
       const cell = this.dungeon.getCell(slime.x, slime.z)
       slime.mesh.visible = !cell || isVisible(cell)
@@ -123,6 +136,7 @@ export class Slimes {
     this.list = this.list.filter(slime => {
       const isAlive = this._updateSlime(slime, delta)
       slime.mesh.scale.multiplyScalar(slime.size) // 動畫的伸縮 × 消化後變大的倍數
+      this._flinch(slime, delta)
       return isAlive
     })
     this.splashes = this.splashes.filter(splash => splash instanceof SoilSpill ? this._updateSoil(splash, delta) : this._updateSplash(splash, delta))
@@ -137,7 +151,7 @@ export class Slimes {
     if (!this.dungeon.isComplete) return // 遠處的房間還在產生
     const { size, tileSize } = this.dungeon.layout
     const most = Math.round((size * tileSize) / 10) // 整張地圖最多幾隻：地圖一邊每 10 m 一隻（120 m = 12 隻）
-    if (this.list.length >= most) {
+    if (this.list.filter(slime => !isStone(slime)).length >= most) {
       this.status = `已達上限 ${most} 隻`
       return
     }
@@ -172,7 +186,7 @@ export class Slimes {
     const at = new THREE.Vector3()
     const soil = new SoilSpill(this.soilMaterial, [{ at, vel: new THREE.Vector3(1, 0, 0), time: 0, start: at, wall: 1 }], null)
     const drops = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3)), this.dropMaterial)
-    return [createSlime(this.geometries, this.materials), soil.points, drops]
+    return [createSlime(this.geometries, this.materials), new THREE.Mesh(this.geometries.body, this.materials.stone), soil.points, drops]
   }
 
   /** 一隻只拿來看的（標題畫面 ui/titleScene.js）：不會動、不算在 list 裡 */
@@ -213,10 +227,48 @@ export class Slimes {
 
   /** 準心對到史萊姆時顯示名字：拿著聖水瓶 = 亮起來（對牠有效），其他 = 淡淡的名字（isPassive） */
   getTargets(held) {
-    return this.list.filter(slime => slime.state === 'live' || slime.state === 'rise').map(slime => {
-      slime.target.isPassive = held !== 'holyWater'
+    return this.list.filter(canHit).map(slime => {
+      slime.target.isPassive = held !== 'holyWater' && slime.state !== 'stone'
+      slime.target.name = `${slime.state === 'stone' ? '石頭史萊姆' : '史萊姆'}（${slime.health} / ${STATS.health}）`
       return slime.target
     })
+  }
+
+  /** 會擋路、推得動的（玩家的碰撞用）：活的 */
+  get bodies() {
+    return this.list.filter(slime => slime.state === 'live').map(slime => ({
+      x: slime.x,
+      z: slime.z,
+      r: SIZE.r * slime.size,
+      top: slime.mesh.position.y + SIZE.h * slime.size,
+      push: (nx, nz, distance) => this._shove(slime, nx, nz, distance),
+    }))
+  }
+
+  /** 推不動的（玩家的碰撞用）：變成石頭的，跟擺設一樣站得上去 */
+  get stones() {
+    return this.list.filter(slime => slime.state === 'stone').map(slime => slime.collider)
+  }
+
+  /** 玩家揮擊：打前面最近的一隻；回傳 { distance, surface }，沒打到 = null */
+  strike(origin, forward, reach, attack) {
+    const facing = Math.atan2(forward.x, forward.z)
+    const near = this.list.filter(canHit).map(slime => {
+      const [dx, dz] = [slime.x - origin.x, slime.z - origin.z]
+      const off = Math.atan2(dx, dz) - facing
+      return { slime, distance: Math.max(0, Math.hypot(dx, dz) - SIZE.r * slime.size), off: Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) }
+    }).filter(({ slime, distance, off }) => distance < reach && off < STRIKE.angle && forward.y < STRIKE.up && Math.abs(slime.mesh.position.y + SIZE.h * 0.5 - origin.y) < reach + 0.5 && (!this.canSee || this.canSee(origin, new THREE.Vector3(slime.x, 0.4, slime.z))))
+    const [hit] = near.sort((a, b) => a.distance - b.distance)
+    if (!hit) return null
+    const { slime, distance } = hit
+    const surface = slime.state === 'stone' ? 'stone' : 'soft'
+    this._hurt(slime, attack)
+    if (slime.state === 'live') {
+      slime.hops = 0 // 攻擊被打斷，重新數：背後有牆退不了也咬不到
+      const d = Math.hypot(slime.x - origin.x, slime.z - origin.z) || 1
+      slime.knock = { x: (slime.x - origin.x) / d, z: (slime.z - origin.z) / d, speed: KNOCK.speed }
+    }
+    return { distance, surface }
   }
 
   /** 把瓶子裡的東西灑出去（聖水、土壤）：從瓶口 from（世界座標）往前拋 */
@@ -261,9 +313,110 @@ export class Slimes {
     this.splashes.push({ points, drops, time: 0, kind })
   }
 
-  /** 被聖水噴到：縮一下，然後慢慢融化沉下去 */
+  /** 被打到：扣生命，歸零就融化；活的會開始追玩家 */
+  _hurt(slime, attack) {
+    slime.health = Math.max(0, slime.health - damageOf(attack, STATS.defense))
+    slime.hurtTime = HURT_TIME
+    if (!slime.health) return this._cleanse(slime)
+    if (slime.state !== 'live') return
+    slime.isChasing = true
+    slime.lost = 0
+    slime.path = null
+  }
+
+  /** 被打到的那一下：壓扁再彈回來 */
+  _flinch(slime, delta) {
+    if (!(slime.hurtTime > 0)) return
+    slime.hurtTime -= delta
+    const t = Math.sin(Math.max(0, slime.hurtTime / HURT_TIME) * Math.PI) * (slime.state === 'stone' ? 0.05 : 0.25)
+    slime.mesh.scale.multiply(this._squash.set(1 + t, 1 - t, 1 + t))
+  }
+
+  /** 落地時碰到玩家、離上次攻擊跳滿 STATS.hops 下：攻擊（玩家受傷後短暫無敵：player/vitals.js） */
+  _bite(slime) {
+    if (this.isIgnored || !this.player || slime.hops < STATS.hops) return
+    const { position: p } = this.player
+    if (Math.hypot(p.x - slime.x, p.z - slime.z) > this._touchAt(slime) + 0.1) return
+    if (p.y > slime.mesh.position.y + SIZE.h * slime.size || p.y + 1 < slime.mesh.position.y) return // 跳過去、站在高的地方：碰不到
+    slime.hops = 0
+    this.onBite?.(STATS.attack)
+  }
+
+  /** 被打到往後退，越來越慢；撞到牆就停在牆邊 */
+  _knockBack(slime, delta) {
+    const { knock } = slime
+    if (!knock) return
+    this._shove(slime, knock.x, knock.z, knock.speed * delta)
+    knock.speed *= Math.exp(-KNOCK.decay * delta)
+    if (knock.speed < 0.3) slime.knock = null
+  }
+
+  /** 中心離玩家多遠就停下來 */
+  _touchAt(slime) {
+    return this.player.radius + SIZE.r * slime.size + TOUCH
+  }
+
+  /** 被玩家推：回傳真的移動了多遠（後面有牆就推不動） */
+  _shove(slime, nx, nz, distance) {
+    if (distance <= 0) return 0
+    const [x0, z0] = [slime.x, slime.z]
+    slime.x += nx * distance
+    slime.z += nz * distance
+    this._collide(slime, true)
+    slime.mesh.position.x = slime.x
+    slime.mesh.position.z = slime.z
+    return THREE.MathUtils.clamp((slime.x - x0) * nx + (slime.z - z0) * nz, 0, distance)
+  }
+
+  /** 被土壤撒到：變成石頭，留在原地 */
+  _harden(slime) {
+    slime.body.material = this.materials.stone
+    Object.assign(slime, { isChasing: false, lure: null, path: null })
+    this._settle(slime)
+    this.sounds?.hit('stone', 0.4)
+  }
+
+  /** 石頭放在 (slime.x, slime.z) 的地上：碰撞、搬運 */
+  _settle(slime) {
+    const { mesh, x, z, size } = slime
+    slime.state = 'stone'
+    slime.ground = this._groundAt(slime, Infinity)
+    mesh.position.set(x, slime.ground, z)
+    mesh.rotation.y = slime.yaw
+    slime.collider = { type: 'circle', x, z, r: SIZE.r * size, top: slime.ground + SIZE.h * size }
+    slime.target.range = STONE.reach
+    slime.target.carry = {
+      start: () => (slime.state = 'carried'),
+      place: isForced => this._place(slime, isForced),
+    }
+  }
+
+  /** 搬著的放到玩家前面；前面放不下就往左右找；isForced = 都不行也放在現在的位置 */
+  _place(slime, isForced) {
+    const { position: p, yaw, radius } = this.player
+    const r = SIZE.r * slime.size
+    const far = radius + r + STONE.gap
+    const spot = [0, 0.4, -0.4, 0.8, -0.8].map(turn => ({ x: p.x - Math.sin(yaw + turn) * far, z: p.z - Math.cos(yaw + turn) * far })).find(({ x, z }) => this._isFree(x, z, r, slime) && (!this.canSee || this.canSee(p, new THREE.Vector3(x, p.y, z))))
+    if (!spot && !isForced) return false
+    Object.assign(slime, spot)
+    this._settle(slime)
+    this.sounds?.hit('stone', 0.5)
+    return true
+  }
+
+  /** 搬著走：在玩家胸口前面，跟玩家面向同一邊 */
+  _follow(slime) {
+    const { position: p, yaw, eye } = this.player
+    slime.yaw = yaw + Math.PI
+    slime.x = p.x - Math.sin(yaw) * STONE.front
+    slime.z = p.z - Math.cos(yaw) * STONE.front
+    slime.mesh.position.set(slime.x, p.y + eye * STONE.up, slime.z)
+    slime.mesh.rotation.y = slime.yaw
+  }
+
+  /** 被聖水噴到、生命歸零：縮一下，然後慢慢融化沉下去 */
   _cleanse(slime) {
-    if (slime.state !== 'live' && slime.state !== 'rise') return
+    if (!canHit(slime)) return
     slime.state = 'splashed'
     slime.time = 0
     this.onCleanse?.()
@@ -288,9 +441,9 @@ export class Slimes {
     return null
   }
 
-  /** 以 (x, z) 為中心、半邊 half 的正方形放得下（沒有牆、擺設、土丘；也不跟別隻史萊姆重疊） */
-  _isFree(x, z, half) {
-    if (this.list.some(slime => Math.hypot(slime.x - x, slime.z - z) < half + SIZE.r * 2)) return false
+  /** 以 (x, z) 為中心、半邊 half 的正方形放得下（沒有牆、擺設、土丘；也不跟別隻史萊姆重疊，self 自己不算） */
+  _isFree(x, z, half, self = null) {
+    if (this.list.some(slime => slime !== self && Math.hypot(slime.x - x, slime.z - z) < half + SIZE.r * 2)) return false
     const clamp = THREE.MathUtils.clamp
     return this.dungeon.getColliders(x, z).every(c => {
       if (c.type === 'slope') return !isOnSlope(c, x, z, half)
@@ -306,7 +459,7 @@ export class Slimes {
     const yaw = Math.random() * Math.PI * 2
     mesh.rotation.y = yaw
     this.group.add(mesh)
-    const slime = { mesh, body: mesh.getObjectByName('body'), x, z, state: 'rise', time: 0, check: 0, yaw, hop: Math.random(), path: null, pathTime: 0, size: 1, stomach: [] }
+    const slime = { mesh, body: mesh.getObjectByName('body'), x, z, state: 'rise', time: 0, check: 0, yaw, hop: Math.random(), hops: 0, knock: null, path: null, pathTime: 0, size: 1, stomach: [], health: STATS.health }
     slime.target = { name: '史萊姆', position: new THREE.Vector3(x, SIZE.h * 0.5, z), aim: 0.75, cover: 0.8, range: 6, isPassive: true, isCreature: true, anchor: slime.body, getOutline: () => slimeOutline(slime.body) }
     this.list.push(slime)
     return slime
@@ -317,6 +470,12 @@ export class Slimes {
     slime.time += delta
     const { mesh } = slime
     slime.target.position.set(slime.x, mesh.position.y + SIZE.h * 0.5 * slime.size, slime.z)
+    if (isStone(slime)) {
+      if (slime.state === 'carried') this._follow(slime)
+      mesh.scale.set(1, 1, 1)
+      this._digest(slime, 0) // 肚子裡的瓶子跟著走，不會再消化
+      return true
+    }
     if (slime.state === 'splashed') {
       // 被噴到：縮一下嚇到
       const t = Math.min(1, slime.time / 0.25)
@@ -380,6 +539,7 @@ export class Slimes {
     if (slime.lure) this._updateLure(slime, delta)
     this._look(slime, delta)
     if (slime.isChasing) slime.lure = null // 去看東西的途中發現玩家：改追玩家
+    this._knockBack(slime, delta)
     this._hopToward(slime, delta)
     this._swallow(slime)
     return true
@@ -387,6 +547,10 @@ export class Slimes {
 
   /** 看得到玩家嗎：前方 fov 度、range 公尺內、中間沒有牆；看到 → 追，看不到 forget 秒 → 放棄 */
   _look(slime, delta) {
+    if (this.isIgnored) {
+      if (slime.isChasing) Object.assign(slime, { isChasing: false, wander: null, home: { x: slime.x, z: slime.z } })
+      return
+    }
     slime.lookTime = (slime.lookTime ?? 0) - delta
     if (slime.lookTime > 0) return
     slime.lookTime = SIGHT.every
@@ -503,7 +667,12 @@ export class Slimes {
   }
 
   _updateSoil(soil, delta) {
-    if (soil.update(delta)) return true
+    const isLeft = soil.update(delta)
+    this.list.filter(slime => slime.state === 'live' || slime.state === 'rise').forEach(slime => {
+      const top = slime.mesh.position.y + SIZE.h * slime.size + STONE.hit
+      if (soil.flying.some(at => at.y < top && Math.hypot(at.x - slime.x, at.z - slime.z) < SIZE.r * slime.size + STONE.hit)) this._harden(slime)
+    })
+    if (isLeft) return true
     this.group.remove(soil.points)
     soil.dispose()
     return false
@@ -513,7 +682,7 @@ export class Slimes {
   _updateSplash(splash, delta) {
     splash.time += delta
     const pos = splash.points.geometry.attributes.position
-    const targets = splash.kind.isHoly ? this.list.filter(slime => slime.state === 'live' || slime.state === 'rise') : []
+    const targets = splash.kind.isHoly ? this.list.filter(canHit) : []
     let flying = 0
     splash.drops.forEach((d, k) => {
       if (splash.time >= d.delay && d.landed < 0) {
@@ -586,7 +755,7 @@ export class Slimes {
     const dz = slime.path.z - slime.z
     const dist = Math.hypot(dx, dz)
     const toTarget = Math.hypot(target.x - slime.x, target.z - slime.z)
-    const isMoving = (lure ? !lure.isThere : slime.isChasing ? toTarget > NEAR : !slime.isWaiting && toTarget > 0.25) && dist > 0.05
+    const isMoving = (lure ? !lure.isThere : slime.isChasing ? toTarget > this._touchAt(slime) : !slime.isWaiting && toTarget > 0.25) && dist > 0.05 && !slime.knock
     const before = slime.hop
     slime.hop = (slime.hop + delta / HOP) % 1
     const h = slime.hop
@@ -598,6 +767,8 @@ export class Slimes {
         slime.heard = cell ? dungeon.soundPath(new THREE.Vector3(slime.x, 0, slime.z), player.position, cell).distance : Infinity
       }
       this.sounds?.squish(Math.max(0, 1 - (slime.heard ?? Infinity) / HEAR) ** 2)
+      slime.hops++
+      this._bite(slime)
     }
     const air = Math.max(0, Math.sin(h * Math.PI * 2)) // 0 ~ 1：彈起來
     const squash = Math.max(0, -Math.sin(h * Math.PI * 2)) // 壓扁
@@ -717,9 +888,10 @@ export class Slimes {
     return yaw + best.turn
   }
 
-  /** 推開牆、擺設、別隻史萊姆 */
-  _collide(slime) {
+  /** 推開牆、擺設、別隻史萊姆、玩家（isShoved = 正在被玩家推：不算玩家） */
+  _collide(slime, isShoved = false) {
     const r = SIZE.r * slime.size
+    const { player } = this
     for (let pass = 0; pass < 3; pass++) {
       this.dungeon.getColliders(slime.x, slime.z).forEach(c => {
         if (c.type === 'slope') {
@@ -759,15 +931,32 @@ export class Slimes {
         slime.z = nz + (dz / d) * r
       })
       this.list.forEach(other => {
-        if (other === slime || other.state !== 'live') return
+        if (other === slime || (other.state !== 'live' && other.state !== 'stone')) return
         const [dx, dz] = [slime.x - other.x, slime.z - other.z]
         const d = Math.hypot(dx, dz)
         if (d >= r * 2 || d < 1e-6) return
         slime.x = other.x + (dx / d) * r * 2
         slime.z = other.z + (dz / d) * r * 2
       })
+      if (isShoved || !player) continue
+      const [dx, dz] = [slime.x - player.position.x, slime.z - player.position.z]
+      const d = Math.hypot(dx, dz)
+      const min = r + player.radius
+      if (d >= min || d < 1e-6 || player.position.y > slime.mesh.position.y + SIZE.h * slime.size) continue
+      slime.x = player.position.x + (dx / d) * min
+      slime.z = player.position.z + (dz / d) * min
     }
   }
+}
+
+/** 變成石頭的（放在地上、被搬著） */
+function isStone({ state }) {
+  return state === 'stone' || state === 'carried'
+}
+
+/** 打得到、灑得到的 */
+function canHit({ state }) {
+  return state === 'live' || state === 'rise' || state === 'stone'
 }
 
 /** 幾何共用：身體（下面平的水滴形）、裡面的核、眼睛、眼睛的反光、腮紅 */

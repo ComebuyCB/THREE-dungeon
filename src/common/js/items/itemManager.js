@@ -16,7 +16,7 @@ const POUR_TIME = 0.6 // 灑聖水、倒出土壤要按住右鍵幾秒
 const POUR_POSE = { angle: 1.85, side: 0.85, move: [0.03, 0, -0.14], stay: 0.55, back: 0.4 }
 const FIRE_TIME = 1.5 // 點火要幾秒（火把點火把、火把點營火）
 const CAMPFIRE_TIME = 1.5 // 從營火、火盆點燃火把要幾秒
-const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力
+const SWING = { weapon: { length: 0.42, power: 0.7, reach: 2.1 }, other: { length: 0.32, power: 0.3, reach: 1.7 }, fist: { length: 0.36, power: 0.35, reach: 1.7 } } // 揮擊：揮一下幾秒、力道（0 ~ 1）、打得到多遠（公尺）；武器（鐵劍）揮得比較大、比較有力；fist = 空手出拳（姿勢在 avatar.js）
 const DROP_SOUND = 0.85 // 不是投擲的（Q 放下、從背包丟掉）：落地聲是投擲的幾倍
 const THROW = { max: 2, speed: [7.5, 21] } // 投擲：按住 Q 再按下左鍵開始蓄力，max 秒蓄滿；丟出去的速度（公尺 / 秒）
 // 投擲蓄力（像標槍引槍）：手舉到肩膀上方約 0.4 m，越按越往後，東西往後仰 tilt 弧度；丟出後手臂往前甩 follow 秒
@@ -38,6 +38,7 @@ const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarre
  * - 左鍵：揮擊（武器 = 揮砍）
  * - Q：放開時輕輕丟出；按住 Q 再按下左鍵 = 改成蓄力投擲（這時可以放開 Q），放開左鍵丟出去，越久越遠（2 秒最遠）
  * - 打開背包（Tab）：讀條、喝到一半的繼續做完（走遠、換了手上的物件才取消）；蓄力投擲會取消
+ * - 搬運（變成石頭的史萊姆：target.carry）：E 搬起來、再按 E 放下；搬著的時候、倒地（setDown）時兩手都收起來，不能做別的事
  * - 走路碰到地上的物件會輕輕踢動
  *
  * placement = {
@@ -64,6 +65,9 @@ export class ItemManager {
       onNear: null, // (near) → 附近有沒有可以互動的東西：''、'near'、'seen'（看得到），見 _updateNear
       onAction: null, // (name) → 做了什麼（教學用）：pick、swap、takeTorch、putTorch、toss、throw、drink、hotkey、relight、swing、place、fill
       onHold: null, // (ratio, name, key) → 讀條 0 ~ 1；name = 正在做什麼（喝藥水、點燃、投擲…），空字串 = 沒有在讀條；key = 哪個按鍵
+      onStrike: null, // (origin, forward, reach) → 揮擊有沒有打到生物：{ distance, surface }；沒有 = null
+      onBlocked: null, // () → 搬著的東西這裡放不下
+      onSelfRise: null, // () → 倒地時按 E
       onNoise: null, // (item, isLoud) → 丟出去的東西撞到地板、牆（史萊姆會過去看）；isLoud = 蓄力投擲的
       onTorchTaken: null, // (torch) → 牆上的火把被拿走
       onFireLit: null, // (torch) → 沒有火的營火被點燃（dungeon.torches 的一筆）
@@ -107,7 +111,9 @@ export class ItemManager {
     this.pourTilt = 0 // 倒聖水、土壤：瓶子往前倒了多少 0 ~ 1（avatar.js 的手也用）
     this.pourStay = 0 // 倒出去後還要停幾秒
     this.pourItem = null // 正在倒的那一瓶
-    this.swing = null // 正在揮砍：{ time, length, power, isHit }
+    this.carrying = null // 正在搬的：對準的目標（有 carry：{ start(), place(isForced) }）
+    this.isDown = false // 倒地
+    this.swing = null // 正在揮砍：{ time, length, power, isHit, item }，item = 揮的東西（null = 出拳）
     this._forward = new THREE.Vector3()
     this._v = new THREE.Vector3()
     this._q = new THREE.Quaternion()
@@ -129,7 +135,7 @@ export class ItemManager {
     this.physics = new Physics({ dungeon: this.dungeon, onImpact: (body, speed, surface) => this._impact(body, speed, surface) })
   }
 
-  /** 依 placements 放置全部物件（會先清掉舊的，背包也清空）；同一個地下城種子 = 同樣的位置；bag = 一開始背包裡的 [{ type, count }]；isPrebuilt = 固定形狀已經建好了（physics.prebuild），不要丟掉 */
+  /** 依 placements 放置全部物件（會先清掉舊的，背包也清空）；同一個地下城種子 = 同樣的位置；bag = 一開始背包裡的 [{ type, count, slot }]（slot = 第幾格或 LEFT，沒有 = 空的第一格）；isPrebuilt = 固定形狀已經建好了（physics.prebuild），不要丟掉 */
   spawn(placements, bag = [], isPrebuilt = false) {
     this.dims = [] // 新的地下城：還沒變暗的陷阱不算了
     this.items.forEach(item => {
@@ -144,6 +150,8 @@ export class ItemManager {
     this.flying = []
     this.drinking = null
     this.swing = null
+    this.carrying = null
+    this.isDown = false
     this.stopHold()
     this._setTarget(null)
     this.inventory.clear()
@@ -154,7 +162,8 @@ export class ItemManager {
       .flatMap(p => (p.tile in cells[0] ? cells.filter(cell => cell[p.tile]).map(cell => ({ ...p, tile: cell.n })) : p))
       .map((placement, k) => ({ placement, id: `p${k}`, rng: createRandom(mixSeed(seed, 791900 + k)) }))
     this.placeWaiting()
-    bag.forEach(({ type, count = 1 }) => {
+    bag.forEach(({ type, count = 1, slot }) => {
+      if (slot !== undefined) return this.inventory.swap(slot, this._create(type))
       for (let k = 0; k < count; k++) this.inventory.add(this._create(type))
     })
     this.selected = Math.max(0, this.inventory.slots.indexOf(null)) // 一開始空手
@@ -284,7 +293,12 @@ export class ItemManager {
 
   /** 正在做別的事（喝、讀條、蓄力、揮擊、施法）：不能開始新的 */
   get isBusy() {
-    return !!(this.drinking || this.holding || this.swing || this.castLift)
+    return !!(this.drinking || this.holding || this.swing || this.castLift || this.isHandsFull)
+  }
+
+  /** 兩手都沒空（搬東西、倒地）：手上的物件收起來，只能按 E */
+  get isHandsFull() {
+    return !!this.carrying || this.isDown
   }
 
   /** 點亮的技能（X）：點亮整間房間所有的火把（牆上的、插著的、地上的、手上的）與篝火、火盆；在走廊 = 這一格與相通的隔壁一格走廊；回傳點亮幾個 */
@@ -441,8 +455,41 @@ export class ItemManager {
       this.stopHold()
       return
     }
+    if (this.isDown) return this.onSelfRise?.()
+    if (this.carrying) return this.putDown()
     if (this.isBusy) return
     this._actions(this.target).find(action => action.key === 'E')?.run()
+  }
+
+  /** 倒地：手上的事全部中斷、搬著的放下；爬起來 = 手上的東西拿回來 */
+  setDown(isDown) {
+    if (isDown === this.isDown) return
+    if (isDown && this.carrying) this.putDown(true)
+    this.stopHold()
+    this.isDown = isDown
+    this.syncHand()
+  }
+
+  /** 倒地時讀條（念咒語爬起來）：E 開始，再按一次取消 */
+  chant(name, time, run, onStart) {
+    this._startHold(name, run, { time, onStart, isAimed: false, key: 'E' })
+  }
+
+  /** 放下搬著的；isForced = 不管放不放得下（倒地、離開） */
+  putDown(isForced = false) {
+    if (!this.carrying) return
+    if (!this.carrying.carry.place(isForced)) return this.onBlocked?.()
+    this.carrying = null
+    this._setTarget(null)
+    this.syncHand()
+  }
+
+  _carry(target) {
+    this._setTarget(null)
+    this.carrying = target
+    this.syncHand()
+    target.carry.start()
+    this.onAction?.('carry')
   }
 
   /** 滑鼠中鍵：左右手交換（右手空的 = 把左手的拿回來，左手空的 = 放到左手） */
@@ -483,9 +530,11 @@ export class ItemManager {
     if (!target) return []
     const { held } = this
     const actions = []
+    if (target === this.carrying) return [{ key: 'E', name: '放下', run: () => this.putDown() }]
     if (target.isCreature) {
       const pour = ITEM_TYPES[held?.type]?.pour
-      return pour ? [{ key: '長按右鍵', name: pour, run: () => this._startHold(pour, () => this._pour(), { isPress: true, time: POUR_TIME }) }] : []
+      if (target.carry) actions.push({ key: 'E', name: '搬起來', run: () => this._carry(target) })
+      return pour ? [...actions, { key: '長按右鍵', name: pour, run: () => this._startHold(pour, () => this._pour(), { isPress: true, time: POUR_TIME }) }] : actions
     }
     if ((target.object || target.prop) && !target.isFixed && !target.isTaken && !target.ghost && !('use' in target)) {
       actions.push({ key: 'E', name: held && !this.inventory.slots.includes(null) ? '交換' : '拾取', run: () => this._take(target) })
@@ -505,7 +554,7 @@ export class ItemManager {
   /** 按下左鍵：揮擊；正按著 Q = 開始蓄力投擲（之後可以放開 Q，按住左鍵繼續蓄力） */
   attack() {
     if (this.holding?.isToss) this.holding = { name: '投擲', key: '長按左鍵', time: 0, item: this.holding.item }
-    else if (this.held && !this.isBusy) this._startSwing()
+    else if (!this.isBusy) this._startSwing()
   }
 
   /** 按下 Q：準備丟出（放開 Q 才丟，中間按下左鍵就改成蓄力投擲） */
@@ -538,6 +587,7 @@ export class ItemManager {
 
   /** 人物消失（逃生成功）：手上的東西一起不見 */
   vanish() {
+    this.putDown(true)
     this.stopHold()
     this.swing = null
     this.drinking = null
@@ -558,7 +608,7 @@ export class ItemManager {
 
   /** 選背包第 k 格（0 ~ 4）：拿著那一格的物件，空的就是空手 */
   select(k) {
-    if (this.drinking || this.swing || k === this.selected) return
+    if (this.drinking || this.swing || this.isHandsFull || k === this.selected) return
     this.selected = k
     this.syncHand()
     this.onChange?.()
@@ -571,8 +621,8 @@ export class ItemManager {
    */
   syncHand(from = null, leftFrom = null) {
     const { held, offhand } = this
-    this.held = this.inventory.get(this.selected)
-    this.offhand = this.inventory.left
+    this.held = this.isHandsFull ? null : this.inventory.get(this.selected)
+    this.offhand = this.isHandsFull ? null : this.inventory.left
     ;[held, offhand].forEach(item => item && !this.isInHand(item) && this._hide(item))
     ;[[this.held, held, from], [this.offhand, offhand, leftFrom]].forEach(([item, before, start]) => {
       if (!item || item === before) return
@@ -654,8 +704,9 @@ export class ItemManager {
     if (this.swing) this._swing(delta)
     this.items.forEach(item => this._updateFire(item))
     const aimed = this.holding?.target
-    const target = isActive && !this.drinking ? this._findTarget() : isBag && aimed ? this._findTarget([aimed]) : null // 背包打開時：只看正在讀條的那個還在不在
-    this._setTarget(target, target || !isActive || this.drinking ? null : this._findTarget(this._nearby(true))) // 不能互動的也顯示名字
+    const isFree = isActive && !this.drinking && !this.isHandsFull
+    const target = isActive && this.carrying ? this.carrying : isFree ? this._findTarget() : isBag && aimed ? this._findTarget([aimed]) : null // 背包打開時：只看正在讀條的那個還在不在
+    this._setTarget(target, target || !isFree ? null : this._findTarget(this._nearby(true))) // 不能互動的也顯示名字
     this._updateHold(delta, isActive || (isBag && !!this.holding?.run))
     this._updateOutline()
     this._updateNear()
@@ -989,11 +1040,12 @@ export class ItemManager {
     }
   }
 
-  /** 左鍵：揮擊（每種物件都可以；武器揮得比較大、比較有力） */
+  /** 左鍵：揮擊（每種物件都可以；武器揮得比較大、比較有力），空手 = 出拳 */
   _startSwing() {
-    const isWeapon = !!ITEM_TYPES[this.held.type].isWeapon
-    const { length, power, reach } = isWeapon ? SWING.weapon : SWING.other
-    this.swing = { time: 0, length, power, reach, isWeapon, isHit: false }
+    const item = this.held ?? null
+    const isWeapon = !!ITEM_TYPES[item?.type]?.isWeapon
+    const { length, power, reach } = !item ? SWING.fist : isWeapon ? SWING.weapon : SWING.other
+    this.swing = { time: 0, length, power, reach, isWeapon, item, isHit: false }
     this.sounds?.swing(power)
     this.onAction?.('swing')
   }
@@ -1002,7 +1054,7 @@ export class ItemManager {
   _swing(delta) {
     const { swing, camera } = this
     swing.time += delta
-    if (swing.time >= swing.length || !this.held) {
+    if (swing.time >= swing.length || (this.held ?? null) !== swing.item) {
       this.swing = null
       return
     }
@@ -1020,6 +1072,8 @@ export class ItemManager {
       this.physics.push(item.body, { x: forward.x * speed, y: 1.5 + swing.power * 1.5, z: forward.z * speed })
       item.body.setAngvel({ x: Math.random() * 8 - 4, y: Math.random() * 8 - 4, z: Math.random() * 8 - 4 }, true)
     })
+    const creature = this.onStrike?.(camera.position, forward, swing.reach)
+    if (creature && !(touched?.distance < creature.distance)) touched = creature
     const hit = touched ?? this._hitSurface(camera.position, forward, swing.reach)
     if (hit) this.sounds?.hit(hit.surface, swing.power, swing.isWeapon)
   }
@@ -1189,7 +1243,7 @@ export class ItemManager {
     const { camera } = this
     const cell = this.dungeon.getCell(camera.position.x, camera.position.z)
     const room = cell ? roomOf(cell) : [] // 同一間房間裡的才算
-    const places = this._nearby().map(({ object, position }) => object?.position ?? position).filter(p => room.includes(this.dungeon.getCell(p.x, p.z)))
+    const places = this.isHandsFull ? [] : this._nearby().map(({ object, position }) => object?.position ?? position).filter(p => room.includes(this.dungeon.getCell(p.x, p.z)))
     camera.updateMatrixWorld()
     const isSeen = p => {
       const { x, y, z } = this._v.copy(p).project(camera)
@@ -1219,7 +1273,7 @@ export class ItemManager {
   /** 對準的東西的外框；正在讀條、蓄力投擲時不顯示，停下來才再出現 */
   _updateOutline() {
     const { holding } = this
-    const target = holding && !holding.isToss ? null : this.target
+    const target = (holding && !holding.isToss) || this.target === this.carrying ? null : this.target
     if (target === this.outlined) return
     const show = (item, isVisible) => {
       const mesh = item?.ghost ?? item?.object?.getObjectByName('outline')

@@ -14,6 +14,7 @@ import { ROOM_HEIGHT } from '../dungeon/layout.js'
 import { createRandom } from '../dungeon/random.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { createExplorer } from '../character/explorer.js'
+import { EYE } from '../character/avatar.js'
 import { Slimes } from '../monsters/slimes.js'
 import { QUALITY } from '../quality.js'
 
@@ -24,6 +25,8 @@ import { QUALITY } from '../quality.js'
  * 一筆 = {
  *   id、name、group（分類）、count（幾款）
  *   note：補充說明
+ *   sizes：遊戲裡放的時候縮放幾倍 [最小, 一般, 最大]（沒有 = 都是原本的大小）
+ *   lift：原點在中心的石頭往上抬多少（一半高度的幾倍；1 = 整顆在地上，遊戲裡會埋一點在地下）
  *   tunes：畫質會變、可以試調的值 { key, name, min, max, step, hint? }（min 沒有 = 開關）
  *   base(quality)：遊戲現在的值 { key: 值 }
  *   build(variant, 值)：做出 [材質名稱, 幾何, 擺放矩陣?][] 或 Object3D
@@ -57,16 +60,29 @@ const PROPS = {
   '雕像、墓地': { statue_knight: '騎士像', statue_monk: '修士像', statue_fountain: '祈禱雕像（有水）', statue_swordKnight: '拄劍騎士（任務）', statue_ironKnight: '鐵甲騎士', statue_scholar: '拿書的修士', tomb: '墓碑', shovel: '鏟子', skeleton: '骷髏' },
 }
 const PROP_NOTES = {
-  pebble: '遊戲裡縮到半徑 4～13 公分；低、中畫質另外會少放一些（低 35%、中 70%）。',
-  stone: '遊戲裡縮到半徑 12～24 公分。',
-  gravel: '低、中畫質另外會少放一些（低 35%、中 70%）。',
+  pebble: '低畫質另外會少放一些（60%）。',
+  gravel: '低畫質另外會少放一些（60%）。',
 }
+
+/**
+ * 石頭的樣板半徑約 1 公尺，遊戲放的時候才縮放（tileBuilder.js 的 makeMatrix 最後一個值），其他擺設都是 1 倍
+ * 值是產生一張地圖量出來的（最小、中位數、最大）；改了 tileBuilder.js 的大小，這裡也要改
+ */
+const PROP_SIZES = {
+  boulder: [0.56, 0.8, 1.1],
+  rock: [0.07, 0.21, 0.76],
+  stone: [0.12, 0.18, 0.24],
+  pebble: [0.04, 0.08, 0.12],
+  gravel: [0.81, 1.08, 1.58],
+}
+const PROP_LIFTS = { boulder: 0.5, rock: 0.3, stone: 0.3, pebble: 0.3, slab: 0.8, block: 0.8 }
 
 const SIMPLE_TUNES = [
   { key: 'isOn', name: '減面' },
   { key: 'limit', name: '格數上限', min: 3, max: 60, step: 1, hint: '物件每個方向最多切幾格，同一格的點合併：小 = 面少。' },
   { key: 'every', name: '每幾個零件留一個', min: 1, max: 6, step: 1, hint: '1 = 全留；只適合碎屑這種零散的東西。' },
 ]
+const LITE_TUNES = [{ key: 'isOn', name: '面少的版本', hint: '同一顆石頭，細分比較少（propKinds.js 的 lite）。' }]
 
 /** 遊戲的減面設定（propKinds.js 的 simple）→ 面板的值；中、高畫質不減面 */
 const simpleOf = (simple, quality) => ({ isOn: QUALITY[quality].tile.isSimple && simple !== null, limit: simple?.limit ?? LIMIT, every: simple?.every ?? 1 })
@@ -74,15 +90,17 @@ const simpleOf = (simple, quality) => ({ isOn: QUALITY[quality].tile.isSimple &&
 const pool = new PropPool()
 
 function propEntry(kind, name, group) {
-  const { count, simple } = PROP_KINDS[kind]
+  const { count, simple, lite } = PROP_KINDS[kind]
   return {
     id: kind,
     name,
     group,
     count,
     note: PROP_NOTES[kind],
-    tunes: SIMPLE_TUNES,
-    base: quality => simpleOf(simple, quality),
+    sizes: PROP_SIZES[kind],
+    lift: PROP_LIFTS[kind],
+    tunes: lite ? LITE_TUNES : SIMPLE_TUNES,
+    base: quality => (lite ? { isOn: QUALITY[quality].tile.isSimple } : simpleOf(simple, quality)),
     usage: { prop: kind },
     build(variant, { isOn, limit, every }) {
       // 跟遊戲走同一條路（propPool.js），只是暫時換掉減面的設定
@@ -194,7 +212,7 @@ const SCENE = [
     id: 'soil',
     name: '墓地的土',
     count: 2,
-    note: '3 × 3 公尺、一座墳。低畫質的格子從 8.5 公分改成 13 公分、土塊少一半（soil.js）。',
+    note: '3 × 3 公尺、一座墳。勾「簡化」：格子從 8.5 公分改成 13 公分、土塊少一半（soil.js）。',
     tunes: [{ key: 'isSimple', name: '簡化' }],
     base: quality => ({ isSimple: QUALITY[quality].tile.isSimple }),
     usage: { material: 'dirt', label: '全部的土（含墓碑、火把等用到的）' },
@@ -227,7 +245,7 @@ function itemEntry(type, materials) {
     name: PROP_KINDS[type] ? `${name}・手上` : name, // 火把：牆上也有一種
     group: '可以拿的東西',
     count: 1,
-    isLifted: true, // 原點在重心：擺到地上
+    lift: 1, // 原點在重心：擺到地上
     build() {
       if (!itemMaterials.has(type)) itemMaterials.set(type, own ? own(materials) : materials)
       const object = build(itemMaterials.get(type))
@@ -235,6 +253,17 @@ function itemEntry(type, materials) {
       return object
     },
   }
+}
+
+const EYE_HEIGHT = 1.65 // 玩家眼睛的高度（firstPersonController.js 的 eyeHeight）
+
+/** 主角：跟遊戲一樣等比放大到眼睛剛好在 EYE_HEIGHT（avatar.js 的 update） */
+export function createPerson() {
+  const { root, joints, materials } = createExplorer()
+  root.updateMatrixWorld(true)
+  root.scale.setScalar(EYE_HEIGHT / (joints.head.getWorldPosition(V(0, 0, 0)).y + EYE))
+  root.userData.materials = materials
+  return root
 }
 
 /** @param {Record<string, THREE.Material>} materials 地下城的材質（textures.js、water.js） */
@@ -252,11 +281,7 @@ export function createModelList(materials) {
       group: '角色',
       count: 1,
       note: '第一人稱只看得到手與身體；多人遊戲時每個玩家一個。',
-      build() {
-        const { root, materials } = createExplorer()
-        root.userData.materials = materials
-        return root
-      },
+      build: createPerson,
     },
     {
       id: 'slime',
