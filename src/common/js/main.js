@@ -18,6 +18,9 @@ import { ActionPrompt } from './ui/actionPrompt.js'
 import { SoundMeter } from './ui/soundMeter.js'
 import { SettingsPanel } from './ui/settingsPanel.js'
 import { MenuSettings } from './ui/menuSettings.js'
+import { SaveWindow, formatTime } from './ui/saveWindow.js'
+import { RoomWindow } from './ui/roomWindow.js'
+import { Multiplayer } from './net/multiplayer.js'
 import { EntryStairs } from './dungeon/entryStairs.js'
 import { TitleScene } from './ui/titleScene.js'
 import { LoadingScreen, nextFrame } from './ui/loadingScreen.js'
@@ -38,6 +41,7 @@ import { WallMarks } from './dungeon/wallMarks.js'
 import { DungeonNavigation, prepareRecast } from './dungeon/navigation.js'
 import { QUALITY, QUALITY_NAMES, ADAPT } from './quality.js'
 import { findDeviceQuality } from './deviceQuality.js'
+import { Saves } from './saves.js'
 
 const ESCAPE_TIME = 5
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
@@ -63,7 +67,9 @@ const INTRO = { eye: 1, pitch: -1.35, rise: 3.6, up: 0.7, turn: 0.55, drawTime: 
  * - 開啟頁面只載入標題的房間（_prepareTitle），好了才出現標題的選單；看標題的時候偷偷做輕的（_loadLight：物理、聲音、貼圖、擺設的樣板；_preload：起點房），按「開始遊戲」、「教學」才做重的（_loadGame：shader），好了才起跑
  * - 選單的「回到標題」：丟掉現在的地下城，回到標題畫面（toTitle）
  * - 產生：先做起點房與看得到的房間就開始玩（開場動畫），其他的由近到遠邊玩邊做（_stream）
- * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城）；標題畫面的「更換種子碼」換一個新的
+ * - 存檔（saves.js，可以有很多個）：只記種子碼與第幾層，重新整理 = 那一層從頭再來；種子碼開始之後就固定到通關，要換只能「從頭開始」（另外存一個）
+ * - 多人（net/multiplayer.js，試做）：標題的「多人遊戲」開房間，大家用同一個種子碼，連線時按 Esc 不會暫停
+ * - 網址加 ?seed=123 指定種子（同一個種子 = 同一個地下城），沒有存檔時才有用，用過就拿掉
  * - Esc 開關選單（遊戲暫停）；遊戲物件（items/）：E 互動（拿取、點火、任務），右鍵使用手上的物件（喝、熄滅、灑），左鍵攻擊（揮擊），Q 丟出（按住 Q 再按住左鍵 = 蓄力投擲），Tab 背包，1 ~ 6 快捷鍵；I 切換碰撞線（除錯）
  * - 任務（quests/）：右邊的清單；打開出口的鐵柵欄、走上樓梯 = 逃生成功，看四周 5 秒後換一座新的地下城
  * - 教學（ui/tutorial.js）：選單的「遊戲教學」，開一張小地圖；做完、或走到逃生口：彈窗問要不要離開（showTutorialEnd）
@@ -250,6 +256,8 @@ class DungeonGame {
     this.isTitle = false // 標題畫面：還沒產生地下城
     this.isEntering = false // 按下開始、還在標題的場景往裡面走
     this.isOpening = true // 剛開啟頁面、還在載入：看得到標題的 3D 場景，選單還沒出現
+    this.saves = new Saves({ hasFloor: floor => !!FLOORS[floor] })
+    this.run = null // 這一輪的存檔（saves 的一筆）；null = 還沒開始、已經通關
     this.floor = 1 // 地下城第幾層（以後會有好幾層）：標題畫面的樣子跟著換（titleThemes.js）
     this.stream = null // 邊玩邊產生：{ nav: 導航網格做到哪裡 }；null = 全部做完了
     this.lateRooms = [] // 跑進來的時候產生好、還沒放火與物件的房間（_stream）
@@ -352,6 +360,7 @@ class DungeonGame {
         this.torchLights.takeTorch(torch)
         this.torchSounds.removeSource(torch.position)
       },
+      onDrop: (item, sound) => this.multiplayer.sendDrop(item, sound),
       onChange: () => this.bagWindow?.render(),
       onNoise: (item, isLoud) => this.slimes.hear(item, isLoud), // 丟東西的聲音引開史萊姆
       onTarget: (name, actions) => this.prompt.setTarget(name, actions),
@@ -426,6 +435,12 @@ class DungeonGame {
         this.slimes.spawnAt(room.x, room.z)
       },
     })
+    this.multiplayer = new Multiplayer({
+      game: this,
+      onPlayers: () => this.roomWindow.render(),
+      onStart: ({ seed, floor }) => this._startRoom(seed, floor),
+      onNote: text => (this.isTitle && !this.isEntering ? this.roomWindow.write(text) : this.showToast(text)),
+    })
     this.minimapCanvas = document.querySelector(this.minimapEl)
     this.minimap = new Minimap({ canvas: this.minimapCanvas })
     this.bigMap = new Minimap({ canvas: document.querySelector(this.bigMapEl), isWhole: true, explored: this.minimap.explored, images: this.iconImages })
@@ -433,10 +448,20 @@ class DungeonGame {
     this.applySettings()
     this._applyQuality()
     this.bindEvents()
+    this.run = this.saves.latest
+    this.floor = this.run?.floor ?? 1
     const urlSeed = Number(new URLSearchParams(location.search).get('seed'))
     this.menuSettings = new MenuSettings({ game: this })
+    this.roomWindow = new RoomWindow({
+      multiplayer: this.multiplayer,
+      onStart: () => this.multiplayer.start(this.titleSeed, this.floor),
+      onNew: () => this._selectRun(null),
+      onSaves: () => this.saveWindow.toggle(true),
+      getRun: () => ({ run: this.run, seed: this.titleSeed }),
+    })
+    this.saveWindow = new SaveWindow({ saves: this.saves, getCurrent: () => this.run, isRoom: () => this.roomWindow.isOpen, onSelect: save => this._selectRun(save), onStart: (save, button) => this._startSave(save, button) })
     this.renderer.setAnimationLoop(() => this._tick())
-    this.showTitle(this.seed ?? (urlSeed || randomSeed()))
+    this.showTitle(this.run?.seed ?? this.seed ?? (urlSeed || randomSeed()))
     await this._openTitle()
     // 簡單的材質淡入成完整的，同時「地下城」往上移、按鈕跟著出現（index.css 的 is_rising）；移好了才能按
     if (this.titleScene?.isDraft) this.titleScene.upgrade()
@@ -449,6 +474,7 @@ class DungeonGame {
     // 看標題的時候，後面偷偷載入輕的
     this._preload()
     this._loadLight().catch(console.warn)
+    this.roomWindow.openFromUrl()
   }
 
   bindEvents() {
@@ -461,16 +487,22 @@ class DungeonGame {
     window.addEventListener('resize', resize)
     resize() // 載入途中可能改過視窗大小
     this.startButtonEl.addEventListener('click', () => {
-      if (this.isTitle) return this._enter() // 開始遊戲
+      if (this.isTitle) return this._enter() // 開始遊戲、繼續遊戲
       this.play()
       this.player.lock()
     })
     document.querySelector('.js-to-title').addEventListener('click', () => this.toTitle())
+    document.querySelector('.js-solo').addEventListener('click', () => {
+      if (!this.run && this.saves.latest) this._selectRun(this.saves.latest) // 在多人遊戲按過從頭開始
+      this._showSolo(true)
+    })
+    document.querySelector('.js-solo-back').addEventListener('click', () => this._backSolo())
+    document.querySelector('.js-new-run').addEventListener('click', () => this._showNew(true))
     // 逃生成功的結算：重新再來（同一張地圖）、更換種子碼
     document.querySelector('.js-result-again').addEventListener('click', () => this.restart(false, this.currentSeed))
     document.querySelector('.js-result-new').addEventListener('click', () => this.restart())
     // 教學做完、走到教學的逃生口：開始遊戲（正式的地下城）、繼續探索（留在教學）
-    document.querySelector('.js-finish-start').addEventListener('click', () => this.restart())
+    document.querySelector('.js-finish-start').addEventListener('click', () => this.restart(false, this.run?.seed ?? this.titleSeed))
     document.querySelector('.js-finish-stay').addEventListener('click', () => this._stayInTutorial())
     document.querySelector(this.tutorialButtonEl).addEventListener('click', () => this.ask())
     this.askYesEl.addEventListener('click', () => this.restart(true))
@@ -601,7 +633,14 @@ class DungeonGame {
     this.player.isFrozen = true
     this.itemManager.vanish()
     this.itemSounds.escape()
+    this._finishFloor()
     document.body.classList.add('is_escaped')
+  }
+
+  /** 收掉「逃生成功」的字：回標題、換一座地下城 */
+  _endEscape() {
+    this.escapeTime = 0
+    document.body.classList.remove('is_escaped')
   }
 
   /** 關掉選單、回到遊戲 */
@@ -618,7 +657,7 @@ class DungeonGame {
   ask(isFirst = false) {
     this.isAsking = true
     this.isFirstAsk = isFirst
-    this.isPaused = true
+    this.isPaused = !this.multiplayer.isOn
     this.startScreenEl.classList.add('is_asking')
     this._updateSound()
   }
@@ -628,21 +667,98 @@ class DungeonGame {
     this.isTitle = true
     this.titleSeed = seed
     document.body.classList.add('is_title')
-    this.startButtonEl.textContent = '開始遊戲'
-    document.querySelector('.js-seed').textContent = `種子碼 ${seed}`
+    document.body.classList.toggle('has_run', !!this.run) // 有存檔：「單人遊戲」多一個「繼續遊戲」
+    this.startButtonEl.textContent = this.run ? '繼續遊戲' : '開始遊戲'
+    document.querySelector('.js-new-run').classList.toggle('is_main', !this.run) // 沒有存檔：這是第一個按鈕
+    document.querySelector('.js-seed').textContent = this.run ? `第 ${this.run.floor} 層　種子碼 ${seed}\n存檔時間 ${formatTime(this.run.time)}` : '' // 還沒開始的：可以改，見 menuSettings.js
+    this.menuSettings.refresh()
+    this.roomWindow.render()
     this._updateMode()
   }
 
-  /** 標題畫面的「設定」換種子碼（不給 = 隨機）：只換號碼，背景重新做起點房 */
+  /** 標題的「單人遊戲」：繼續遊戲、從頭開始、讀取存檔 */
+  _showSolo(isOn) {
+    this.startScreenEl.classList.toggle('is_solo', isOn)
+    this.startScreenEl.classList.remove('is_new')
+  }
+
+  /** 「單人遊戲」的「從頭開始」：開始、種子碼；返回 = 換回原本的存檔 */
+  _showNew(isOn) {
+    if (isOn) {
+      this.runBefore = this.run
+      if (this.run) this._selectRun(null)
+    } else if (this.runBefore) this._selectRun(this.saves.find(this.runBefore.seed) ?? this.saves.latest)
+    this.startScreenEl.classList.toggle('is_new', isOn)
+  }
+
+  /** 返回上一層：從頭開始 → 單人遊戲 → 標題 */
+  _backSolo() {
+    if (this.startScreenEl.classList.contains('is_new')) this._showNew(false)
+    else this._showSolo(false)
+  }
+
+  /** 「讀取存檔」頁直接開始；button = 按下的按鈕（退場動畫跑在它身上） */
+  _startSave(save, button) {
+    if (save.seed !== this.run?.seed) this._selectRun(save)
+    this._enter(button)
+  }
+
+  /** 標題的「單人遊戲」、多人遊戲的房主換種子碼（不給 = 隨機）：只換號碼，背景重新做起點房；已經開始的這一輪不能換 */
   setTitleSeed(seed = randomSeed()) {
-    if (!this.isTitle || this.isEntering) return
+    if (!this.isTitle || this.isEntering || this.run) return
     this.showTitle(seed)
     this._preload()
   }
 
-  /** 選單的「回到標題」：丟掉現在的地下城；種子碼留著（按「開始遊戲」= 同一張地圖重來，教學 = 用原本的種子碼） */
+  /** 開始玩：種子碼從這裡固定到通關；選了存檔 = 從那一層開始，沒有 = 新的存檔 */
+  _startRun(seed) {
+    if (this.multiplayer.isGuest) return // 進度記在房主那邊
+    this.run = this.saves.start(seed)
+    this.floor = this.run.floor
+  }
+
+  /** 多人：房主按了開始，每個人用一樣的種子碼進去 */
+  _startRoom(seed, floor) {
+    this.roomWindow.hide()
+    this._showSolo(true) // 退場的動畫是「開始遊戲」的按鈕
+    if (this.multiplayer.isGuest) {
+      this.run = null
+      this.floor = floor
+    }
+    this.startScreenEl.classList.toggle('is_new', !this.run)
+    if (this.multiplayer.isGuest || seed !== this.titleSeed) this.showTitle(seed)
+    this._enter()
+  }
+
+  /** 走出這一層：記到下一層；沒有下一層 = 通關（除錯換過種子的地圖不算） */
+  _finishFloor() {
+    if (!this.run || this.currentSeed !== this.run.seed) return
+    const floor = this.run.floor + 1
+    if (FLOORS[floor]) this.run = this.saves.update(this.run.seed, { floor, time: Date.now() })
+    else {
+      this.saves.update(this.run.seed, { isDone: true, time: Date.now() })
+      this.run = null
+    }
+  }
+
+  /** 標題換成某一個存檔；null = 從頭開始（新的種子碼，可以改），按下「開始遊戲」才會存 */
+  _selectRun(save) {
+    if (!this.isTitle || this.isLoading || this.isEntering) return
+    const floor = save?.floor ?? 1
+    const isMoved = floor !== this.floor
+    this.run = save
+    this.floor = floor
+    if (isMoved) this._showTitleScene() // 每一層的標題長得不一樣
+    this.showTitle(save?.seed ?? randomSeed())
+    this._preload()
+  }
+
+  /** 選單的「回到標題」：丟掉現在的地下城；種子碼留著（按「繼續遊戲」= 這一層從頭再來） */
   async toTitle() {
     if (this.isLoading || this.isTitle) return
+    if (this.multiplayer.isGuest) this.run = this.saves.latest // 自己的存檔
+    this.multiplayer.leave()
+    this.floor = this.run?.floor ?? 1
     this.toggleFly(false)
     this.isLoading = true
     try {
@@ -667,7 +783,9 @@ class DungeonGame {
       this._renderSkills()
       this.itemManager.spawn([])
       this.wallMarks.clear()
-      this.showTitle(this.isTutorialMap ? this.titleSeed : this.currentSeed)
+      this._endEscape() // 還在看四周（逃生成功的字）就回標題
+      this._showSolo(false)
+      this.showTitle(this.run?.seed ?? (this.isTutorialMap ? this.titleSeed : this.currentSeed))
       this._finishLoading()
       this._preload()
     } catch (err) {
@@ -730,16 +848,19 @@ class DungeonGame {
   /**
    * 標題的「開始遊戲」：選單消失，鏡頭走進門、走下樓梯（titleScene.js 的 enter）；剛踏上樓梯、全黑了就換成遊戲的場景，從同一個位置接著走（_updateIntro）
    * 起跑前把重的都載入完（_loadGame，loading 在正中央）；沒有 3D 場景 = 直接開始
+   * button = 按下的按鈕：發光、散開的是它
    */
-  async _enter() {
+  async _enter(button = this.startButtonEl) {
     if (this.isLoading || this.isEntering) return
     const { titleScene: scene, titleSeed: seed, player } = this
-    if (!scene?.isReady || scene.isDraft || !FLOORS[this.floor]) return this.restart(false, seed)
+    if (!scene?.isReady || scene.isDraft || !FLOORS[this.floor]) return this.restart(false, seed, true)
+    this._startRun(seed)
     this.isEntering = true
     this.isMenuAsked = false
     const { classList } = this.startScreenEl
+    const glow = button === this.startButtonEl ? null : this._glowButton(button)
     classList.add('is_leaving')
-    this.startButtonEl.blur()
+    button.blur()
     // 退場動畫直接播完，不等載入
     const leave = new Promise(resolve => setTimeout(resolve, LEAVE.glow))
     leave.then(() => this.isEntering && classList.add('is_gone'))
@@ -767,6 +888,21 @@ class DungeonGame {
     if (this.isMenuAsked) this.openMenu()
     classList.remove('is_leaving', 'is_gone')
     document.body.classList.remove('is_entering')
+    glow?.remove()
+    this.saveWindow.toggle(false)
+  }
+
+  /** 退場動畫用：在 button 的位置疊一個一樣大的金色按鈕（放在外面，才不會跟著視窗淡出、被清單切掉），原本的藏起來 */
+  _glowButton(button) {
+    const area = this.startScreenEl.getBoundingClientRect()
+    const { left, top, width, height } = button.getBoundingClientRect()
+    const glow = document.createElement('div')
+    glow.className = 'index_start-btn is_main index_start-glow'
+    glow.textContent = button.textContent
+    Object.assign(glow.style, { left: `${left - area.left}px`, top: `${top - area.top}px`, width: `${width}px`, height: `${height}px`, lineHeight: `${height - 2}px`, textAlign: 'center' })
+    button.style.visibility = 'hidden'
+    this.startScreenEl.append(glow)
+    return glow
   }
 
   /** 都準備好了：起跑；走進門、踏上樓梯，全黑了才回來 */
@@ -783,10 +919,13 @@ class DungeonGame {
   }
 
   /** 標題的「開始遊戲」、教學、結算的按鈕（seed = 同一張地圖）：生成地下城，直接進入遊戲（滑鼠要在點按鈕的當下鎖定，等生成完就來不及了） */
-  async restart(isTutorial = false, seed = randomSeed()) {
+  async restart(isTutorial = false, seed = randomSeed(), isRoom = false) {
     if (this.isLoading || this.isEntering) return
+    if (!isRoom) this.multiplayer.leave() // 自己重來、去教學：離開房間
     this._closeResult()
     this._closeTutorialEnd()
+    this.saveWindow.toggle(false)
+    if (!isTutorial) this._startRun(seed)
     this.player.lock()
     this.startScreenEl.classList.add('is_cut')
     await this.regenerate(seed, isTutorial)
@@ -1189,7 +1328,7 @@ class DungeonGame {
   }
 
   openMenu() {
-    this.isPaused = this.isPlaying || this.isPaused
+    this.isPaused = !this.multiplayer.isOn && (this.isPlaying || this.isPaused) // 多人：別人還在玩，不能暫停
     this.isPlaying = false
     this.isMouseFree = false
     if (this.isBagOpen) this.toggleBag(false)
@@ -1222,8 +1361,11 @@ class DungeonGame {
     if (this.isLoading || this.isResult || this.isTutorialEnd || performance.now() - this.menuTime < 150) return // 結算、離開教學的視窗：要選一個按鈕
     if (this.isPlaying) this.openMenu()
     else if (this.isAsking) this._closeAsk()
+    else if (this.saveWindow.isOpen) this.saveWindow.toggle(false)
+    else if (this.roomWindow.isOpen) this.roomWindow.back()
+    else if (this.isTitle) this._backSolo()
     else if (this.menuSettings.isOpen) this.menuSettings.toggle(false) // 設定頁 → 回到選單
-    else if (!this.isTitle) this.play()
+    else this.play()
   }
 
   /** 畫質（quality.js）：石塊、藤蔓的細緻程度要重建地下城，但位置都一樣，玩家與物件留在原地 */
@@ -1671,8 +1813,7 @@ class DungeonGame {
     this.bigMap.setLayout(layout, this.dungeon.tiles)
     if (this.isBagOpen) this.toggleBag(false)
     await rest()
-    this.escapeTime = 0
-    document.body.classList.remove('is_escaped')
+    this._endEscape()
     this.stats = { drinks: 0, distance: 0 } // 結算用：喝了幾瓶藥水、走了多遠
     this.lastFeet = null
     this.timeLeft = this.settings.timeLimit * 60 // 每座新的地下城重新倒數（教學的地圖不計時）
@@ -1706,10 +1847,12 @@ class DungeonGame {
     this.wallMarks.clear()
     await rest()
     if (!isTutorial) {
-      // 教學的地圖不留在網址上
+      // 網址指定的種子只用一次，之後看存檔
       const url = new URL(location.href)
-      url.searchParams.set('seed', seed)
-      history.replaceState(null, '', url)
+      if (url.searchParams.has('seed')) {
+        url.searchParams.delete('seed')
+        history.replaceState(null, '', url)
+      }
       this.settingsPanel?.setSeed(seed)
     }
     this.currentCell = null // 小地圖下面的地名要重寫
@@ -1903,6 +2046,7 @@ class DungeonGame {
       marks: this.wallMarks.marks.map(m => m.position),
       fires: this.dungeon.torches.filter(t => ['篝火', '火盆', '燈座'].includes(t.name) && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
       slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z })) : [],
+      players: this.multiplayer.dots,
     }
   }
 
@@ -1956,14 +2100,17 @@ class DungeonGame {
     this.itemManager.castLift = this.castHand.lift
     this.colliderDebug?.update(delta)
     this.avatar?.update(this.isPaused ? 0 : delta)
+    this.multiplayer.update(delta, isVisible)
     if (this.isPlaying) this._updateSkills(delta)
-    this.slimes.update(delta, { isActive: this.isPlaying && !this.escapeTime && !isFlying, timeLeft: this.timeLeft, canSpawn: !this.isTutorialMap, isVisible })
+    this.slimes.update(delta, { isActive: this.isPlaying && !this.escapeTime && !isFlying, timeLeft: this.timeLeft, canSpawn: !this.isTutorialMap && !this.multiplayer.isOn, isVisible })
     this._updateStamina()
     if (!this.isTimerStarted && this.isPlaying && !this.intro && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isTimerStarted = true
     this._updateTimer(this.isPlaying && this.isTimerStarted && !this.escapeTime ? delta : 0)
     const burning = this.itemManager.items.filter(item => item.fire)
     burning.forEach(item => (item.fire.soundScale = this.itemManager.isInHand(item) ? this.heldTorchLevel : 1)) // 拿在手上的小聲一點；丟出去、插回牆上就恢復
-    this.torchSounds.update(this.camera.position, burning.map(item => item.fire))
+    const others = this.multiplayer.fires
+    others.forEach(fire => (fire.soundScale = this.heldTorchLevel))
+    this.torchSounds.update(this.camera.position, [...burning.map(item => item.fire), ...others])
     this.itemSounds.update(this.camera.position, (from, to, cell) => this.dungeon.soundPath(from, to, cell)) // 柵欄的聲音：牆會擋住
     this.campfireSounds.update(this.camera.position)
     this.hallSounds.update(this.camera.position)

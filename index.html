@@ -15,6 +15,7 @@
         "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
         "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
         "@dimforge/rapier3d-compat": "https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js",
+        "peerjs": "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/+esm",
         "@recast-navigation/core": "https://cdn.jsdelivr.net/npm/@recast-navigation/core@0.44.0/dist/index.mjs",
         "@recast-navigation/generators": "https://cdn.jsdelivr.net/npm/@recast-navigation/generators@0.44.0/dist/index.mjs",
         "@recast-navigation/wasm": "https://cdn.jsdelivr.net/npm/@recast-navigation/wasm@0.44.0/dist/recast-navigation.wasm-compat.js"
@@ -34,17 +35,24 @@
     <p class="index_loading-text js-loading-text">載入程式</p>
   </div>
 
-  <!-- 開始畫面：剛開啟頁面 = 標題（is_title：第一個按鈕是「開始遊戲」，按了才產生地下城），遊戲中按 Esc = 選單（「繼續」） -->
+  <!-- 開始畫面：剛開啟頁面 = 標題（is_title：第一個按鈕是「單人遊戲」，按了才產生地下城），遊戲中按 Esc = 選單（「繼續」） -->
   <div id="startScreen" class="index_start is_opening">
     <div class="index_start-box">
       <h1 class="index_start-title">地下城</h1>
+      <button class="index_start-btn is_main js-solo" type="button">單人遊戲</button>
       <button id="startButton" class="index_start-btn is_main" type="button">繼續</button>
+      <div class="index_settings-row index_settings-seed"><label for="seedInput">種子碼</label><input id="seedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off"><button class="index_start-sub js-seed-random" type="button">隨機</button></div>
+      <button class="index_start-btn js-new-run" type="button">從頭開始</button>
+      <button class="index_start-btn js-room-open" type="button">多人遊戲</button>
+      <hr class="index_start-line">
+      <button class="index_start-btn js-saves-open" type="button">讀取存檔</button>
       <button id="tutorialButton" class="index_start-btn" type="button">遊戲教學</button>
       <div class="index_start-setting">
         <button class="index_start-btn js-settings-open" type="button">設定</button>
         <p class="index_start-hint js-qualityHint" hidden></p>
       </div>
       <button class="index_start-btn js-to-title" type="button">回到標題</button>
+      <button class="index_start-btn js-solo-back" type="button">返回</button>
       <p class="index_start-seed js-seed" aria-live="polite"></p>
     </div>
 
@@ -65,6 +73,60 @@
       <div class="index_settings-actions">
         <button class="index_start-sub js-finish-start" type="button">開始遊戲</button>
         <button class="index_start-sub js-finish-stay" type="button">繼續探索</button>
+      </div>
+    </div>
+
+    <!-- 存檔（ui/saveWindow.js）：標題才有 -->
+    <div class="index_start-box index_saves" role="dialog" aria-labelledby="savesTitle">
+      <h2 id="savesTitle" class="index_settings-title">讀取存檔</h2>
+      <ul class="index_saves-list js-saves-list"></ul>
+      <p class="index_saves-note js-saves-note" aria-live="polite"></p>
+      <div class="index_settings-actions">
+        <button class="index_start-sub js-saves-download" type="button">下載存檔</button>
+        <button class="index_start-sub js-saves-import" type="button">匯入</button>
+        <button class="index_start-sub js-saves-close" type="button">返回</button>
+      </div>
+      <input class="js-saves-file" type="file" accept=".json,application/json" aria-label="匯入存檔" hidden>
+    </div>
+
+    <!-- 多人遊戲（ui/roomWindow.js）：標題才有 -->
+    <div class="index_start-box index_room" role="dialog" aria-labelledby="roomTitle">
+      <h2 id="roomTitle" class="index_settings-title">多人遊戲</h2>
+      <div class="index_room-menu js-room-menu">
+        <button class="index_start-btn js-room-host" type="button">主持房間</button>
+        <button class="index_start-btn js-room-guest" type="button">加入房間</button>
+      </div>
+      <div class="index_room-menu js-room-join" hidden>
+        <p class="index_room-label">輸入朋友的房號</p>
+        <form class="index_room-form js-room-form">
+          <input class="index_room-input js-room-input" type="text" maxlength="4" autocomplete="off" aria-label="房號">
+          <button class="index_start-sub" type="submit">加入</button>
+        </form>
+      </div>
+      <div class="index_room-menu js-room-lobby" hidden>
+        <label class="index_room-head"><span class="index_room-label">名字</span><input class="index_room-input is_name js-room-name" type="text" maxlength="10" autocomplete="off" placeholder="玩家"></label>
+        <div class="index_room-head">
+          <p class="index_room-label">房號</p>
+          <p class="index_room-code js-room-code"></p>
+          <button class="index_start-sub js-room-copy" type="button">複製</button>
+        </div>
+        <ul class="index_room-list js-room-list" aria-label="玩家位置"></ul>
+        <div class="index_room-run js-room-run">
+          <span class="js-room-seed"></span>
+          <div class="index_room-seed js-room-seed-row">
+            <label for="roomSeedInput">種子碼</label>
+            <input id="roomSeedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off">
+            <button class="index_start-sub js-seed-random" type="button">隨機</button>
+          </div>
+          <button class="index_start-sub js-room-new" type="button">從頭開始</button>
+          <span class="index_room-line" aria-hidden="true"></span>
+          <button class="index_start-sub js-room-saves" type="button">讀取存檔</button>
+        </div>
+      </div>
+      <p class="index_saves-note js-room-note" aria-live="polite"></p>
+      <div class="index_settings-actions">
+        <button class="index_start-sub js-room-start" type="button" hidden>開始遊戲</button>
+        <button class="index_start-sub js-room-close" type="button">返回</button>
       </div>
     </div>
 
@@ -90,7 +152,6 @@
       <label class="index_settings-row"><span>滑鼠靈敏度</span><input type="range" data-key="mouseSpeed" min="0.2" max="3" step="0.05"><output></output></label>
       <label class="index_settings-row js-peek"><span>亮度</span><input type="range" data-key="brightness" min="0.5" max="2" step="0.05"><output></output></label>
       <label class="index_settings-row"><span>音量</span><input type="range" data-key="volume" min="0" max="1" step="0.05"><output></output></label>
-      <div class="index_settings-row index_settings-seed"><label for="seedInput">種子碼</label><input id="seedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off"><button class="index_start-sub js-seed-random" type="button">隨機</button></div>
       <div class="index_settings-actions">
         <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
         <button class="index_start-sub js-settings-close" type="button">返回</button>

@@ -19,7 +19,9 @@ import { bottleRadius } from '../items/itemTypes.js'
 const VIEW = { back: 2.4, up: 0.3, side: 0.55, margin: 0.25 } // 鏡頭在眼睛後面多遠、高多少、往右多少；碰到牆時離牆多少
 // 手上物件的位置：右肩往前下方 base（鏡頭座標：x 右、y 上、-z 前）；第一人稱拿法的變化（揮、丟、喝）放大 scale 倍加上去
 const HOLD = { base: [0.04, -0.27, -0.33], scale: 1.5 }
-const CROUCH = 0.32 // 蹲下時髖關節低多少
+const EYE = 0.128 // 眼睛在頭的關節上面多高（explorer.js 的眼珠）
+const CROUCH = { lean: 0.5, torso: 0.62, foot: 0.06, max: 0.62 } // 蹲下：上半身往前彎多少（弧度）、髖到眼睛多長（算彎腰低了多少）、腳在髖前面多少、髖最多降多少（公尺，縮放前）
+const ANKLE = BODY.hips - BODY.thigh - BODY.shin // 站直時腳踝離地多高
 const FIRST = { forward: 0.17, down: 0.36, up: 0.11, shrug: 0.3 } // 第一人稱：鏡頭在頭（關節）前面多遠（平視、低頭 = 脖子往前探，越過胸口看得到腳）、上面多高（身體縮放前）；肩膀最多往前送多遠
 /**
  * 每種物件的握點（物件自己的座標）：at = 柄的中心、axis = 柄的方向（拇指那一側朝 +axis）、r = 柄的半徑；
@@ -61,6 +63,7 @@ export class Avatar {
 
     const { root, joints, materials } = createExplorer()
     this.applyLight?.(materials)
+    this.materials = materials
     this.model = root
     this.joints = joints
     this.model.visible = false
@@ -95,7 +98,7 @@ export class Avatar {
     this._q.setFromEuler(this._e)
     const s = isLeft ? -1 : 1
     const shoulder = this.joints[isLeft ? 'leftArm' : 'rightArm'].getWorldPosition(this._w)
-    position.set(-hold[0] * s, -hold[1], -hold[2]).add(offset).multiplyScalar(HOLD.scale).add(this._v.set(HOLD.base[0] * s, HOLD.base[1], HOLD.base[2])).applyQuaternion(this._q).add(shoulder)
+    position.set(-hold[0] * s, -hold[1], -hold[2]).add(offset).multiplyScalar(HOLD.scale).add(this._v.set(HOLD.base[0] * s, HOLD.base[1], HOLD.base[2])).multiplyScalar(this.model.scale.x).applyQuaternion(this._q).add(shoulder)
     quaternion.setFromEuler(euler).premultiply(this._q)
   }
 
@@ -125,7 +128,7 @@ export class Avatar {
     this.joints.head.scale.setScalar(isFirst ? 1e-3 : 1) // 第一人稱：頭縮掉（鏡頭在頭前面）
     // 第一人稱是沿著前臂往前看：袖口收窄、捲短一點，才不會把手擋住
     ;['left', 'right'].forEach(side => this.joints[`${side}Sleeve`].scale.set(isFirst ? 0.72 : 1, isFirst ? 0.8 : 1, isFirst ? 0.72 : 1))
-    this.model.scale.setScalar(isFirst ? this.player.eyeHeight / this._restEye() : 1)
+    this.model.scale.setScalar(this.player.eyeHeight / (this._restEye() + (isFirst ? 0 : EYE - FIRST.up))) // 整個人等比放大：站著時眼睛跟玩家的眼睛一樣高
     if (!this.model.visible) return
     this.time += delta
     this._pose(delta)
@@ -149,6 +152,13 @@ export class Avatar {
   /** 站直時眼睛（頭的關節往上 FIRST.up）離腳底多高（模型縮放前） */
   _restEye() {
     return (this._eyeAt ??= BODY.hips + ['spine', 'chest', 'neck', 'head'].reduce((sum, name) => sum + this.joints[name].position.y, 0) + FIRST.up)
+  }
+
+  /** 蹲下時髖要降多少（模型縮放前），眼睛才會跟玩家蹲著的視角（crouchEyeHeight）一樣高：扣掉彎腰低下來的 */
+  _crouchDrop() {
+    const { eyeHeight, crouchEyeHeight } = this.player
+    const want = (eyeHeight - crouchEyeHeight) / this.model.scale.x
+    return THREE.MathUtils.clamp(want - CROUCH.torso * (1 - Math.cos(CROUCH.lean)), 0, CROUCH.max)
   }
 
   /** 第一人稱：整個身體平移到「頭在鏡頭後面 FIRST.forward、下面 FIRST.up」（鏡頭的晃動、蹲下都跟著） */
@@ -206,12 +216,12 @@ export class Avatar {
     // 髖：上下起伏、左右扭；蹲下
     const amp = THREE.MathUtils.lerp(0.42, 0.78, run) * (1 - crouch * 0.4) * move
     const bob = move * (0.018 + run * 0.035) * (1 - Math.cos(p * 2)) * 0.5
-    j.hips.position.y = BODY.hips - bob - crouch * CROUCH + air * 0.05
+    const drop = crouch * this._crouchDrop()
+    j.hips.position.y = BODY.hips - bob - drop + air * 0.05
     j.hips.rotation.set(0, Math.sin(p) * 0.1 * move, Math.sin(p) * 0.035 * move)
 
     // 腿：大腿前後擺；往前擺的那一段膝蓋彎起來；腳掌大致保持平
-    const crouchThigh = -1.05 * crouch
-    const crouchKnee = 1.55 * crouch
+    const { thigh: crouchThigh, knee: crouchKnee } = bendLeg(BODY.hips - ANKLE - drop, CROUCH.foot * crouch)
     ;[['left', 0], ['right', Math.PI]].forEach(([name, offset]) => {
       const q = p + offset
       const swing = Math.sin(q)
@@ -224,12 +234,14 @@ export class Avatar {
     })
     // 長袍：前片跟著往前擺得比較多的那隻腳，後片跟著往後的
     const legs = [j.leftLeg.rotation.x, j.rightLeg.rotation.x]
-    j.robeFront.rotation.x = Math.min(0, Math.min(...legs) * 0.55)
+    j.robeFront.rotation.x = Math.min(0, Math.min(...legs) * THREE.MathUtils.lerp(0.55, 0.92, crouch)) // 蹲下：蓋在大腿上，垂到膝蓋
+    j.robeFront.scale.y = THREE.MathUtils.lerp(1, 0.9, crouch)
+    j.robeBack.scale.y = THREE.MathUtils.lerp(1, 0.75, crouch) // 不要穿進地板
     j.robeBack.rotation.x = Math.max(0, Math.max(...legs) * 0.55)
 
     // 上半身：跑步往前傾、蹲下彎腰、呼吸；上半身轉回來看前面；抬頭低頭
     const breathe = Math.sin(this.time * 1.7) * 0.012 * (1 - move)
-    j.spine.rotation.set(run * 0.22 * move + crouch * 0.35 + breathe, -this.bodyYaw * 0.45 - Math.sin(p) * 0.08 * move, 0)
+    j.spine.rotation.set(run * 0.22 * move + crouch * CROUCH.lean + breathe, -this.bodyYaw * 0.45 - Math.sin(p) * 0.08 * move, 0)
     j.chest.rotation.set(-player.pitch * 0.22 + breathe, -this.bodyYaw * 0.35 - Math.sin(p) * 0.06 * move, 0)
     j.neck.rotation.set(-player.pitch * 0.25 - run * 0.1 * move, -this.bodyYaw * 0.2, 0)
     j.head.rotation.set(-player.pitch * 0.35 - crouch * 0.2, 0, 0)
@@ -373,6 +385,15 @@ export class Avatar {
     const look = eye.clone().addScaledVector(forward, this.aim)
     view.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(view.position, look, THREE.Object3D.DEFAULT_UP))
   }
+}
+
+/** 腿彎起來：腳踝在髖下面 height、前面 foot 公尺時，大腿往前抬（負的）與膝蓋彎幾弧度 */
+function bendLeg(height, foot) {
+  const { thigh: a, shin: b } = BODY
+  const far = Math.min(Math.hypot(height, foot), a + b)
+  const knee = Math.PI - Math.acos(THREE.MathUtils.clamp((a * a + b * b - far * far) / (2 * a * b), -1, 1))
+  const lift = Math.acos(THREE.MathUtils.clamp((a * a + far * far - b * b) / (2 * a * far), -1, 1))
+  return { thigh: -(lift + Math.atan2(foot, height)), knee }
 }
 
 /** 手指有多少照握東西的角度（0 = 放鬆，跟著 xFingers、xThumb） */

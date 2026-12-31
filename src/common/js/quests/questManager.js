@@ -153,7 +153,7 @@ export class QuestManager {
   update(delta, isVisible) {
     this.uniforms.time.value += delta
     this.magicBooks?.forEach(({ item, motes }) => {
-      const isOut = !!(item.body || item.slot || item.isSwallowed) && this.itemManager.items.includes(item)
+      const isOut = !!(item.body || item.isLoose || item.slot || item.isSwallowed) && this.itemManager.items.includes(item)
       motes.cell = isOut ? this.dungeon.getCell(item.object.position.x, item.object.position.z) : null
       motes.isHidden = !isOut
       if (isOut) motes.points.position.copy(item.object.position).y -= 0.03
@@ -213,16 +213,16 @@ export class QuestManager {
       onTick: () => this.sounds?.scoop(isWater), // 音檔還沒載入好時：合成的水聲、沙沙聲
       run: () => {
         source.fills++
-        if (!isWater) {
-          // 土壤：裝一次就沒了；聖水池可以一直裝
-          source.isUsed = true
-          source.motes.points.visible = false
-          this.motes = this.motes.filter(m => m !== source.motes)
-        }
+        if (!isWater) source.finish() // 土壤：裝一次就沒了；聖水池可以一直裝
         this.itemManager.changeHeld(type)
         this.sounds?.done()
         if (isWater) this.itemManager.onAction?.('fill') // 教學：裝聖水
       },
+    }
+    source.finish = () => {
+      source.isUsed = true
+      source.motes.points.visible = false
+      this.motes = this.motes.filter(m => m !== source.motes)
     }
     this.sources.push(source)
   }
@@ -231,7 +231,7 @@ export class QuestManager {
   _addHand({ kind, matrix, position, cell }) {
     const pose = matrix.clone().setPosition(position).multiply(new THREE.Matrix4().makeRotationZ(Math.PI))
     const slot = this._addSlot({ kind, type: 'ironSword', matrix: pose, cell, name: kind === 'ironKnight' ? '放到鐵甲騎士手上' : '放回石像手上', aim: 0.6, cover: 0.9 })
-    if (kind === 'swordKnight') this.itemManager.addToSlot(slot)
+    if (kind === 'swordKnight') this.itemManager.addToSlot(slot, `s${cell.n}`)
   }
 
   _addLectern({ matrix, position, cell }) {
@@ -253,16 +253,17 @@ export class QuestManager {
     book.use = {
       name: '學習技能',
       time: LEARN_TIME,
-      run: () => {
-        // 讀完：兩邊的瓶子變成空瓶、書不再發光、微粒消失
-        lectern.isRead = true
-        this.isLearned = true
-        slots.forEach(s => s.item && this.itemManager.changeItem(s.item, 'emptyBottle'))
-        glow.visible = false
-        motes.points.visible = false
-        this.motes = this.motes.filter(m => m !== motes)
-        this.onLearn?.()
-      },
+      run: () => lectern.read(),
+    }
+    // 讀完：兩邊的瓶子變成空瓶、書不再發光、微粒消失
+    lectern.read = () => {
+      lectern.isRead = true
+      this.isLearned = true
+      slots.forEach(s => s.item && this.itemManager.changeItem(s.item, 'emptyBottle'))
+      glow.visible = false
+      motes.points.visible = false
+      this.motes = this.motes.filter(m => m !== motes)
+      this.onLearn?.()
     }
     this.lecterns.push(lectern)
   }
@@ -389,12 +390,13 @@ export class QuestManager {
         name: '打開寶箱',
         time: CHEST_TIME,
         onStart: () => this.sounds?.unlock(), // 開鎖的聲音
-        run: () => {
-          chest.isOpen = true
-          this._fillChest(chest) // 蓋子還關著的時候就放進去：打開時東西已經在裡面，不會看到它突然冒出來
-          this.sounds?.chest()
-        },
+        run: () => chest.open(),
       },
+    }
+    chest.open = (isQuiet = false) => {
+      chest.isOpen = true
+      this._fillChest(chest) // 蓋子還關著的時候就放進去：打開時東西已經在裡面，不會看到它突然冒出來
+      if (!isQuiet) this.sounds?.chest()
     }
     this.chests.push(chest)
   }
@@ -415,6 +417,10 @@ export class QuestManager {
     const p = (this._trapLocal ??= new THREE.Vector3()).copy(player.position).applyMatrix4(trap.inverse)
     const [w, d] = trap.feature.size
     if (Math.abs(p.x) > w / 2 + TRAP_REACH.side || Math.abs(p.z) > d / 2 + TRAP_REACH.side) return
+    this.pressTrap(trap)
+  }
+
+  pressTrap(trap) {
     trap.isPressed = true
     this.sounds?.trap?.(TRAP_SINK)
     this.itemManager?.dimCell(trap.feature.cell, TRAP_DELAY, TRAP_FADE) // 2 秒後，整個房間的火變暗、熄滅
@@ -431,7 +437,7 @@ export class QuestManager {
   _fillChest(chest) {
     chest.contents.forEach((type, k) => {
       const p = chestInside(chest.feature.chestKind).add(new THREE.Vector3((k - (chest.contents.length - 1) / 2) * 0.22 * CHEST_SCALE, 0, 0)).applyMatrix4(chest.feature.matrix)
-      this.itemManager.add(type, p, Math.random() * Math.PI * 2)
+      this.itemManager.add(type, p, Math.random() * Math.PI * 2).id = `c${chest.feature.cell.n}_${Math.round(chest.feature.position.x * 10)}_${Math.round(chest.feature.position.z * 10)}-${k}`
     })
   }
 

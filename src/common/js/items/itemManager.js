@@ -69,6 +69,7 @@ export class ItemManager {
       onFireLit: null, // (torch) → 沒有火的營火被點燃（dungeon.torches 的一筆）
       onFireOut: null, // (torch) → 篝火、火盆熄滅（陷阱）
       onPour: null, // (type, 瓶口的位置) → 聖水、土壤灑出去（main.js：史萊姆的灑出動畫與效果）
+      onDrop: null, // (item, 聲音的參數) → 物件撞到東西、發出聲音（多人連線用）
       onChange: null, // () → 手上的物件變了、變成別種（藥水喝完）
       reach: 2.4, // 多遠拿得到（公尺，從眼睛算）
       nearRange: 3, // 多近算附近（公尺，水平距離）
@@ -151,7 +152,7 @@ export class ItemManager {
     // 每一筆有自己的亂數：先放、後放（那個房間晚一點才產生）位置都一樣
     this.waiting = placements
       .flatMap(p => (p.tile in cells[0] ? cells.filter(cell => cell[p.tile]).map(cell => ({ ...p, tile: cell.n })) : p))
-      .map((placement, k) => ({ placement, rng: createRandom(mixSeed(seed, 791900 + k)) }))
+      .map((placement, k) => ({ placement, id: `p${k}`, rng: createRandom(mixSeed(seed, 791900 + k)) }))
     this.placeWaiting()
     bag.forEach(({ type, count = 1 }) => {
       for (let k = 0; k < count; k++) this.inventory.add(this._create(type))
@@ -163,13 +164,13 @@ export class ItemManager {
 
   /** 放置：圖塊已經產生好的先放，其他的等產生好再放（main.js 每產生好一間就呼叫） */
   placeWaiting() {
-    this.waiting = this.waiting.filter(({ placement, rng }) => {
+    this.waiting = this.waiting.filter(({ placement, id, rng }) => {
       const tile = this._tileOf(placement, rng)
       if (!tile) return true
       for (let k = placement.count ?? 1; k > 0; k--) {
         if (placement.chance !== undefined && !rng.chance(placement.chance)) continue // 偶爾才有
         const position = this._findPlace(placement, tile, rng)
-        if (position) this.add(placement.type, position, rng.range(0, Math.PI * 2)).quietTime = 1 // 剛生成、落到地上的那一下不出聲
+        if (position) Object.assign(this.add(placement.type, position, rng.range(0, Math.PI * 2)), { id: `${id}-${k}`, quietTime: 1 }) // 剛生成、落到地上的那一下不出聲
         else console.warn('[ItemManager] 找不到空位', placement)
       }
       return false
@@ -200,8 +201,8 @@ export class ItemManager {
   }
 
   /** 把新的物件放到任務的位置（quests.slots） */
-  addToSlot(slot) {
-    this._fix(this._create(slot.type), slot)
+  addToSlot(slot, id) {
+    this._fix(Object.assign(this._create(slot.type), { id }), slot)
   }
 
   /** 火把台上的火把是不是燒著（原本的、後來插上去的都算）；torch = dungeon.torches 的一筆 */
@@ -360,6 +361,50 @@ export class ItemManager {
     item.object.removeFromParent()
     item.object.traverse(obj => obj.geometry?.dispose())
     this.items = this.items.filter(other => other !== item)
+  }
+
+  /** 多人連線：拿掉一個物件，不管在哪裡（被別人拿走了） */
+  erase(item) {
+    if (this.holding?.item === item) this.stopHold()
+    if (this.drinking?.item === item) this.drinking = null
+    this.detach(item)
+    if (this._isInBag(item)) this.inventory.remove(item)
+    this.flying = this.flying.filter(fly => fly.item !== item)
+    if (item === this.held) this.held = null
+    if (item === this.offhand) this.offhand = null
+    if (item.fire) this.torchLights.remove(item.fire)
+    item.fire = null
+    this.destroy(item)
+    this.onChange?.()
+  }
+
+  _isInBag(item) {
+    const { slots, left } = this.inventory
+    return slots.includes(item) || left === item
+  }
+
+  /** 多人連線：從原本的地方拿下來（地上、火把台、任務的位置） */
+  detach(item) {
+    if (item.body) this.physics.removeBody(item.body)
+    if (item.slot) item.slot.item = null
+    Object.assign(item, { body: null, slot: null, bracket: null, isLoose: false, isSwallowed: false })
+    item.object.scale.setScalar(1)
+  }
+
+  /** 多人連線：別人丟的東西停下來了（isLoose：之前沒有物理，只播放位置），變回地上的物件 */
+  land(item, isStill) {
+    item.isLoose = false
+    this._addToWorld(item)
+    if (isStill) item.body.sleep()
+  }
+
+  /** 多人連線：別的玩家的手：只有拿東西、揮擊、投擲的動作（_followCamera、_updateFire），沒有背包與物理 */
+  static createHands({ camera, dungeon, torchLights, materials }) {
+    return Object.assign(Object.create(ItemManager.prototype), {
+      ...{ camera, dungeon, torchLights, materials },
+      ...{ held: null, offhand: null, swing: null, holding: null, drinking: null, avatar: null, throwLift: 0, followTime: 0, castLift: 0, pourTilt: 0 },
+      ...{ _v: new THREE.Vector3(), _q: new THREE.Quaternion(), _box: new THREE.Vector3(), _box2: new THREE.Vector3() },
+    })
   }
 
   /** 測試用：放一個物件到背包（滿了就放在面前的地上） */
@@ -649,7 +694,9 @@ export class ItemManager {
     item.dropSpeed = speed
     const { drop, surface: own } = ITEM_TYPES[item.type]
     const position = new THREE.Vector3().copy(body.translation())
-    this.sounds?.drop(drop ?? own, Math.min(1, speed / 6), surface, { position, cell: this.dungeon.getCell(position.x, position.z) }, item.isThrown ? 1 : DROP_SOUND)
+    const sound = [drop ?? own, Math.min(1, speed / 6), surface, { position, cell: this.dungeon.getCell(position.x, position.z) }, item.isThrown ? 1 : DROP_SOUND]
+    this.sounds?.drop(...sound)
+    this.onDrop?.(item, sound)
   }
 
   _addToWorld(item) {
@@ -662,6 +709,7 @@ export class ItemManager {
   _takeTorch(torch) {
     const type = torchType(torch)
     const item = this._create(type, torch.prop)
+    item.id = `t${torch.key}`
     item.bracket = torch
     torch.matrix.decompose(item.object.position, item.object.quaternion, item.object.scale)
     item.object.position.copy(this._v.set(0, ITEM_TYPES[type].bottom, 0).applyMatrix4(torch.matrix))
@@ -676,12 +724,17 @@ export class ItemManager {
     if (item === this.held) this.held = null
     else this.offhand = null
     this.inventory.remove(item)
+    this._mount(item, torch)
+    this.onChange?.()
+    this.onAction?.('putTorch')
+  }
+
+  /** 固定在火把台上 */
+  _mount(item, torch) {
     item.bracket = torch
     item.object.scale.setScalar(1)
     item.object.quaternion.setFromRotationMatrix(torch.matrix)
     item.object.position.set(0, ITEM_TYPES[item.type].bottom, 0).applyMatrix4(torch.matrix)
-    this.onChange?.()
-    this.onAction?.('putTorch')
   }
 
   /** 手上的物件放到任務的位置：騎士的手、書台桌 */

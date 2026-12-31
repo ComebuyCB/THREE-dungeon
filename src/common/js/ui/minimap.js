@@ -262,7 +262,7 @@ export class Minimap {
   }
 
   /** 大地圖的圖示：地形的在下面，任務的在最上面；任務的地點寫上名稱 */
-  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [] }, at, s) {
+  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, s) {
     const { ctx, unit, images } = this
     const icon = (name, p, r, color) => {
       const [x, y] = at(p.x, p.z)
@@ -277,6 +277,13 @@ export class Minimap {
     const spots = quests.filter((p, k) => quests.findIndex(q => q.icon === p.icon && Math.hypot(q.x - p.x, q.z - p.z) < 2) === k) // 書台桌左右兩個位置算一個
     spots.forEach(p => icon(p.icon, p, 15, '#fff'))
     slimes.forEach(p => icon('slime', p, 11))
+    players.forEach(p => {
+      const [x, y] = at(p.x, p.z)
+      ctx.beginPath()
+      ctx.arc(x, y, 8 * unit, 0, Math.PI * 2)
+      ctx.fillStyle = p.color
+      ctx.fill()
+    })
     marks.forEach(p => this._drawCross(...at(p.x, p.z), 7 * unit, 3 * unit))
     spots.forEach(p => {
       const [x, y] = at(p.x, p.z)
@@ -375,7 +382,7 @@ export class Minimap {
     })
   }
 
-  _drawDots({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [] }, at, scale) {
+  _drawDots({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, scale) {
     const { ctx } = this
     const dot = (p, color, r) => {
       const [x, y] = at(p.x, p.z)
@@ -415,6 +422,7 @@ export class Minimap {
     potions.forEach(p => dot(p, '#e0403a', 3))
     items.forEach(p => dot(p, '#ffd84a', 3))
     slimes.forEach(p => dot(p, '#5fe36e', 4)) // 史萊姆（測試用，設定面板可以關）
+    players.forEach(p => dot(p, p.color, 5)) // 一起玩的人
     ctx.lineWidth = 1
   }
 

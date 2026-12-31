@@ -9,6 +9,7 @@ const FORMATS = {
 
 /**
  * MenuSettings：選單裡的「設定」頁（畫質、滑鼠靈敏度、亮度、音量），給玩家用的；細項在右側的設定面板
+ * 種子碼在標題的「單人遊戲」頁（還沒開始才能改）
  * 畫質由 main.js 處理（要重建地下城）；其他的拉動就立刻套用並存在瀏覽器；開著的時候背景變透明，看得到亮度的變化
  */
 export class MenuSettings {
@@ -20,7 +21,7 @@ export class MenuSettings {
       openEl: '.js-settings-open',
       closeEl: '.js-settings-close',
       resetEl: '.js-settings-reset',
-      seedEl: '.js-seed-input', // 種子碼（只有標題畫面看得到）
+      seedEl: '.js-seed-input', // 種子碼（標題的「單人遊戲」頁、多人遊戲的房間）
       randomEl: '.js-seed-random',
     }
 
@@ -34,7 +35,7 @@ export class MenuSettings {
 
     // 3. setup DOM cache
     this.screen = document.querySelector(def.screenEl)
-    this.seedInput = document.querySelector(def.seedEl)
+    this.seedInputs = [...document.querySelectorAll(def.seedEl)]
     this.inputs = [...document.querySelector(def.el).querySelectorAll('input[data-key]')]
 
     // 4. setup runtime state
@@ -58,11 +59,13 @@ export class MenuSettings {
       this.game.setQuality(this.game.defaults.quality)
     })
     // 種子碼：填好（按 Enter、點別的地方）就換；只能填數字（程式改過內容，瀏覽器就不一定發出 change，所以用 blur）
-    this.seedInput.addEventListener('input', () => (this.seedInput.value = this.seedInput.value.replace(/\D/g, '')))
-    this.seedInput.addEventListener('click', () => this.seedInput.select()) // 直接打就換掉原本的
-    this.seedInput.addEventListener('blur', () => this._setSeed(Number(this.seedInput.value)))
-    this.seedInput.addEventListener('keydown', e => e.key === 'Enter' && this.seedInput.blur())
-    document.querySelector(this.randomEl).addEventListener('click', () => this._setSeed())
+    this.seedInputs.forEach(input => {
+      input.addEventListener('input', () => (input.value = input.value.replace(/\D/g, '')))
+      input.addEventListener('click', () => input.select()) // 直接打就換掉原本的
+      input.addEventListener('blur', () => this._setSeed(Number(input.value)))
+      input.addEventListener('keydown', e => e.key === 'Enter' && input.blur())
+    })
+    document.querySelectorAll(this.randomEl).forEach(button => button.addEventListener('click', () => this._setSeed()))
     // 按住亮度的滑桿：設定視窗變透明（只留那一行），放開恢復
     const box = document.querySelector(this.el)
     box.querySelectorAll('.js-peek').forEach(row => {
@@ -98,7 +101,7 @@ export class MenuSettings {
   /** 滑桿與數字換成目前的值 */
   refresh() {
     const { settings, defaults } = this.game
-    this.seedInput.value = this.game.titleSeed ?? ''
+    this._showSeed()
     this.inputs.forEach(input => {
       const { key } = input.dataset
       input.value = settings[key]
@@ -111,7 +114,11 @@ export class MenuSettings {
   /** 換種子碼；不給 = 隨機；填 0、空白 = 不換 */
   _setSeed(seed) {
     if (seed !== 0 && seed !== this.game.titleSeed) this.game.setTitleSeed(seed)
-    this.seedInput.value = this.game.titleSeed
+    this._showSeed()
+  }
+
+  _showSeed() {
+    this.seedInputs.forEach(input => (input.value = this.game.titleSeed ?? ''))
   }
 
   _apply() {

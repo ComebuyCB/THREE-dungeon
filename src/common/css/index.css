@@ -30,8 +30,15 @@ body { position: absolute; inset: 0; height: min(100%, 100vw); margin: auto 0; c
 /* 第一個按鈕（繼續、開始遊戲）：實心、大一點 */
 .index_start-btn.is_main { width: 280px; padding: 14px 0; margin-bottom: 12px; background: linear-gradient(#f3cd8e, #cf9444); border-color: #f3cd8e; color: #1a120b; font-size: 22px; font-weight: 900; box-shadow: 0 0 24px rgba(255, 150, 60, .35); }
 .index_start-btn.is_main:hover { background: linear-gradient(#ffe2b0, #e6ac5c); box-shadow: 0 0 32px rgba(255, 160, 70, .6); }
-/* 標題畫面（body.is_title，還沒有地下城）：下面寫種子碼、設定裡可以換種子碼，沒有遊戲中的介面；遊戲中的選單：有「回到標題」 */
-.is_title .js-to-title, body:not(.is_title) :is(.index_settings-seed, .index_start-seed) { display: none; }
+/* 標題畫面（body.is_title，還沒有地下城）：沒有遊戲中的介面；第一層 = 單人、多人、教學、設定，「單人遊戲」裡（is_solo）= 開始、從頭開始、存檔；遊戲中的選單：有「回到標題」 */
+.is_title .js-to-title, body:not(.is_title) :is(.index_settings-seed, .index_start-seed, .js-solo, .js-solo-back, #tutorialButton) { display: none; }
+.is_title .index_start:not(.is_solo) .index_start-box > :is(#startButton, .js-new-run, .index_start-line, .js-saves-open, .js-solo-back, .index_settings-seed, .index_start-seed) { display: none; }
+.is_title .index_start.is_solo .index_start-box > :is(.js-solo, .js-room-open, #tutorialButton, .index_start-setting) { display: none; }
+/* 「從頭開始」裡（is_new）= 開始、種子碼、返回；外面那一層：有存檔（has_run）才有「繼續遊戲」 */
+.is_title .index_start.is_new .index_start-box > :is(.js-new-run, .index_start-line, .js-saves-open, .index_start-seed),
+.is_title .index_start.is_solo:not(.is_new) .index_start-box > .index_settings-seed,
+.is_title:not(.has_run) .index_start.is_solo:not(.is_new) .index_start-box > :is(#startButton, .index_start-seed) { display: none; }
+body:not(.is_title) :is(.js-new-run, .index_start-line, .js-saves-open, .js-room-open), .has_run .index_settings-seed { display: none; }
 :is(.is_title, .is_walking) :is(.index_aim, .index_ring, .index_prompt, .index_skills, .index_held-name, .index_hotbar, .index_hud, .index_quest, .index_vitals, .index_sound, .index_light, .index_map, .index_timer, .index_gui) { visibility: hidden; }
 body.is_title .index_keys { display: none; } /* 操作說明：遊戲中按 Esc 才顯示 */
 /* 標題畫面後面的 3D 場景（titleScene.js）：做好才淡入；中間暗一點，標題與按鈕看得清楚 */
@@ -48,6 +55,9 @@ body.is_entering .index_start { display: none; } /* 走進地下城的過場動�
 .is_leaving .index_start-btn.is_main { position: relative; animation: glow_press .7s ease-out both; }
 .is_leaving .index_start-btn.is_main::after { content: ''; position: absolute; inset: -1px; border: 2px solid #ffd99a; animation: glow_ring .8s ease-out both; }
 .is_leaving.is_gone .index_start-btn.is_main { animation: glow_leave .6s ease-in both; }
+/* 從讀取存檔開始：整頁淡出，按下的按鈕疊一個一樣的在原位（main.js 的 _glowButton），跑一樣的動畫 */
+.is_leaving .index_saves { animation: leave_fade .6s ease-in .1s both; }
+.is_leaving .index_start-btn.is_main.index_start-glow { position: absolute; box-sizing: border-box; margin: 0; padding: 0; font-size: 15px; letter-spacing: normal; text-indent: 0; }
 @media (prefers-reduced-motion: reduce) {
   .is_leaving .index_start-box > :not(.is_main), .is_leaving.is_gone .index_start-btn.is_main { animation-name: leave_fade; }
   .is_leaving .index_start-btn.is_main::after { display: none; }
@@ -84,7 +94,10 @@ body .index_start.is_cut { transition: none; } /* 開始遊戲：選單直接消
   .index_start-hint { position: static; width: 240px; margin: 8px 0 0; text-align: center; transform: none; }
 }
 
-.index_start-seed { margin: 0; color: rgba(233, 226, 214, .6); font-size: 14px; font-variant-numeric: tabular-nums; }
+/* 「單人遊戲」：上面 = 開始玩，下面 = 讀取存檔、返回 */
+.index_start-line { width: 240px; height: 1px; margin: 12px 0; background: linear-gradient(90deg, transparent, var(--accent), transparent); border: 0; }
+
+.index_start-seed { margin: 0; color: rgba(233, 226, 214, .6); font-size: 14px; line-height: 1.7; text-align: center; white-space: pre-line; font-variant-numeric: tabular-nums; }
 
 .index_start-sub { padding: 6px 24px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .5); color: var(--accent); font: 15px var(--ff-NotoSerifTC); cursor: pointer; transition: background .2s ease; }
 .index_start-sub:hover { background: rgba(232, 184, 112, .2); }
@@ -94,6 +107,50 @@ body .index_start.is_cut { transition: none; } /* 開始遊戲：選單直接消
 .index_start.is_setting { background: none; }
 /* 是否教學：打開時取代選單內容 */
 .index_start:not(.is_asking) .index_ask, .index_start.is_asking .index_start-box:not(.index_ask) { display: none; }
+/* 多人遊戲 */
+.index_start:not(.is_room) .index_room, .index_start.is_room:not(.is_saves) .index_start-box:not(.index_room), .index_start.is_room.is_saves .index_room { display: none; }
+.index_room [hidden] { display: none; }
+.index_room-menu { display: flex; flex-direction: column; align-items: center; gap: 16px; min-width: 280px; }
+.index_room-label { margin: 0; color: rgba(233, 226, 214, .7); font-size: 14px; }
+.index_room-form { display: flex; gap: 8px; }
+.index_room-input { box-sizing: border-box; width: 136px; padding: 6px 12px; background: rgba(0, 0, 0, .4); border: 1px solid rgba(232, 184, 112, .5); color: #e9e2d6; font: 600 18px var(--ff-NotoSansTC); letter-spacing: .2em; text-align: center; text-transform: uppercase; }
+.index_room-input.is_name { width: 200px; font: 600 16px var(--ff-NotoSerifTC); letter-spacing: normal; text-transform: none; }
+.index_room-input::placeholder { color: rgba(233, 226, 214, .4); }
+.index_room-code { margin: 0; color: var(--accent); font: 900 40px var(--ff-NotoSansTC); letter-spacing: .2em; text-indent: .2em; user-select: text; }
+.index_room-head, .index_room-run { display: flex; align-items: center; gap: 16px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.index_room-run .index_start-sub { padding: 6px 16px; }
+.index_room-seed { display: flex; align-items: center; gap: 12px; }
+.index_room-seed .js-seed-input { width: 112px; }
+.index_room-line { width: 1px; height: 24px; background: rgba(232, 184, 112, .5); }
+.index_room-list { display: grid; grid-template-columns: repeat(4, 112px); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.index_room-seat { display: flex; flex-direction: column; align-items: center; gap: 4px; box-sizing: border-box; width: 100%; padding: 16px 0 12px; background: rgba(0, 0, 0, .35); border: 1px dashed color-mix(in srgb, var(--seat) 50%, transparent); border-top: 6px solid var(--seat); color: var(--seat); font: 600 16px var(--ff-NotoSerifTC); cursor: pointer; opacity: .6; transition: opacity .2s ease, background .2s ease; }
+.index_room-seat span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.index_room-seat small { font-size: 13px; font-weight: 400; }
+.index_room-seat:hover, .index_room-seat:focus-visible { background: color-mix(in srgb, var(--seat) 20%, transparent); opacity: 1; }
+.index_room-seat.is_taken { background: rgba(0, 0, 0, .35); border-style: solid; cursor: default; opacity: 1; }
+.index_room-seat.is_me { background: color-mix(in srgb, var(--seat) 25%, transparent); }
+/* 存檔 */
+.index_start:not(.is_saves) .index_saves, .index_start.is_saves .index_start-box:not(.index_saves) { display: none; }
+.index_saves-list { display: grid; gap: 8px; max-height: 320px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.index_saves-item { display: grid; grid-template-columns: auto 96px 64px; gap: 16px; align-items: center; padding-right: 8px; border: 1px solid rgba(232, 184, 112, .2); font-size: 15px; transition: background .2s ease; }
+.index_saves-item:hover { background: rgba(232, 184, 112, .08); }
+.index_saves-item.is_picked { border-color: var(--accent); background: rgba(232, 184, 112, .12); }
+/* 點這一格 = 選來下載；左邊的圓點 = 選了哪一個 */
+.index_saves-pick { display: grid; grid-template-columns: 12px 64px 128px 136px; gap: 16px; align-items: center; padding: 14px 0 14px 16px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.index_saves-pick::before { content: ''; box-sizing: border-box; width: 12px; height: 12px; border: 1px solid var(--accent); border-radius: 50%; }
+.index_saves-pick[aria-pressed="true"]::before { background: var(--accent); box-shadow: inset 0 0 0 2px #14100c; }
+.index_saves-pick:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.index_saves-floor { color: var(--accent); font-weight: 600; }
+.index_saves-info { color: rgba(233, 226, 214, .8); font-size: 14px; font-variant-numeric: tabular-nums; }
+.index_saves-item .index_start-sub { padding: 6px 0; }
+.index_saves-item .index_start-sub.is_sure { background: linear-gradient(#f3cd8e, #cf9444); border-color: #f3cd8e; color: #1a120b; font-weight: 900; box-shadow: 0 0 16px rgba(255, 150, 60, .35); }
+.index_saves-item .index_start-sub.is_sure:hover { background: linear-gradient(#ffe2b0, #e6ac5c); }
+.index_saves-item .index_start-sub.is_remove { padding: 4px 0; background: #4a1410; border-color: #7a2a22; color: #e8b8ac; font-size: 13px; }
+.index_saves-item .index_start-sub.is_remove:hover { background: #6e1f18; }
+.index_saves-empty { padding: 16px 64px; color: rgba(233, 226, 214, .7); font-size: 15px; text-align: center; }
+.index_saves-note { min-height: 20px; margin: 0; color: var(--accent); font-size: 14px; }
+.index_start-sub:disabled { opacity: .45; cursor: default; }
+.index_start-sub:disabled:hover { background: var(--panel-bg); }
 /* 是否離開教學 */
 .index_start:not(.is_finish) .index_finish, .index_start.is_finish .index_start-box:not(.index_finish) { display: none; }
 /* 逃生成功的結算 */
@@ -102,7 +159,7 @@ body .index_start.is_cut { transition: none; } /* 開始遊戲：選單直接消
 .index_result-list { display: grid; grid-template-columns: auto auto; gap: 10px 32px; margin: 0; font-size: 15px; }
 .index_result-list dt { color: rgba(233, 226, 214, .7); }
 .index_result-list dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.index_ask, .index_finish { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
+.index_ask, .index_finish, .index_saves, .index_room { gap: 24px; padding: 32px 40px; background: var(--panel-bg); border: 1px solid rgba(232, 184, 112, .35); border-radius: 4px; }
 .index_ask-text { margin: 0; font-size: 15px; line-height: 1.8; text-align: center; }
 
 .index_start:not(.is_setting) .index_settings, .index_start.is_setting .index_start-box:not(.index_settings) { display: none; }
@@ -117,8 +174,8 @@ body .index_start.is_cut { transition: none; } /* 開始遊戲：選單直接消
 .index_settings-row output { text-align: right; font-variant-numeric: tabular-nums; }
 /* 種子碼：只有標題畫面有 */
 .index_settings-row.index_settings-seed { grid-template-columns: 88px 180px 88px; }
-.index_settings-row .js-seed-input { box-sizing: border-box; padding: 6px 12px; background: rgba(0, 0, 0, .4); border: 1px solid rgba(232, 184, 112, .5); color: #e9e2d6; font: 15px var(--ff-NotoSerifTC); font-variant-numeric: tabular-nums; cursor: text; }
-.index_settings-row .js-seed-input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+:is(.index_settings-row, .index_room-seed) .js-seed-input { box-sizing: border-box; padding: 6px 12px; background: rgba(0, 0, 0, .4); border: 1px solid rgba(232, 184, 112, .5); color: #e9e2d6; font: 15px var(--ff-NotoSerifTC); font-variant-numeric: tabular-nums; cursor: text; }
+.js-seed-input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .index_settings-seed .index_start-sub { padding: 6px 0; }
 .index_settings-actions { display: flex; gap: 16px; }
 
@@ -204,6 +261,7 @@ body:has(.index_start.is_finish) :is(.index_quest, .index_tutorial) { display: n
 /* 逃生成功：人物消失，其他介面都藏起來 */
 .index_escape { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: radial-gradient(circle, rgba(0, 0, 0, .45), transparent 60%); text-shadow: 0 2px 12px #000; visibility: hidden; opacity: 0; pointer-events: none; }
 .is_escaped .index_escape { visibility: visible; opacity: 1; transition: opacity 1s ease; }
+.is_menu .index_escape { visibility: hidden; transition: none; } /* 不要疊在選單後面 */
 .index_escape-title { margin: 0; color: #ffe2ae; font-size: 64px; font-weight: 600; letter-spacing: .3em; text-indent: .3em; }
 .index_escape-text { margin: 0; font-size: 18px; letter-spacing: .1em; }
 .is_escaped :is(.index_hotbar, .index_hud, .index_quest, .index_aim, .index_ring, .index_prompt, .index_vitals) { visibility: hidden; }

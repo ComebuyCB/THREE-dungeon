@@ -116,6 +116,11 @@ export class Physics {
     this.work(this.budget)
   }
 
+  /** (x, z) 底下的形狀都建好了：可以放東西，不用臨時建一整塊 */
+  isReadyAt(x, z) {
+    return this._cellsAt(x, z, 1).every(cell => this.statics.has(cell.n))
+  }
+
   /** 走進起點房之前（main.js）：這些圖塊的形狀先分好幾個畫面建好，放物件時才不用一次建；回傳還有沒有 */
   prebuild(cells, ms) {
     cells.forEach(cell => this.statics.has(cell.n) || this.wanted.set(cell.n, cell))

@@ -1,0 +1,140 @@
+import * as THREE from 'three'
+import { Avatar } from '../character/avatar.js'
+import { ItemManager } from '../items/itemManager.js'
+import { ITEM_TYPES } from '../items/itemTypes.js'
+import { Track, Clock } from './track.js'
+
+export const PLAYER_COLORS = ['#ffd08a', '#8fc6ff', '#9be08a', '#f0a0c8'] // 每個位置（seat）的顏色：名字、小地圖、長袍
+const DELAY = 0.09 // 晚幾秒播放：網路忽快忽慢時才不會一頓一頓
+const HIDE = 0.55 // 跟自己的眼睛太近（公尺）就不畫，不然會看到身體裡面
+
+/**
+ * RemotePlayer：別的玩家：跟第三人稱一樣的人物（avatar.js），手上的東西、火光、揮擊與投擲的動作都照他傳來的狀態
+ * state（送出的格式）見 multiplayer.js 的 _sendPlayer
+ */
+export class RemotePlayer {
+  constructor({ seat, name, game }) {
+    this.seat = seat
+    this.game = game
+    this.track = new Track() // [x, y, z, yaw, pitch, vx, vz, 步伐]
+    this.clock = new Clock(DELAY)
+    this.state = null // 最後收到的
+    this.isHidden = false // 已經逃出去了
+    const { player, itemManager } = game
+    this.body = { position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
+    this.hands = ItemManager.createHands(itemManager)
+    this.castHand = { lift: 0, glow: { visible: false } }
+    this.avatar = new Avatar({ scene: game.scene, camera: game.camera, player: this.body, itemManager: this.hands, castHand: this.castHand, applyLight: materials => game.torchLights.applyTo(materials) })
+    this.avatar.isOn = true
+    this.avatar.model.visible = false
+    this.hands.avatar = this.avatar
+    const color = new THREE.Color(PLAYER_COLORS[seat])
+    ;[this.avatar.materials.robe, this.avatar.materials.cloak].forEach(material => material.color.multiply(color).multiplyScalar(1.3))
+    this.label = createLabel(name, PLAYER_COLORS[seat])
+    this.label.visible = false
+    game.scene.add(this.label)
+  }
+
+  // public
+
+  receive(message, now) {
+    this.clock.receive(message.s, now)
+    this.track.push(message.s, message.v)
+    this.state = message
+    this.isHidden = !!message.x
+    const { hands } = this
+    this._hold('held', message.h)
+    this._hold('offhand', message.o)
+    hands.swing = message.w ? { time: message.w[0], length: message.w[1], isWeapon: !!message.w[2] } : null
+    hands.holding = message.c ? { time: message.c } : null
+    hands.drinking = message.d ? { time: message.d } : null
+    hands.pourTilt = message.u
+    hands.castLift = this.castHand.lift = message.l
+    hands.followTime = message.f
+  }
+
+  update(delta, now, isVisible) {
+    const values = this.track.sample(this.clock.at(now))
+    if (!values) return
+    const { body, hands, avatar, state } = this
+    const [x, y, z, yaw, pitch, vx, vz, phase] = values
+    body.position.set(x, y, z)
+    body.velocity.set(vx, 0, vz)
+    Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k })
+    // 兩次訊息之間：動作自己往前走
+    ;[hands.swing, hands.holding, hands.drinking].forEach(action => action && (action.time += delta))
+    if (hands.swing?.time > hands.swing?.length) hands.swing = null
+    hands.followTime = Math.max(0, hands.followTime - delta)
+    const { position: eye } = this.game.camera
+    const isNear = Math.hypot(eye.x - x, eye.z - z) < HIDE && Math.abs(eye.y - y - body.eyeHeight) < 1.2
+    const isShown = !this.isHidden && !isNear && isVisible(x, z)
+    ;['held', 'offhand'].forEach(key => {
+      const item = hands[key]
+      if (!item) return
+      if (this.isHidden) item.object.removeFromParent()
+      hands._followCamera(item, delta)
+      hands._updateFire(item) // 看不到人也要有火光（從牆角照過來）
+      item.object.visible = isShown
+    })
+    avatar.update(delta)
+    avatar.model.visible = isShown
+    this.label.visible = isShown
+    this.label.position.set(x, y + (body.isCrouch ? body.crouchEyeHeight : body.eyeHeight) + 0.42, z)
+  }
+
+  /** 手上燒著的火（聲音用） */
+  get fires() {
+    return [this.hands.held, this.hands.offhand].map(item => item?.fire).filter(Boolean)
+  }
+
+  dispose() {
+    this._hold('held', null)
+    this._hold('offhand', null)
+    const { model, materials } = this.avatar
+    model.removeFromParent()
+    model.traverse(obj => obj.geometry?.dispose())
+    Object.values(materials).forEach(material => material.dispose())
+    this.label.removeFromParent()
+    this.label.material.map.dispose()
+    this.label.material.dispose()
+  }
+
+  // internal
+
+  /** 手上換了東西 */
+  _hold(key, type) {
+    const { hands, game } = this
+    const before = hands[key]
+    if ((before?.type ?? null) === (type ?? null)) return
+    if (before) {
+      if (before.fire) game.torchLights.remove(before.fire)
+      before.object.removeFromParent()
+      before.object.traverse(obj => obj.geometry?.dispose())
+    }
+    hands[key] = null
+    if (!ITEM_TYPES[type]) return
+    hands[key] = { type, object: ITEM_TYPES[type].build(hands._materialsOf(type)), pick: 0, from: null, fire: null }
+    game.scene.add(hands[key].object)
+  }
+}
+
+/** 頭上的名字 */
+function createLabel(text, color) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 512
+  canvas.height = 64
+  const ctx = canvas.getContext('2d')
+  ctx.font = '600 36px "Noto Sans TC", sans-serif'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.lineWidth = 6
+  ctx.strokeStyle = 'rgba(0, 0, 0, .8)'
+  ctx.strokeText(text, 256, 32, 500)
+  ctx.fillStyle = color
+  ctx.fillText(text, 256, 32, 500)
+  const map = new THREE.CanvasTexture(canvas)
+  map.colorSpace = THREE.SRGBColorSpace
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false, fog: false, toneMapped: false }))
+  sprite.scale.set(1.6, 0.2, 1)
+  return sprite
+}
