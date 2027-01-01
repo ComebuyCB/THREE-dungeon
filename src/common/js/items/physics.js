@@ -10,7 +10,7 @@ const GROUPS = { item: 0x0001ffff, flying: 0x0005ffff, person: 0x00020004 }
 const PERSON = { r: 0.27, head: 0.15, lie: 1.5 } // 其他玩家的形狀（圓柱：頭頂是平的，丟到頭才會彈開，不會沿著圓頂滑過去）：半徑、頭頂比眼睛高多少、倒地時多長（公尺）
 const LAND_SPEED = 1 // 飛行中的物件慢到這個速度（公尺 / 秒）以下 = 不算在飛了
 /** 材質名稱（textures.js）→ 打到時的聲音種類（itemSounds.js 的 hit）；沒列出的都是石頭 */
-const SURFACES = { timber: 'wood', bone: 'wood', iron: 'metal', steel: 'metal', gold: 'metal', dirt: 'soft' }
+const SURFACES = { timber: 'wood', bone: 'wood', iron: 'metal', steel: 'metal', gold: 'metal', dirt: 'soil' }
 export const surfaceOf = material => SURFACES[material] ?? 'stone'
 
 /**
@@ -26,7 +26,7 @@ export class Physics {
     const def = {
       dungeon: null, // DungeonBuilder
       onPerson: null, // (body, id, speed, { x, z }) → 飛行中的物件打到其他玩家（movePeople 的 id）：speed 同 onImpact，(x, z) = 從物件往那個人的方向
-      onImpact: null, // (body, speed, surface) → 物件撞到東西：speed = 這一下速度改變多少（公尺 / 秒），surface = 撞到什麼（stone、wood、metal、soft）
+      onImpact: null, // (body, speed, surface) → 物件撞到東西：speed = 這一下速度改變多少（公尺 / 秒），surface = 撞到什麼（stone、wood、metal、soil，別的物件 = 它的 sound，玩家 = person）
       minImpact: 0.7, // 比這個輕的不算撞到（滾動、慢慢停下來時一直碰地）
       minSpeed: 0.9, // 撞到之前至少要這麼快（公尺 / 秒）：幾乎不動的東西被石板推一下不算
       gravity: 9.8,
@@ -58,6 +58,7 @@ export class Physics {
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
     this.bodies = new Set() // 會動的物件
     this.people = new Map() // 其他玩家：編號 → { body, collider }
+    this.thin = new Set() // collider.handle：細細的東西（地刺的刺），看過去、伸手撿東西時不算擋住
     this.surfaces = new Map() // collider.handle → 不是石頭的種類（surfaceOf）；沒有 = 石頭
     this.building = null // 建到一半的圖塊：{ n, list, steps }
     this.wanted = new Map() // 等著慢慢建的圖塊：編號 → cell
@@ -134,7 +135,7 @@ export class Physics {
   }
 
   /** 加一個會動的物件；shapes = ColliderDesc[] */
-  addBody(shapes, position, quaternion) {
+  addBody(shapes, position, quaternion, sound) {
     this.ensure(position.x, position.z)
     const desc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z)
@@ -143,13 +144,17 @@ export class Physics {
       .setAngularDamping(this.angularDamping)
       .setCcdEnabled(true) // 小東西掉得快也不會穿過地板
     const body = this.world.createRigidBody(desc)
-    shapes.forEach(shape => this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution).setCollisionGroups(GROUPS.item), body))
+    shapes.forEach(shape => {
+      const collider = this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution).setCollisionGroups(GROUPS.item), body)
+      this.surfaces.set(collider.handle, sound)
+    })
     this.bodies.add(body)
     this.isQueryDirty = true
     return body
   }
 
   removeBody(body) {
+    for (let k = 0; k < body.numColliders(); k++) this.surfaces.delete(body.collider(k).handle)
     this.bodies.delete(body)
     this.world.removeRigidBody(body)
     this.isQueryDirty = true
@@ -173,7 +178,7 @@ export class Physics {
       if (!this.people.has(id)) {
         const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y, z))
         const collider = this.world.createCollider(RAPIER.ColliderDesc.cylinder(0.5, PERSON.r).setFriction(0.6).setRestitution(0.2).setCollisionGroups(GROUPS.person), body)
-        this.surfaces.set(collider.handle, 'soft')
+        this.surfaces.set(collider.handle, 'person')
         this.people.set(id, { body, collider })
       }
       const person = this.people.get(id)
@@ -193,6 +198,20 @@ export class Physics {
     })
   }
 
+  /** 圖塊的一個方塊（solids.boxes）往下沉 drop 公尺（踩下去的陷阱）：上面的東西跟著掉下去；還沒建的之後建在新的高度 */
+  sink(cell, box, drop) {
+    box.drop = drop
+    const collider = this.statics.get(cell.n)?.find(collider => collider.box === box)
+    if (!collider) return
+    const { elements: m } = box.matrix
+    collider.setTranslation({ x: m[12] + cell.x, y: m[13] - drop, z: m[14] + cell.z })
+    this.isQueryDirty = true
+    this.bodies.forEach(body => {
+      const p = body.translation()
+      if (body.isEnabled() && Math.hypot(p.x - m[12] - cell.x, p.z - m[14] - cell.z) < box.w + box.h) body.wakeUp()
+    })
+  }
+
   /** 推動、打飛一個物件：凍結中的先解除 */
   push(body, velocity) {
     const p = body.translation()
@@ -201,20 +220,20 @@ export class Physics {
     body.setLinvel(velocity, true)
   }
 
-  /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀（isPeople = 其他玩家也算）的距離；沒碰到 = max */
+  /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀（isPeople = 其他玩家也算；細的 thin 不算）的距離；沒碰到 = max */
   distance(origin, direction, max, isPeople = false) {
-    return this.hit(origin, direction, max, isPeople)?.distance ?? max
+    return this.hit(origin, direction, max, isPeople, false)?.distance ?? max
   }
 
-  /** 同 distance，但回傳 { distance, surface, isPerson }：surface = 打到什麼（stone、wood、metal、soft）；沒碰到 = null */
-  hit(origin, direction, max, isPeople = false) {
+  /** 同 distance，但回傳 { distance, surface, isPerson }：surface = 打到什麼（stone、wood、metal、soil、person）；沒碰到 = null */
+  hit(origin, direction, max, isPeople = false, isThin = true) {
     this.ensure(origin.x, origin.z)
     if (isPeople && this.people.size) this.isQueryDirty = true // 他們一直在動，要用到時才更新
     if (this.isQueryDirty) {
       this.world.updateSceneQueries()
       this.isQueryDirty = false
     }
-    const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, isPeople ? RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC : RAPIER.QueryFilterFlags.ONLY_FIXED)
+    const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, isPeople ? RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC : RAPIER.QueryFilterFlags.ONLY_FIXED, undefined, undefined, undefined, isThin ? undefined : this._isThick)
     return hit && { distance: hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone', isPerson: !!hit.collider.parent()?.isKinematic() }
   }
 
@@ -242,7 +261,7 @@ export class Physics {
         this.world.updateSceneQueries()
         this.isQueryDirty = false
       }
-      if (this.world.castRay(new RAPIER.Ray(start, direction), far, true, RAPIER.QueryFilterFlags.ONLY_FIXED)) return false
+      if (this.world.castRay(new RAPIER.Ray(start, direction), far, true, RAPIER.QueryFilterFlags.ONLY_FIXED, undefined, undefined, undefined, this._isThick)) return false
     }
     return true
   }
@@ -308,6 +327,8 @@ export class Physics {
 
   // internal
 
+  _isThick = collider => !this.thin.has(collider.handle)
+
   /** 這一步的速度突然改變（扣掉重力）= 撞到東西 */
   _checkImpact(body, before) {
     if (Math.hypot(before.x, before.y, before.z) < this.minSpeed) return
@@ -331,15 +352,21 @@ export class Physics {
     return null
   }
 
-  /** 物件碰到的固定形狀是什麼（stone、wood、metal、soft）；沒有碰到（撞到別的物件）= stone */
+  /** 物件碰到了什麼（onImpact 的 surface）；同時碰到好幾個 = 不是石頭的優先；沒有接觸點（彈開了）= 靠著的固定形狀 */
   _touching(body) {
-    let surface = 'stone'
+    const touched = []
+    const near = []
     for (let k = 0; k < body.numColliders(); k++) {
-      this.world.contactPairsWith(body.collider(k), other => {
-        surface = this.surfaces.get(other.handle) ?? surface
+      const collider = body.collider(k)
+      this.world.contactPairsWith(collider, other => {
+        const surface = this.surfaces.get(other.handle) ?? 'stone'
+        let isTouched = false
+        this.world.contactPair(collider, other, manifold => (isTouched ||= manifold.numContacts() > 0))
+        if (isTouched) touched.push(surface)
+        else if (!other.parent()) near.push(surface)
       })
     }
-    return surface
+    return (touched.length ? touched : near).find(surface => surface !== 'stone') ?? 'stone'
   }
 
   /** 幾乎不動一陣子了：停住 */
@@ -402,6 +429,7 @@ export class Physics {
   _removeColliders(list) {
     list.forEach(collider => {
       this.surfaces.delete(collider.handle)
+      this.thin.delete(collider.handle)
       this.world.removeCollider(collider, false)
     })
   }
@@ -443,18 +471,21 @@ export class Physics {
       const collider = this.world.createCollider(desc.setFriction(this.friction).setRestitution(this.restitution))
       if (surfaceOf(material) !== 'stone') this.surfaces.set(collider.handle, surfaceOf(material))
       list.push(collider)
+      return collider
     }
     const p = new THREE.Vector3()
     const q = new THREE.Quaternion()
     const s = new THREE.Vector3()
-    for (const { matrix, w, h, d } of solids.boxes) {
+    for (const box of solids.boxes) {
+      const { matrix, w, h, d, drop = 0, material } = box // drop：見 sink
       matrix.decompose(p, q, s)
-      add(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(p.x + cell.x, p.y, p.z + cell.z).setRotation(q))
+      add(RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setTranslation(p.x + cell.x, p.y - drop, p.z + cell.z).setRotation(q), material).box = box
       yield
     }
     for (const points of solids.hulls) {
       const desc = RAPIER.ColliderDesc.convexHull(points) // 太扁的點會回傳 null
-      add(desc?.setTranslation(cell.x, 0, cell.z), points.material)
+      const collider = add(desc?.setTranslation(cell.x, 0, cell.z), points.material)
+      if (collider && points.isThin) this.thin.add(collider.handle)
       yield
     }
     add(RAPIER.ColliderDesc.cuboid(half, 0.5, half).setTranslation(cell.x, -0.55, cell.z))

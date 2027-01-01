@@ -107,6 +107,7 @@ export class QuestManager {
     this.sources = [] // { type, title, name, position, motes, isUsed, cell }
     this.motes = [] // { points, cell }
     this.entry = null // 起點房背後的柵欄 { mesh, feature, time }：走進來之後關上，打不開；time = 放下來幾秒了（null = 還沒關）
+    this.campDoor = null // 安全房通往下一層的柵欄：出發時拉起來（liftCampDoor）
     this.gate = null // { mesh, feature, isOpen, time }
     this.chests = [] // { lid, feature, target, isOpen, time, contents, sword }
     this.traps = [] // { mesh, feature, inverse, isPressed, time }
@@ -133,7 +134,7 @@ export class QuestManager {
     })
     this.group.clear()
     this.burn.stop()
-    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, entry: null, chests: [], traps: [], magicBooks: [], isEscaped: false, skills: new Set(), recipes: {}, known: new Set(), pages: new Map(), method: null, pads: [], exitCells: [], goal: '', time: 0, checkTime: 0, supplyTime: 0, count: 0 })
+    Object.assign(this, { slots: [], lecterns: [], sources: [], motes: [], gate: null, entry: null, campDoor: null, chests: [], traps: [], magicBooks: [], isEscaped: false, skills: new Set(), recipes: {}, known: new Set(), pages: new Map(), method: null, pads: [], exitCells: [], goal: '', time: 0, checkTime: 0, supplyTime: 0, count: 0 })
     this._render()
   }
 
@@ -143,6 +144,7 @@ export class QuestManager {
       const { kind } = feature
       if (kind === 'gate') this._addGate(feature)
       if (kind === 'entryGate') this._addEntry(feature)
+      if (kind === 'campDoor') this.campDoor = this._gateMesh(feature)
       if (kind === 'chest') this._addChest(feature)
       if (kind === 'trap') this._addTrap(feature)
       if (SOURCES[kind]) this._addSource(feature, SOURCES[kind])
@@ -195,8 +197,7 @@ export class QuestManager {
   }
 
   _isPossible(id) {
-    const { needsSlimes, isPossible } = ENTRY_METHODS[id]
-    return !(needsSlimes && this.isMultiplayer) && isPossible(this)
+    return ENTRY_METHODS[id].isPossible(this)
   }
 
   /** 全部見聞的編號（多人同步用） */
@@ -327,8 +328,8 @@ export class QuestManager {
     this.uniforms.time.value += delta
     this.time += delta
     this.burn.update(delta)
-    const { reading, readLift } = this.itemManager
-    if (reading && readLift > 0.6) this.learn(this.pageOf(reading))
+    const { reading, readAmount } = this.itemManager
+    if (reading && readAmount > 0.6) this.learn(this.pageOf(reading))
     this._updateSources(delta)
     if (this.method) this._updateMethod(delta)
     // 華麗書本：微粒往上飄，跟著書走；讀過的內容、拿在手上、收進背包、打開在書台桌上就沒有
@@ -360,7 +361,7 @@ export class QuestManager {
     if (gate) {
       gate.mesh.visible = isVisible(gate.feature.cell)
       if (gate.isOpen && gate.time < GATE_RISE.length) this._raise(delta)
-      if (gate.isPassable && !this.isEscaped && !this.player.isNoclip && this._isAtTop(gate)) {
+      if (gate.feature.escape && gate.isPassable && !this.isEscaped && !this.player.isNoclip && this._isAtTop(gate)) {
         this.isEscaped = true
         this.onEscape?.()
       }
@@ -557,6 +558,11 @@ export class QuestManager {
     this.entry.mesh.position.y = ENTRY_UP
   }
 
+  /** 安全房通往下一層的柵欄：拉起來多少（0 ~ 1） */
+  liftCampDoor(t) {
+    if (this.campDoor) this.campDoor.position.y = ENTRY_UP * t
+  }
+
   /** 走進起點房：背後的柵欄放下來關上（跟出口打開時一樣的聲音、一樣久）；isInstant = 直接關著（跳過開場動畫） */
   closeEntry(isInstant = false) {
     const { entry } = this
@@ -604,11 +610,11 @@ export class QuestManager {
     this.gate = gate
   }
 
-  /** 會動的東西（鐵柵欄、寶箱蓋子）有沒有被 origin 往 direction 的射線打到（用外框算）：最近的 { distance, surface }，沒有 = null */
+  /** 沒有物理形狀的東西（鐵柵欄、寶箱蓋子）有沒有被 origin 往 direction 的射線打到（用外框算）：最近的 { distance, surface }，沒有 = null */
   hitMoving(origin, direction, max) {
     const { gate } = this
     const list = this.chests.map(({ lid, feature }) => ({ object: lid, surface: surfaceOf((feature.chestKind ?? 'iron') === 'iron' ? 'iron' : 'timber') })) // 華麗的寶箱是木頭的
-    ;[gate, this.entry].forEach(g => g && list.push({ object: g.mesh, surface: 'metal' }))
+    ;[gate?.mesh, this.entry?.mesh, this.campDoor].forEach(object => object && list.push({ object, surface: 'metal' }))
     let nearest = null
     list.forEach(({ object, surface }) => {
       if (!object.visible) return
@@ -709,6 +715,7 @@ export class QuestManager {
     trap.time = Math.min(TRAP_SINK, trap.time + delta)
     const drop = THREE.MathUtils.smoothstep(trap.time / TRAP_SINK, 0, 1) * trap.feature.drop
     trap.mesh.matrix.copy(trap.feature.matrix).multiply(new THREE.Matrix4().makeTranslation(0, -drop, 0))
+    this.itemManager?.physics?.sink(trap.feature.cell, trap.feature.box, drop)
   }
 
   /** 寶箱裡的東西：放在箱底，橫著排開；鐵劍斜斜靠著 */
@@ -803,7 +810,7 @@ export class QuestManager {
   _goal() {
     if (!this.method) return null
     const text = '找尋通往下一層的方法'
-    if (this.gate.isOpen) return { text: '前往下一層', hint: '鐵柵欄已經打開', isDone: true }
+    if (this.gate.isOpen) return { text: '前往下一層', hint: this.gate.feature.escape ? '鐵柵欄已經打開' : '到柵欄後面的安全房，在篝火旁坐下', isDone: true }
     if (this.known.has('entry')) return { text, hint: ENTRY_METHODS[this.method].goal, progress: this._progress() }
     if (this.known.has('trace')) return { text, hint: '柵欄上有痕跡，圖書館也許有答案' }
     if (this.libraryHint) return { text, hint: '圖書館裡的書也許寫著答案' }

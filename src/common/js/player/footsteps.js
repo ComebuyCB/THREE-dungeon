@@ -70,15 +70,16 @@ export class Footsteps {
 
   /**
    * 踩一步：mode = 'walk' | 'run' | 'crouch'；音量依 levels，跑步的碎石聲多一點
+   * place = 別的玩家踩的：{ gain = 遠近（0 ~ 1）, pan = 從左邊（-1）還是右邊（1）傳來 }
    */
-  step({ mode = 'walk', surface = 'stone' } = {}) {
+  step({ mode = 'walk', surface = 'stone', place = null } = {}) {
     const isRun = mode === 'run'
     if (this.ctx.state !== 'running') return
     this.isLeft = !this.isLeft
     const pan = this.ctx.createStereoPanner()
-    pan.pan.value = (this.isLeft ? -1 : 1) * rand(0.08, 0.18)
+    pan.pan.value = place ? place.pan : (this.isLeft ? -1 : 1) * rand(0.08, 0.18)
     const level = this.ctx.createGain()
-    level.gain.value = this.levels[mode] ?? 1
+    level.gain.value = (this.levels[mode] ?? 1) * (place?.gain ?? 1)
     const t = this.ctx.currentTime + 0.005
     const isSample = this.buffers.length > 0
     const isSoil = surface === 'soil' && !isSample

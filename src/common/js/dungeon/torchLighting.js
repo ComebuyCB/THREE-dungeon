@@ -53,6 +53,10 @@ vec4 torchLocal = vec4( transformed, 1.0 );
 torchLocal = instanceMatrix * torchLocal;
 #endif
 vTorchWorld = ( modelMatrix * torchLocal ).xyz;`)
+        .replace('#include <skinning_vertex>', `#include <skinning_vertex>
+#ifdef USE_SKINNING
+vTorchWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz; // 人物：彎好之後的位置
+#endif`)
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${PARS}${VOLUME_PARS}`)
         .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\n${LIGHTS}`)

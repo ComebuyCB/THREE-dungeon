@@ -37,7 +37,7 @@ export function roomOf(cell) {
 }
 
 export const THEME_NAMES = { library: '圖書館', statues: '雕像房', graveyard: '墓碑房', rubble: '石堆房', wood: '木頭房', treasure: '寶藏房' }
-const KIND_NAMES = { hall: '中央大廳', start: '起點房', exit: '出口房', stairs: '出口樓梯', corridor: '走廊', room: '普通房' }
+const KIND_NAMES = { hall: '中央大廳', start: '起點房', exit: '出口房', stairs: '出口樓梯', camp: '安全房', corridor: '走廊', room: '普通房' }
 
 /** 這一塊所在房間的名稱（不含大小） */
 export function roomTitle(cell) {
@@ -90,7 +90,7 @@ export function countOpenings(mask) {
 
 /**
  * 產生地下城的拼接（見 SPEC.md「生成規則」）：外圍封住、相鄰的邊一致、全部連通
- * 1. 中央大廳（正中間 4 × 4）、起點（最下面一排 3 × 2）、出口（離起點遠）先放，再放 6 間特殊房、1 ~ 3 間普通房（有時隔一格、有時貼著）
+ * 1. 中央大廳（正中間 4 × 4）、起點（最下面一排 3 × 2）、出口（最上面一排）先放，再放 6 間特殊房、1 ~ 3 間普通房（有時隔一格、有時貼著）
  * 2. 房間裡面的邊全部打開；其他的格子當走廊。中央大廳四面各一個門，隨機生成樹把全部連起來，再隨機多開幾條（環路）
  *    - 一段走廊最多 CORRIDOR_MAX 格；連不上的走廊拿掉（空地 isVoid：不生成、進不去）
  *    - 不能有「2 × 2 四條邊都開著、又不是同一間房間」的地方（看起來像一間大房間中間多一根柱子）：
@@ -99,6 +99,7 @@ export function countOpenings(mask) {
  * entry（起點房背後那道門）：'gate' = 開著的門，走進來之後鐵柵欄關上（entryStairs.js）；'rubble' = 被崩塌的石頭堵死，從倒下的柵欄上站起來
  * hallStyle（中央大廳）：'tree' = 大樹、'pool' = 大水池；只帶給 dungeonBuilder.js，不影響格局
  * 出口（exit）= 樓梯（1 × 2）接著出口房的那一格（往外的長樓梯從這一格蓋到下一格，isStairsPart）
+ * hasCamp = 還有下一層：同樣的 1 × 2 改成安全房（kind = 'camp'、isCamp，平的房間，camp.js），其他的格局都一樣
  * 走廊只留連得到的；死路的走廊大部分拿掉（留下來的也少一格），變成空地；中央大廳每一面的門、起點房旁邊都不會是死路；房間不會是死路（至少 2 個門）
  * @returns {{ size, tileSize, seed, start, exit, center, cells, rooms, entry, hallStyle }}
  *   cells 依編號排列（n = j × size + i + 1）：{ i, j, n, mask, type, rotation, x, z, isStart, isCenter, isVoid, isStairsPart, gone, room }；x / z = 圖塊中心的世界座標
@@ -109,7 +110,7 @@ export function generateLayout(options = {}) {
   // 放不下、連不起來：換一組亂數再來（最後一次不限制走廊的長度，一定連得起來）
   for (let attempt = 0; attempt < 40; attempt++) {
     const plan = planLayout(options, createRandom(attempt ? mixSeed(seed, 5000 + attempt) : seed), attempt < 39)
-    if (plan) return { ...assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300)))), entry: options.entry ?? 'rubble', hallStyle: options.hallStyle ?? 'tree' }
+    if (plan) return { ...assemble({ size: 12, tileSize: 10, seed, ...options }, addPartitions(plan, createRandom(mixSeed(seed, 7300)))), entry: options.entry ?? 'rubble', hallStyle: options.hallStyle ?? 'tree', hasCamp: !!options.hasCamp }
   }
   return null
 }
@@ -141,23 +142,21 @@ function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isSt
   if (!starts.length) return null
   const startRoom = put('start', ...starts[0])
   const startCell = index(startRoom.i0 + 1, 0)
-  const [sx, sz] = [startRoom.i0 + 1.5, 1]
 
-  // 3. 出口：出口房 3 × 2 + 樓梯 1 × 2，樓梯從出口房 3 那一邊的正中間那一塊往外（跟起點的入口一樣在牆的正中間）；離起點越遠越好
+  // 3. 出口：出口房 3 × 2 + 樓梯（或安全房）1 × 2，從出口房北邊正中間那一塊往北，貼著地圖最北邊（起點在最南邊）；東西向的位置隨機
   const exits = []
-  DIRS.forEach(d => {
+  DIRS.filter(d => d.key === 'N').forEach(d => {
     const [w, h] = d.dj ? [3, 2] : [2, 3]
     for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) {
-      if (!fits(i, j, w, h, 1)) continue
+      if (!fits(i, j, w, h)) continue // 可以貼著中央大廳（中間一定是牆，見 usable），不然只放得進左右兩個角落
       const [mi, mj] = d.dj ? [i + 1, d.dj > 0 ? j + 1 : j] : [d.di > 0 ? i + 1 : i, j + 1] // 出口房裡接著樓梯的那一塊
       const [oi, oj, fi, fj] = [mi + d.di, mj + d.dj, mi + d.di * 2, mj + d.dj * 2]
-      if (!fits(oi, oj, 1, 1) || !fits(fi, fj, 1, 1)) continue
-      exits.push({ room: [i, j, w, h], o: [oi, oj], f: [fi, fj], d, far: Math.abs(i + w / 2 - sx) + Math.abs(j + h / 2 - sz) })
+      if (!fits(oi, oj, 1, 1) || !fits(fi, fj, 1, 1) || fj !== size - 1) continue
+      exits.push({ room: [i, j, w, h], o: [oi, oj], f: [fi, fj], d })
     }
   })
   if (!exits.length) return null
-  exits.sort((a, b) => b.far - a.far)
-  const pick = rng.pick(exits.slice(0, Math.max(1, Math.ceil(exits.length * 0.25))))
+  const pick = rng.pick(exits)
   put('exit', ...pick.room)
   const { d } = pick
   const [[oi, oj], [fi, fj]] = [pick.o, pick.f]
@@ -252,7 +251,8 @@ function planLayout({ size = 12, loopChance = 0.25, gapChance = 0.5 }, rng, isSt
   const stairsLink = between(exit, far) // 樓梯的兩格：中間沒有牆
   const stairsEdge = between(exit, index(oi - d.di, oj - d.dj)) // 樓梯 ↔ 出口房
   ;[stairsLink, stairsEdge].forEach(edge => join(edge) && open(edge))
-  const usable = edges.filter(edge => !isInside(edge) && !stairsCells.has(edge.a) && !stairsCells.has(edge.b))
+  const isHallToExit = edge => [edge.a, edge.b].map(kindOf).sort().join() === 'exit,hall' // 出口房貼著中央大廳：不能直接走過去
+  const usable = edges.filter(edge => !isInside(edge) && !stairsCells.has(edge.a) && !stairsCells.has(edge.b) && !isHallToExit(edge))
   // 中央大廳：四面一定都有門
   const isHall = k => kindOf(k) === 'hall'
   DIRS.forEach(dir => {
@@ -451,7 +451,7 @@ function addPartitions(plan, rng) {
 }
 
 /** 拼接的結果 → cells、rooms（教學的固定地圖也用這個） */
-function assemble({ size, tileSize, seed }, { ids, units, edges, empty, startCell, exit, far }) {
+function assemble({ size, tileSize, seed, hasCamp = false }, { ids, units, edges, empty, startCell, exit, far }) {
   const masks = new Array(size * size).fill(0)
   edges.filter(edge => edge.isOpen).forEach(edge => {
     masks[edge.a] |= edge.bitA
@@ -461,9 +461,9 @@ function assemble({ size, tileSize, seed }, { ids, units, edges, empty, startCel
     const i = k % size
     const j = Math.floor(k / size)
     const kind = units[ids[k]]?.kind
-    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize, isStart: k === startCell, isCenter: kind === 'hall', isVoid: empty.has(k) || ids[k] < 0, isStairsPart: k === far, gone: new Set() }
+    return { i, j, n: k + 1, mask, ...classifyMask(mask), x: -i * tileSize, z: j * tileSize, isStart: k === startCell, isCenter: kind === 'hall', isVoid: empty.has(k) || ids[k] < 0, isStairsPart: k === far && !hasCamp, isCamp: hasCamp && kind === 'stairs', gone: new Set() }
   })
-  const rooms = units.map(({ kind, w, h, theme = null }, id) => ({ id, kind, w, h, theme, cells: [] }))
+  const rooms = units.map(({ kind, w, h, theme = null }, id) => ({ id, kind: hasCamp && kind === 'stairs' ? 'camp' : kind, w, h, theme, cells: [] }))
   cells.forEach((cell, k) => {
     if (cell.isVoid) return
     const room = rooms[ids[k]]

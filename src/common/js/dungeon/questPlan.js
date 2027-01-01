@@ -15,7 +15,7 @@ const CORNER_FIRES = 0.35 // 轉角的走廊（兩個門在相鄰的兩邊）幾
 
 /**
  * 任務的東西放在哪些圖塊（種子決定，換畫質也一樣），寫進 cell：
- *   isExit：出口（樓梯的入口）；shrine：特殊雕像是哪一種；hasLife：墓地的土有生命氣息；needsBarrel / needsSkeleton：一定要有破木桶、骷髏；theme：特殊房（THEMES，整間房間）
+ *   isExit：出口（樓梯的入口；安全房不算）；shrine：特殊雕像是哪一種；hasLife：墓地的土有生命氣息；needsBarrel / needsSkeleton：一定要有破木桶、骷髏；theme：特殊房（THEMES，整間房間）
  *   hasTrap：陷阱石塊；statues：雕像房這一塊放幾座雕像
  *   fire：火堆 { isLit, kind: 'campfire' | 'brazier', corner? }（corner = 走廊轉角的方向 [x, z]）或 null（沒有任務的小地圖 = undefined，照舊隨機）
  * 房間（layout.js 的 room）：起點、樓梯、中央大廳不放特殊雕像、不當特殊房；出口房（樓梯前面那 1 ~ 2 排）當普通房
@@ -23,7 +23,7 @@ const CORNER_FIRES = 0.35 // 轉角的走廊（兩個門在相鄰的兩邊）幾
  *   每塊最多一座特殊雕像，放在沒有洞口的牆前面（走廊：牆的正中間）
  */
 export function planQuests({ seed, exit, cells, rooms, isTutorial, tileSize = 10 }) {
-  cells.forEach(cell => Object.assign(cell, { isExit: cell === exit, isLibrary: false, shrine: null, shrine2: null, hasLife: false, needsBarrel: false, needsSkeleton: false, hasTrap: false, statues: 0, theme: null, fire: undefined }))
+  cells.forEach(cell => Object.assign(cell, { isExit: cell === exit && !cell.isCamp, isLibrary: false, shrine: null, shrine2: null, hasLife: false, needsBarrel: false, needsSkeleton: false, hasTrap: false, statues: 0, theme: null, fire: undefined }))
   if (!exit) return
   if (isTutorial) return planTutorial(cells)
   const rng = createRandom(mixSeed(seed, 4111))

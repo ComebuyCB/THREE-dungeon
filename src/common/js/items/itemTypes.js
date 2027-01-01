@@ -19,9 +19,9 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
  *   kind：分類（背包裡名稱旁邊的小字）
- *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）；isSword：劍類，學會「劍聖」之後有特別的用法
- *   surface：被打到時的聲音（wood、metal）；沒有 = 悶悶的一聲
- *   drop：掉到地上的聲音（itemSounds.js 的 drop：bottle、bottleFull、sword、slime）；沒有 = 同 surface
+ *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力）；isSword：劍類，學會「劍聖」之後有特別的用法
+ *   sound：自己的聲音（itemSounds.js 的 hit）：拿來打東西、被打到、掉到地上都是它；attackSound：攻擊時改用這個（鐵劍的劍刃）
+ *   surface：被打到時噴多大的火花（hitSparks.js 的 SPARKS.to）
  *   food：史萊姆會把地上的吞進去，消化後變大多少（0.1 = 大 0.1 倍）；沒有 = 不吞
  *   isReadable：按右鍵打開來讀，再按一次闔上
  *   samples(materials)：載入時先編譯 shader 用的其他樣子（打開的書）
@@ -34,15 +34,15 @@ const LIFE_SOIL = { color: 0x4a2216, roughness: 1, emissive: 0x060c02, emissiveI
 export const SLIME_CORE = { color: 0x2f9a45, emissive: 0x06200a, roughness: 0.5 } // 史萊姆裡面的核（slimes.js 也用）
 
 export const ITEM_TYPES = {
-  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉，回復 300 生命；在背包裡按一下右鍵也可以喝。', drink: 'emptyBottle', ...bottle(LIQUID) },
-  emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按 E。', ...bottle(null) },
-  holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
-  lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去：撒到史萊姆會讓牠變成石頭。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', kind: '武器', note: '左鍵揮砍；按住中鍵蓄力，放開 = 投擲出去。學會「劍聖」之後，能連砍、蓄力下劈、按住右鍵格擋。', isWeapon: true, isSword: true, attack: 100, knock: 0, surface: 'metal', drop: 'sword', ...sword() },
-  torch: { name: '火把', note: '照亮四周。對著空的火把台按 E 可以插上去，對著熄滅的火把按右鍵可以點燃它；沒對準時按住右鍵熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
-  deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按右鍵可以點燃。', ...torch(false) },
-  magicBook: { name: '華麗書本', note: '封面微微發光，好像藏著什麼魔法。拿在手上按右鍵打開閱讀，再按一次闔上；也可以放到書台桌上。', isReadable: true, surface: 'wood', food: 0.1, ...magicBook() },
-  slimeCore: { name: '史萊姆核心', note: '史萊姆融化之後留下來的核，圓圓的、有點彈性。', drop: 'slime', food: 0.2, ...slimeCore() },
+  redPotion: { name: '紅色藥水', note: '回復 300 生命。', drink: 'emptyBottle', ...bottle(LIQUID) },
+  emptyBottle: { name: '空瓶', note: '可以裝東西。', ...bottle(null) },
+  holyWater: { name: '聖水瓶', note: '裝著聖水。', pour: '灑聖水', ...bottle(HOLY_WATER) },
+  lifeSoil: { name: '有生命氣息的土壤', note: '裝著有生命氣息的土壤。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
+  ironSword: { name: '鐵劍', kind: '武器', note: '+300 攻擊力。', isWeapon: true, isSword: true, attack: 300, knock: 0, surface: 'metal', sound: 'sword', attackSound: 'edge', ...sword() },
+  torch: { name: '火把', note: '照亮四周。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
+  deadTorch: { name: '火把（熄滅）', note: '熄滅了，可以重新點燃。', ...torch(false) },
+  magicBook: { name: '華麗書本', note: '打開來讀讀看。', isReadable: true, surface: 'wood', sound: 'wood', food: 0.1, ...magicBook() },
+  slimeCore: { name: '史萊姆核心', note: '圓圓的，有點彈性。', surface: 'soft', sound: 'slimeCore', food: 0.2, ...slimeCore() },
 }
 
 /**
@@ -87,7 +87,8 @@ export function bottleMouth(object) {
 function bottle(content, isSoil = false) {
   return {
     food: 0.1,
-    drop: content ? 'bottleFull' : 'bottle',
+    surface: 'soft',
+    sound: content ? 'bottleFull' : 'bottle',
     radius: 0.12,
     bottom: 0.077,
     materials: dungeon => ({
@@ -138,6 +139,7 @@ function torch(isLit) {
   return {
     isTorch: true,
     surface: 'wood',
+    sound: 'wood',
     radius: 0.2,
     bottom: TORCH_CENTER,
     aim: 0.3,

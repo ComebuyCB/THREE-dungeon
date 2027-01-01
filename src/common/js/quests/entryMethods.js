@@ -4,14 +4,14 @@ import { drawing } from './knowledgeDrawings.js'
  * 打開下一層入口（出口的鐵柵欄）的方法：每座地下城用其中一種（questManager.js 依種子、第幾層挑，第 1、2 層不會一樣）
  *   goal：右邊「目標」的一行；total：要完成幾個；count(quests) = 現在完成幾個（東西拿走就變少，打開之後就不看了）
  *   isLeft：數量寫「剩 N」
- *   isPossible(quests)：這張地圖做不做得到；needsSlimes：多人沒有史萊姆，不會挑到
+ *   isPossible(quests)：這張地圖做不做得到
  *   pad：柵欄兩側的石座：'stone' = 放石化的史萊姆、'core' = 放史萊姆核心
  *   trace：對著柵欄按 E 查看，看到的痕跡；lines、foot、fact、draw：書裡寫的（格式同 knowledge.js）
  */
 export const ENTRY_METHODS = {
   stones: {
     name: '石化史萊姆放到柵欄兩側',
-    goal: '石化史萊姆搬上兩側石座', total: 2, pad: 'stone', needsSlimes: true, draw: drawing.stones,
+    goal: '石化史萊姆搬上兩側石座', total: 2, pad: 'stone', draw: drawing.stones,
     lines: ['鐵柵之前，左右有石座。', '尋常的石頭推不動它，', '唯有曾經活過的可以。', '', '以生命之土，', '覆於史萊姆之身。', '待其化石，', '一左一右，置於座上。'],
     foot: '兩尊守衛，一扇門',
     fact: '拿生命土壤（墓地發光的土）撒在史萊姆身上，牠會變成石頭。按 E 搬起來，把兩隻放到鐵柵欄兩側的圓形石座上。',
@@ -21,7 +21,7 @@ export const ENTRY_METHODS = {
   },
   cores: {
     name: '史萊姆核心放到柵欄兩側',
-    goal: '史萊姆核心放上兩側石座', total: 2, pad: 'core', needsSlimes: true, draw: drawing.cores,
+    goal: '史萊姆核心放上兩側石座', total: 2, pad: 'core', draw: drawing.cores,
     lines: ['鐵柵之前，左右有石座，', '座心各有一凹。', '', '凡無形之物死去，', '必留一核。', '', '取其二，填其凹，', '門自會認得。'],
     foot: '兩顆心，一扇門',
     fact: '打倒史萊姆（或用聖水融化）會留下史萊姆核心。撿兩顆，放到鐵柵欄兩側石座中間的凹洞。',

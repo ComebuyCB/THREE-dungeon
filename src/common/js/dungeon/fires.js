@@ -279,7 +279,7 @@ export function campfireParts(rng, isLit = true) {
     return 0.45 - v * 0.3
   })
   parts.push(['dirt', solid(ash, { isSmooth: true, color: new THREE.Color(0.8, 0.95, 1.2) })])
-  parts.at(-1).push(rings([0.45, 0], [0.4, 0.06], [0.28, 0.16], [0.06, 0.32])) // 物理：灰燼、炭、木柴一整堆
+  parts.at(-1).push(rings([0.45, 0], [0.4, 0.06], [0.28, 0.16], [0.06, 0.32]), 'timber') // 物理：灰燼、炭、木柴一整堆；打到 = 木頭的聲音
   fuel(parts, rng, { y: 0.07, r: 0.3, coals: 36, logs: 6, heat: isLit ? 1 : 0 })
   return { parts, flame: V(0, 0.1, 0), radius: 0.62, top: 0.3 }
 }

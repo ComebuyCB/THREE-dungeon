@@ -1,6 +1,5 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
-import { SKILLS } from '../skills/skills.js'
 import { ENTRY_METHODS } from '../quests/entryMethods.js'
 import { PLAYER } from '../player/vitals.js'
 import { STATS as SLIME, SPAWN } from '../monsters/slimes.js'
@@ -206,7 +205,7 @@ export class SettingsPanel {
     // 碰撞框（除錯）：玩家（綠）、牆與門口（紅）、擺設（黃，土丘橘）、斜坡與樓梯（青）、史萊姆（紫）；物理世界的物件另外開（藍）
     const debugFolder = debug.addFolder('碰撞框（除錯）')
     debugFolder.add(game.colliderDebug, 'isShown').name('玩家、地下城、史萊姆（I）').listen()
-    debugFolder.add(game.colliderDebug, 'isPhysicsShown').name('物理世界（物件、藍）')
+    debugFolder.add(game.colliderDebug, 'isPhysicsShown').name('物理世界（物件、藍）（U）').listen()
     debugFolder.add(game.colliderDebug, 'range', 3, 40, 1).name('畫多遠（m）')
 
     // 看不見的範圍（除錯）：聲音（火把橘、篝火橘紅、雨水藍、出口外面淺藍、一次的聲音白）、逃生口（亮綠）、陷阱（桃紅）
@@ -227,10 +226,7 @@ export class SettingsPanel {
     Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))
 
     // 技能（測試）：不用書與配方，直接學會；重新生成地下城就要重新學
-    const skillFolder = debug.addFolder('技能（測試）')
-    Object.entries(SKILLS).forEach(([id, { name, key }]) => skillFolder.add({ learn: () => game.testSkill(id) }, 'learn').name(key ? `▶ ${name} ${key}（學會並用一次）` : `＋ ${name}`))
-    skillFolder.add(game.player, 'isTireless').name('無限精力（跑步不耗體力）').listen()
-    skillFolder.add(game, 'isSensing').name('感知（地圖顯示整間）').listen()
+    debug.addFolder('技能（測試）').add(game, 'learnAll').name('▶ 全部學習')
 
     const tools = gui.addFolder('儲存 / 重設')
     this.tools = tools

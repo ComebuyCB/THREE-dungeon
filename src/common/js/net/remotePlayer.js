@@ -3,9 +3,11 @@ import { Avatar } from '../character/avatar.js'
 import { ItemManager } from '../items/itemManager.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { Track, Clock } from './track.js'
+import { seatAngle } from '../dungeon/camp.js'
 
 export const PLAYER_COLORS = ['#ffd08a', '#8fc6ff', '#9be08a', '#f0a0c8'] // 每個位置（seat）的顏色：名字、小地圖
 const DELAY = 0.09 // 晚幾秒播放：網路忽快忽慢時才不會一頓一頓
+const STEP = { range: 18, side: 0.8 } // 別人的腳步聲：沿著能走的路最遠聽得到幾公尺、左右分得多開
 const HIDE = 0.55 // 跟自己的眼睛太近（公尺）就不畫，不然會看到身體裡面
 
 /**
@@ -15,6 +17,7 @@ const HIDE = 0.55 // 跟自己的眼睛太近（公尺）就不畫，不然會�
 export class RemotePlayer {
   constructor({ seat, name, game }) {
     this.seat = seat
+    this.name = name
     this.game = game
     this.track = new Track() // [x, y, z, yaw, pitch, vx, vz, 步伐]
     this.clock = new Clock(DELAY)
@@ -22,7 +25,8 @@ export class RemotePlayer {
     this.isHidden = false // 已經逃出去了
     this.isArriving = false // 還在跑下樓梯：到平地才顯示
     const { player, itemManager } = game
-    this.body = { position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isDown: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
+    this.noise = { walk: 0, run: 0 } // 他弄出的聲音還要算幾秒（slimes.js 的 makeNoise，房主用）
+    this.body = { radius: player.radius, eye: player.eyeHeight, position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isDown: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
     this.hands = ItemManager.createHands(itemManager)
     this.castHand = { lift: 0, glow: { visible: false } }
     this.avatar = new Avatar({ scene: game.scene, camera: game.camera, player: this.body, itemManager: this.hands, castHand: this.castHand, applyLight: materials => game.torchLights.applyTo(materials) })
@@ -46,7 +50,7 @@ export class RemotePlayer {
     const { hands } = this
     this._hold('held', message.h)
     this._hold('offhand', message.o)
-    hands.swing = message.w ? { time: message.w[0], length: message.w[1], isWeapon: !!message.w[2], kind: message.w[3] || null, charge: message.w[4] } : null
+    hands.swing = message.w ? { time: message.w[0], length: message.w[1], isWeapon: !!message.w[2], kind: message.w[3] || null, charge: message.w[4], aim: message.w.length > 5 ? message.w.slice(5) : null } : null
     hands.holding = message.c ? { time: message.c, isChop: !!message.j } : null
     hands.isBlocking = !!message.q
     hands.drinking = message.d ? { time: message.d } : null
@@ -56,6 +60,7 @@ export class RemotePlayer {
     if (message.r && hands.held) hands.held.pageTo = message.r - 1 // 翻到第幾頁
     hands.castLift = this.castHand.lift = message.l
     hands.followTime = message.f
+    hands.carrying = message.p ? {} : null // 搬著石頭史萊姆：兩手抱著
     this.body.hurt = message.b ? { time: message.b[0], x: message.b[1], z: message.b[2] } : null
   }
 
@@ -66,7 +71,8 @@ export class RemotePlayer {
     const [x, y, z, yaw, pitch, vx, vz, phase] = values
     body.position.set(x, y, z)
     body.velocity.set(vx, 0, vz)
-    Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k, isDown: !!state.z })
+    Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k, isDown: !!state.z, seatYaw: state.y ? seatAngle(state.y - 1) : null })
+    body.eye = this.eye
     // 兩次訊息之間：動作自己往前走
     ;[hands.swing, hands.holding, hands.drinking, body.hurt].forEach(action => action && (action.time += delta))
     if (hands.swing?.time > hands.swing?.length) hands.swing = null
@@ -87,6 +93,7 @@ export class RemotePlayer {
     })
     avatar.update(delta)
     avatar.model.visible = isShown
+    this._updateSteps()
     this.label.visible = isShown
     this.label.position.set(x, y + this.eye + 0.42, z)
   }
@@ -100,6 +107,11 @@ export class RemotePlayer {
   /** 碰得到：在場，而且開始走動了（還站在出發點的，跟大家重疊在一起） */
   get isPresent() {
     return !!this.state?.m && !this.isHidden
+  }
+
+  /** 倒在地上（倒地、死亡）：扶得到、拿得到他的東西；沒跟到安全房的人一到下一層就倒地，還沒走動過也算 */
+  get isLying() {
+    return !!this.state?.z && !this.isHidden && !this.isArriving
   }
 
   /** 打得到：碰得到、還沒死（倒地的也算：扣他的虛血） */
@@ -122,7 +134,7 @@ export class RemotePlayer {
     this._hold('offhand', null)
     const { model, materials } = this.avatar
     model.removeFromParent()
-    model.traverse(obj => obj.geometry?.dispose())
+    model.traverse(obj => obj.skeleton?.dispose()) // 幾何是每個人物共用的（explorer.js）
     Object.values(materials).forEach(material => material.dispose())
     this.label.removeFromParent()
     this.label.material.map.dispose()
@@ -130,6 +142,28 @@ export class RemotePlayer {
   }
 
   // internal
+
+  /** 腳步聲：步伐（bobPhase）本來就一直送，每過一個週期踩一步（同 firstPersonController.js）；落地也算；倒地 = 爬一下；牆會擋住，沿著能走的路傳過來 */
+  _updateSteps() {
+    const { body, game } = this
+    const step = Math.floor((body.bobPhase - Math.PI * 1.5) / (Math.PI * 2))
+    const isLanded = this.wasAirborne && !body.isAirborne
+    const isStep = this.lastStep !== undefined && step !== this.lastStep && !body.isAirborne
+    this.lastStep = step
+    this.wasAirborne = body.isAirborne
+    if (!(isStep || isLanded) || this.isHidden || this.isArriving) return
+    const { position: p, velocity: v } = body
+    const cell = game.dungeon.getCell(p.x, p.z)
+    if (!cell) return
+    const ear = game.ear
+    const { distance, toward } = game.dungeon.soundPath(ear.position, p, cell)
+    if (!(distance < STEP.range)) return
+    if (body.isDown) return void (isStep && game.itemSounds.crawl({ position: p.clone(), cell }))
+    const way = toward.clone().sub(ear.position).applyQuaternion(ear.quaternion.clone().invert())
+    const pan = (way.x / Math.max(1, Math.hypot(way.x, way.z))) * STEP.side
+    const mode = body.isCrouch ? 'crouch' : Math.hypot(v.x, v.z) > (body.walkSpeed + body.runSpeed) / 2 ? 'run' : 'walk'
+    game.footsteps.step({ mode, surface: game.dungeon.surfaceAt(p.x, p.z), place: { pan, gain: (1 - distance / STEP.range) ** 2 } })
+  }
 
   /** 手上換了東西 */
   _hold(key, type) {

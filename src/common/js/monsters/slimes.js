@@ -6,9 +6,11 @@ import { TREE, HILL } from '../dungeon/tree.js'
 import { SoilSpill } from '../items/soilSpill.js'
 import { ITEM_TYPES, SLIME_CORE } from '../items/itemTypes.js'
 import { damageOf, KNOCK_DECAY } from '../player/vitals.js'
+import { BARRIER } from '../dungeon/camp.js'
+import { Track } from '../net/track.js'
 
 /**
- * 生怪的規則（教學、多人沒有）
+ * 生怪的規則（教學沒有）
  * - 一開始就有：中央大廳四個角落各一隻、出口房（鐵柵欄前面）一隻
  * - 遊戲開始（開始走路）startAt 秒後生第一隻，之後每 cooldown 秒一隻（從開始竄出算）；找不到地方就每 every 秒再找一次
  * - 位置：中央大廳潮濕的地方（樹下淋得到雨的泥土、角落滴水的水窪；大水池樣式 = 水池邊），有一塊 floor × floor 公尺的空地，
@@ -18,7 +20,7 @@ import { damageOf, KNOCK_DECAY } from '../player/vitals.js'
  */
 export const SPAWN = { startAt: 3 * 60, cooldown: 2 * 60, minDistance: 20, floor: 2, rise: 6, melt: 4, tries: 14, every: 0.5 }
 const WET = { puddle: 0.6, soil: HILL.r - 0.6, pool: [5.6, 7.4] } // 潮濕的地方：離水窪中心多近；樹下的泥土從離樹多遠開始（再裡面是土堆）；離水池中心多遠
-export const STATS = { health: 500, attack: 10, defense: 10, knock: 0.3, hops: 2 } // knock = 打到玩家時，玩家往後退幾公尺；hops = 每跳幾下（落地的「啵」）攻擊一次
+export const STATS = { health: 500, attack: 50, defense: 10, knock: 0.3, hops: 2 } // knock = 打到玩家時，玩家往後退幾公尺；hops = 每跳幾下（落地的「啵」）攻擊一次
 const GROWTH = { health: 1, attack: 0.5 } // 變大之後的數值：原本的 × (1 + 變大幾倍 × 這個)，例如大 0.5 倍 = 生命 1.5 倍、攻擊 1.25 倍
 const statOf = (slime, key) => STATS[key] * (1 + (slime.size - 1) * GROWTH[key])
 const maxHealth = slime => Math.round(statOf(slime, 'health'))
@@ -47,7 +49,7 @@ const HEAR = 16 // 跳的聲音最遠聽得到幾公尺（沿著能走的路）
 // 躲起來：沒在追的時候，以及追到「!」的外圈剩不到 weak（幾成）之後才有用
 //   dark = 玩家那裡的亮度低於這個，看得到的距離就照比例變短，亮度 0 = 完全看不到
 //   still = 離這麼遠以外站著不動：? 不會增加，連續不動 calm 秒後開始降；追的時候 = 看不到
-const SIGHT = { fov: 60, tall: 90, range: 12, chase: 15, part: 0.5, notice: 2, forget: 4, every: 0.2, dark: 3, still: 4, calm: 1, weak: 0.5 }
+const SIGHT = { fov: 60, tall: 90, range: 12, chase: 15, part: 0.5, notice: 2, forget: 4, focus: 2, every: 0.2, dark: 3, still: 4, calm: 1, weak: 0.5 }
 // 察覺的速度（倍）：seen = 看到站著不動、moving = 看到在移動，near 公尺內每靠近 1 公尺再加 closer；walk = 走路聲、落地聲，run = 跑步聲，knock = 敲到東西的聲音
 // 看到在移動時，走路、跑步、落地的聲音不另外算；其他同時有好幾個 = 最大的那個，再每多一個加 stack
 const CLUE = { seen: 1, moving: 1.5, near: 4, closer: 0.1, walk: 1, run: 1.2, knock: 1, stack: 0.25 }
@@ -56,10 +58,12 @@ const BACKSTAB = 3 // 從背後打還沒在追的史萊姆：傷害幾倍
 // 每次有 roam 的機率走遠一點（far 公尺，可以穿過門到隔壁），那裡就變成新的家；near = 教學的史萊姆不走遠：{ range, leg }
 const WANDER = { range: 8, leg: [3, 8], turn: 1, spin: 2, wait: [3, 6], roam: 0.35, far: [8, 16], near: { range: 4, leg: [1.5, 4] } }
 const DIGEST = 10 // 吞進去的東西（瓶子、史萊姆核心、華麗書本）幾秒後消化掉（聖水瓶：消化的那一刻自己也融化）
+const STATES = ['rise', 'live', 'splashed', 'melt', 'stone', 'carried'] // 多人：狀態的編號；前 4 個只會往後走
+const ASK = { every: 1, shove: 0.1 } // 多人的其他人：同一件事幾秒內只請房主做一次；推史萊姆幾秒送一次
 const STEER = { step: 0.6, most: 3 } // 繞過擋路的東西：每次多偏幾度（弧度，約 35°）、最多偏多少（約 170°：卡在凹進去的角落要先往回走）
 const LURE = { range: 10, soft: 5, wait: 6, near: 0.25, look: 2, face: 0.8, stuck: 1.5 } // 東西掉在附近的聲音：投擲 range、輕輕丟出 soft 公尺內（沿著能走的路）會過去看，到了面向那邊停 wait 秒（一直是 ?）；near = 離多近算踩到；look 公尺內一直看著它（繞路也是）、face 公尺內不再轉方向；stuck 秒沒有更靠近（在桌上、縫裡）= 停在它前面
 const BODY = { up: [0.1, 0.3, 0.5, 0.7, 0.9], side: [-0.2, 0, 0.2], head: 0.15 } // 看玩家身體的哪幾點：高度（腳到頭頂的比例）、左右（公尺）；head = 頭頂比眼睛高多少
-const SENSE = { walk: 6, run: 12, hold: 1 } // 聽得到腳步：走路 6 m、跑步 12 m 內（沿著能走的路）；蹲著走聽不到；跳起來落地 = 走路、敲到東西 = 跑步的距離，響一聲算 hold 秒
+const SENSE = { walk: 6, run: 12, hold: 1 } // 聽得到腳步：走路 6 m、跑步 12 m 內（沿著能走的路）；蹲著走聽不到；跳起來落地 = 走路、敲到東西 = 跑步的距離；響一聲總共算 hold 秒：一半馬上加上去，另一半照平常的速度累計
 
 /**
  * Slimes：可愛的史萊姆（綠色半透明、大眼睛），會慢慢跳向玩家（速度 = 蹲走）
@@ -68,6 +72,9 @@ const SENSE = { walk: 6, run: 12, hold: 1 } // 聽得到腳步：走路 6 m、�
  * 被土壤撒到：整隻變成石頭（stone），永遠不能動，當成擋路的石頭（stones，站得上去）；還是可以攻擊、灑聖水，也可以搬到別的地方（target.carry）
  * 被聖水融化、打死：裡面的核掉出來，變成物件「史萊姆核心」
  * 碰到別的東西（別隻史萊姆、地上的物件）就推開、斜著繞過去
+ * 安全房的藍牆（getBarrier）：靠近就被往外推（_repel）；進到安全房裡的人不追
+ * 多人：只有房主那一台在算（people = 每個人，每隻各自挑一個人追：slime.prey = 那個人的編號，null = 自己），pack() 的結果一直送給大家；
+ * 其他人（isPuppet）照收到的位置播放（receive），自己打到、灑到、搬、推都是請房主做（onAsk → answer）；房主離開 = 每台各自接著算
  */
 export class Slimes {
   constructor(options) {
@@ -84,8 +91,12 @@ export class Slimes {
       canSee: null, // (from, to) → 中間沒有牆擋住
       getLight: null, // (position) → 那裡的亮度（左下角除錯的亮度，不含環境光）；沒有 = 都很亮
       isClear: null, // (from, to) → 中間沒有牆、也沒有擺設擋住（看玩家身體的每一點用）
+      getBarrier: null, // () → 安全房的藍牆 { matrix, half }；沒有 = null（camp.js）
+      onRepel: null, // () → 有史萊姆碰到藍牆
+      onAsk: null, // (message) → 多人、自己不是房主：請房主做的事（answer）
+      onLoseCarry: null, // () → 正在搬的石頭其實被別人先搬走了
       onCleanse: null, // () → 有一隻被消滅（教學用）
-      onBite: null, // ({ attack, knock, x, z }) → 碰到玩家、攻擊；往 (x, z) 的方向擊退 knock 公尺
+      onBite: null, // ({ attack, knock, x, z }, id) → 碰到玩家、攻擊；往 (x, z) 的方向擊退 knock 公尺；id = 哪個玩家（null = 自己）
     }
 
     // 1. merge options
@@ -119,7 +130,9 @@ export class Slimes {
     // 4. runtime state
     this.isShownOnMap = true // 測試：小地圖顯示史萊姆
     this._squash = new THREE.Vector3()
-    this.list = [] // { mesh, body, x, z, state: 'rise' | 'live' | 'splashed' | 'melt' | 'stone' | 'carried', health, time, yaw, hop, path, pathTime }
+    this.isPuppet = false // 多人、自己不是房主：只播放房主送來的
+    this.people = [] // 每個玩家 { id（null = 自己）, body, isIgnored, noise }
+    this.list = [] // { id, mesh, body, x, z, state: 'rise' | 'live' | 'splashed' | 'melt' | 'stone' | 'carried', health, time, yaw, hop, path, pathTime }
     this.reset()
   }
 
@@ -127,12 +140,11 @@ export class Slimes {
 
   /** 新的地下城：清掉全部、冷卻歸零（到 startAt 那一刻馬上生第一隻）；一開始的那幾隻等地下城都做好再放（update） */
   reset() {
-    this.list.forEach(slime => {
-      this.group.remove(slime.mesh)
-      slime.body.geometry.dispose()
-      slime.mark.material.dispose()
-    })
+    this.list.forEach(slime => this._remove(slime))
     this.list = []
+    this.count = 0 // 生過幾隻（編號用）
+    this.gone = new Set() // 多人：已經拿掉的編號
+    this.meals = new Map() // 多人：編號 → 被吞進去、但是那隻還沒出現的東西
     this.splashes?.forEach(s => {
       this.group.remove(s.points)
       s.dispose?.()
@@ -148,26 +160,33 @@ export class Slimes {
   /**
    * 每個畫面
    * @param {number} delta
-   * @param {{ isActive: boolean, elapsed: number, canSpawn: boolean, isVisible: (cell) => boolean }} state
-   *   isActive = 遊戲進行中（暫停、逃生後不動）；isIgnored = 玩家倒地了：不追、不攻擊；canSpawn = 這張地圖會生怪（教學、多人沒有）；elapsed = 遊戲開始幾秒了
+   * @param {{ isActive: boolean, people: object[], isPuppet: boolean, elapsed: number, canSpawn: boolean, isVisible: (cell) => boolean }} state
+   *   isActive = 遊戲進行中（暫停、逃生後不動）；people = 每個玩家 [{ id, body, isIgnored（倒地、在安全房裡：不追、不攻擊）, noise }]，第一個 = 自己；canSpawn = 這張地圖會生怪（教學沒有）；isPuppet = 多人、自己不是房主；elapsed = 遊戲開始幾秒了
    */
-  update(delta, { isActive, isIgnored = false, elapsed, canSpawn, isVisible }) {
-    this.isIgnored = isIgnored
+  update(delta, { isActive, people, isPuppet = false, now = null, elapsed, canSpawn, isVisible }) {
+    this.people = people
+    if (this.isPuppet && !isPuppet) this._takeOver()
+    this.isPuppet = isPuppet
+    this.now = now // 多人：現在播放到房主的什麼時間
+    this.barrier = null
+    const barrier = this.getBarrier?.()
+    if (barrier) this.barrier = { ...barrier, inverse: barrier.matrix.clone().invert(), way: new THREE.Vector3(0, 0, -1).transformDirection(barrier.matrix) }
     this.canRoam = canSpawn // 教學的史萊姆留在原地附近
     this.list.forEach(slime => {
       const cell = this.dungeon.getCell(slime.x, slime.z)
       slime.mesh.visible = !cell || isVisible(cell)
     })
     if (!isActive) return
-    Object.keys(this.noise).forEach(k => (this.noise[k] = Math.max(0, this.noise[k] - delta)))
+    people.forEach(({ noise }) => Object.keys(noise).forEach(k => (noise[k] = Math.max(0, noise[k] - delta))))
     this.list = this.list.filter(slime => {
-      const isAlive = this._updateSlime(slime, delta)
+      const isAlive = isPuppet ? this._updatePuppet(slime, delta) : this._updateSlime(slime, delta)
       slime.mesh.scale.multiplyScalar(slime.size) // 動畫的伸縮 × 消化後變大的倍數
       this._flinch(slime, delta)
       this._updateMark(slime, delta)
       return isAlive
     })
     this.splashes = this.splashes.filter(splash => splash instanceof SoilSpill ? this._updateSoil(splash, delta) : this._updateSplash(splash, delta))
+    if (isPuppet) return void (this.status = '由房主那一台算')
     if (!canSpawn) {
       this.status = '這張地圖不生怪'
       return
@@ -236,14 +255,16 @@ export class Slimes {
     return false
   }
 
-  /** 玩家弄出一聲：kind = 'walk'（跳起來落地）或 'run'（敲到東西），跟走路、跑步一樣遠聽得到，算 SENSE.hold 秒 */
-  makeNoise(kind) {
-    this.noise[kind] = SENSE.hold
-    this.list.forEach(slime => (slime.lookTime = 0)) // 馬上聽到，剛好算滿 hold 秒
+  /** 玩家弄出一聲：kind = 'walk'（跳起來落地）或 'run'（敲到東西），跟走路、跑步一樣遠聽得到；一半馬上加上去（burst），另一半照平常的速度（SENSE.hold） */
+  makeNoise(kind, noise = this.noise) {
+    if (this.isPuppet) return void this.onAsk?.({ do: 'noise', kind })
+    noise[kind] = SENSE.hold / 2
+    this.list.forEach(slime => Object.assign(slime, { lookTime: 0, burst: { noise, kind } })) // 馬上聽到
   }
 
   /** 有東西掉在地上、撞到牆：附近沒在追玩家的史萊姆過去看（追玩家優先）；同一個東西彈跳好幾下只算一次 */
   hear(item, isLoud) {
+    if (this.isPuppet) return void (item.id && this.onAsk?.({ do: 'hear', item: item.id, isLoud }))
     const at = item.object.position
     const cell = this.dungeon.getCell(at.x, at.z)
     if (!cell) return
@@ -284,15 +305,32 @@ export class Slimes {
 
   /** 玩家揮擊：打前面最近的一隻，往後退 knock 公尺（一直揮擊就碰不到玩家：可以無傷打怪）；回傳 { distance, surface }，沒打到 = null */
   strike(origin, forward, reach, attack, knock) {
+    const hit = this._findHit(origin, forward, reach)
+    return hit && { ...this._land(hit.slime, origin, attack, knock), distance: hit.distance }
+  }
+
+  /** 現在揮過去會打到的那一隻：{ distance, at = 身體中心 }，沒有 = null（揮擊時手、武器對準用） */
+  aimAt(origin, forward, reach) {
+    const hit = this._findHit(origin, forward, reach)
+    return hit && { distance: hit.distance, at: this._centerOf(hit.slime, origin) }
+  }
+
+  /** 身體的中心，往 origin（打的人的眼睛）拉到身體表面：從他那邊看過去，剛好在史萊姆正中間 */
+  _centerOf({ x, z, mesh, size }, origin) {
+    const [r, h] = [SIZE.r * size, SIZE.h * size * 0.5]
+    const at = new THREE.Vector3(x, mesh.position.y + h, z)
+    const way = origin.clone().sub(at).normalize()
+    return at.addScaledVector(way, 1 / Math.hypot(Math.hypot(way.x, way.z) / r, way.y / h))
+  }
+
+  _findHit(origin, forward, reach) {
     const facing = Math.atan2(forward.x, forward.z)
     const near = this.list.filter(canHit).map(slime => {
       const [dx, dz] = [slime.x - origin.x, slime.z - origin.z]
       const off = Math.atan2(dx, dz) - facing
       return { slime, distance: Math.max(0, Math.hypot(dx, dz) - SIZE.r * slime.size), off: Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) }
     }).filter(({ slime, distance, off }) => distance < reach && off < STRIKE.angle && forward.y < STRIKE.up && Math.abs(slime.mesh.position.y + SIZE.h * 0.5 - origin.y) < reach + 0.5 && (!this.canSee || this.canSee(origin, new THREE.Vector3(slime.x, 0.4, slime.z))))
-    const [hit] = near.sort((a, b) => a.distance - b.distance)
-    if (!hit) return null
-    return { ...this._land(hit.slime, origin, attack, knock), distance: hit.distance }
+    return near.sort((a, b) => a.distance - b.distance)[0] ?? null
   }
 
   /** 投擲的劍：劍尖從 from 劃到 to，刺到最近的一隻；回傳同 strike */
@@ -307,17 +345,23 @@ export class Slimes {
     return slime ? { ...this._land(slime, from, attack, knock), distance: 0 } : null
   }
 
-  /** 打中這一隻：從 origin 來的；回傳 { surface, isBack } */
-  _land(slime, origin, attack, knock) {
-    const surface = slime.state === 'stone' ? 'stone' : 'soft'
+  /** 打中這一隻：從 origin 來的；回傳 { surface（slime、變成石頭的 = stone）, isBack, at（火花在哪裡） } */
+  _land(slime, origin, attack, knock, by = null) {
+    const surface = slime.state === 'stone' ? 'stone' : 'slime'
+    const at = this._centerOf(slime, origin)
     const isBack = slime.state === 'live' && !slime.isChasing && Math.cos(Math.atan2(origin.x - slime.x, origin.z - slime.z) - slime.yaw) < 0 // 背刺：人在牠的後半邊
-    this._hurt(slime, attack, isBack ? BACKSTAB : 1)
+    if (this.isPuppet) {
+      this.onAsk?.({ do: 'hit', id: slime.id, attack, knock, x: round(origin.x), y: round(origin.y), z: round(origin.z) })
+      Object.assign(slime, { hurtTime: HURT_TIME, hitAt: performance.now() })
+      return { surface, isBack, at }
+    }
+    this._hurt(slime, attack, isBack ? BACKSTAB : 1, by)
     if (slime.state === 'live') {
       slime.hops = 0 // 攻擊被打斷，重新數：背後有牆退不了也咬不到
       const d = Math.hypot(slime.x - origin.x, slime.z - origin.z) || 1
       slime.knock = { x: (slime.x - origin.x) / d, z: (slime.z - origin.z) / d, speed: knock * KNOCK_DECAY }
     }
-    return { surface, isBack }
+    return { surface, isBack, at }
   }
 
   /** 把瓶子裡的東西灑出去（聖水、土壤）：從瓶口 from（世界座標）往前拋 */
@@ -363,14 +407,23 @@ export class Slimes {
   }
 
   /** 被打到：扣生命（傷害 × scale），歸零就融化；活的會開始追玩家 */
-  _hurt(slime, attack, scale = 1) {
+  _hurt(slime, attack, scale = 1, by = null) {
     slime.health = Math.max(0, slime.health - damageOf(attack, STATS.defense) * scale)
     slime.hurtTime = HURT_TIME
     if (!slime.health) return this._cleanse(slime)
     if (slime.state !== 'live') return
-    slime.isChasing = true
-    slime.lost = 0
-    slime.path = null
+    if (slime.isChasing && slime.focus > 0 && slime.prey !== by) return // 正在專心追另一個人
+    this._chase(slime, by)
+  }
+
+  /** 開始追（或改追）這個人：先專心追他 SIGHT.focus 秒，這段時間知道他在哪裡、不會換人 */
+  _chase(slime, prey) {
+    Object.assign(slime, { isChasing: true, prey, focus: SIGHT.focus, notice: 0, lost: 0, trace: null, isThere: false, path: null }) // path：馬上轉過去
+  }
+
+  /** 追的時候現在知道玩家在哪裡嗎：剛開始追的那幾秒、看得到、聽得到 */
+  _isSensing(slime) {
+    return slime.focus > 0 || slime.sight === 'seen'
   }
 
   /** 被打到的那一下：壓扁再彈回來 */
@@ -403,12 +456,13 @@ export class Slimes {
 
   /** 落地時碰到玩家、正在追（還沒發現玩家的不會，可以從背後偷襲）、離上次攻擊跳滿 STATS.hops 下：攻擊（玩家受傷後短暫無敵：player/vitals.js） */
   _bite(slime) {
-    if (this.isIgnored || !this.player || !slime.isChasing || slime.hops < STATS.hops) return
-    const { position: p } = this.player
+    const prey = this._preyOf(slime)
+    if (!prey || prey.isIgnored || !slime.isChasing || slime.hops < STATS.hops) return
+    const { position: p } = prey.body
     if (Math.hypot(p.x - slime.x, p.z - slime.z) > this._touchAt(slime) + 0.1) return
     if (p.y > slime.mesh.position.y + SIZE.h * slime.size || p.y + 1 < slime.mesh.position.y) return // 跳過去、站在高的地方：碰不到
     slime.hops = 0
-    this.onBite?.({ attack: statOf(slime, 'attack'), knock: STATS.knock, x: p.x - slime.x, z: p.z - slime.z })
+    this.onBite?.({ attack: statOf(slime, 'attack'), knock: STATS.knock, x: p.x - slime.x, z: p.z - slime.z }, prey.id)
   }
 
   /** 被打到往後退，越來越慢；撞到牆就停在牆邊 */
@@ -425,9 +479,17 @@ export class Slimes {
     return this.player.radius + SIZE.r * slime.size + TOUCH
   }
 
-  /** 被玩家推：回傳真的移動了多遠（後面有牆就推不動） */
+  /** 被玩家推：回傳真的移動了多遠（後面有牆就推不動）；多人 = 請房主推，這裡先讓人走過去一點（疊進去太多 = 推不動） */
   _shove(slime, nx, nz, distance) {
     if (distance <= 0) return 0
+    if (this.isPuppet) {
+      const { position: p, radius } = this.player
+      if (Math.hypot(p.x - slime.x, p.z - slime.z) < (radius + SIZE.r * slime.size) * 0.7) return 0
+      const shove = (slime.shove ??= { x: 0, z: 0, at: 0 })
+      shove.x += nx * distance
+      shove.z += nz * distance
+      return distance
+    }
     const [x0, z0] = [slime.x, slime.z]
     slime.x += nx * distance
     slime.z += nz * distance
@@ -439,10 +501,11 @@ export class Slimes {
 
   /** 被土壤撒到：變成石頭，留在原地 */
   _harden(slime) {
+    if (this.isPuppet) return this._ask(slime, 'harden')
     slime.body.material = this.materials.stone
     Object.assign(slime, { isChasing: false, lure: null, path: null })
     this._settle(slime)
-    this.sounds?.hit('stone', 0.4)
+    this.sounds?.knockOn('stone', 0.76)
   }
 
   /** 石頭放在 (slime.x, slime.z) 的地上：碰撞、搬運 */
@@ -455,7 +518,10 @@ export class Slimes {
     slime.collider = { type: 'circle', x, z, r: SIZE.r * size, top: slime.ground + SIZE.h * size }
     slime.target.range = STONE.reach
     slime.target.carry = {
-      start: () => (slime.state = 'carried'),
+      start: () => {
+        Object.assign(slime, { state: 'carried', carrier: null, lockAt: performance.now() })
+        if (this.isPuppet) this.onAsk?.({ do: 'carry', id: slime.id })
+      },
       place: isForced => this._place(slime, isForced),
     }
   }
@@ -467,15 +533,18 @@ export class Slimes {
     const far = radius + r + STONE.gap
     const spot = [0, 0.4, -0.4, 0.8, -0.8].map(turn => ({ x: p.x - Math.sin(yaw + turn) * far, z: p.z - Math.cos(yaw + turn) * far })).find(({ x, z }) => this._isFree(x, z, r, slime) && (!this.canSee || this.canSee(p, new THREE.Vector3(x, p.y, z))))
     if (!spot && !isForced) return false
-    Object.assign(slime, spot)
+    Object.assign(slime, spot, { lockAt: performance.now() })
     this._settle(slime)
-    this.sounds?.hit('stone', 0.5)
+    if (this.isPuppet) this.onAsk?.({ do: 'place', id: slime.id, x: round(slime.x), z: round(slime.z), yaw: round(slime.yaw) })
+    this.sounds?.knockOn('stone', 0.8)
     return true
   }
 
-  /** 搬著走：在玩家胸口前面，跟玩家面向同一邊 */
+  /** 搬著走：在那個人胸口前面，跟他面向同一邊；人不見了（斷線）= 放在原地 */
   _follow(slime) {
-    const { position: p, yaw, eye } = this.player
+    const person = this.people.find(({ id }) => id === (slime.carrier ?? null))
+    if (!person) return this.isPuppet || this._settle(slime)
+    const { position: p, yaw, eye } = person.body
     slime.yaw = yaw + Math.PI
     slime.x = p.x - Math.sin(yaw) * STONE.front
     slime.z = p.z - Math.cos(yaw) * STONE.front
@@ -486,6 +555,7 @@ export class Slimes {
   /** 被聖水噴到、生命歸零：縮一下，然後慢慢融化沉下去 */
   _cleanse(slime) {
     if (!canHit(slime)) return
+    if (this.isPuppet) return this._ask(slime, 'cleanse')
     slime.state = 'splashed'
     slime.time = 0
     this.onCleanse?.()
@@ -539,10 +609,11 @@ export class Slimes {
 
   /** 沿著能走的路離玩家夠遠嗎（直線就夠遠的一定夠遠，不用找路） */
   _isFar(x, z) {
-    const p = this.player.position
-    if (Math.hypot(x - p.x, z - p.z) >= SPAWN.minDistance) return true
-    const length = this._pathLength({ x, z }, p) ?? this.dungeon.soundPath(new THREE.Vector3(x, 0, z), p).distance
-    return length >= SPAWN.minDistance
+    return this.people.every(({ body: { position: p } }) => {
+      if (Math.hypot(x - p.x, z - p.z) >= SPAWN.minDistance) return true
+      const length = this._pathLength({ x, z }, p) ?? this.dungeon.soundPath(new THREE.Vector3(x, 0, z), p).distance
+      return length >= SPAWN.minDistance
+    })
   }
 
   /** 中央大廳潮濕的地方隨機一點（SPAWN 的說明）；離中心多遠用面積平均 */
@@ -594,7 +665,7 @@ export class Slimes {
     const yaw = Math.random() * Math.PI * 2
     mesh.rotation.y = yaw
     this.group.add(mesh)
-    const slime = { mesh, body: mesh.getObjectByName('body'), x, z, state: 'rise', time: 0, yaw, hop: Math.random(), hops: 0, knock: null, path: null, pathTime: 0, size: 1, stomach: [], health: STATS.health }
+    const slime = { id: this.count++, prey: null, carrier: null, beats: 0, mesh, body: mesh.getObjectByName('body'), x, z, state: 'rise', time: 0, yaw, hop: Math.random(), hops: 0, knock: null, path: null, pathTime: 0, size: 1, stomach: [], health: STATS.health }
     slime.target = { name: '史萊姆', position: new THREE.Vector3(x, SIZE.h * 0.5, z), aim: 0.75, cover: 0.8, range: 6, isPassive: true, isCreature: true, anchor: slime.body, getOutline: () => slimeOutline(slime.body) }
     slime.mark = new THREE.Sprite(markMaterial(this.markTextures['?']))
     slime.mark.visible = false
@@ -638,10 +709,8 @@ export class Slimes {
       mesh.scale.set(1 + ease * 0.45 + shake, Math.max(0.02, 1 - ease * 0.7), 1 + ease * 0.45 - shake)
       mesh.position.y = slime.from - ease * (SIZE.h * slime.size + 0.05)
       if (t < 1) return true
-      this._spitAll(slime)
-      this.group.remove(mesh)
-      slime.body.geometry.dispose()
-      slime.mark.material.dispose()
+      if (!this.isPuppet) this._spitAll(slime)
+      this._remove(slime)
       return false
     }
     if (slime.state === 'rise') {
@@ -664,24 +733,40 @@ export class Slimes {
     if (slime.isChasing) slime.lure = null // 去看東西的途中發現玩家：改追玩家
     this._knockBack(slime, delta)
     this._hopToward(slime, delta)
+    this._repel(slime, delta)
     this._swallow(slime)
     return true
   }
 
-  /** 看得到玩家嗎：前方 fov 度、range 公尺內、中間沒有牆；累計察覺 notice 秒（線索越多越快）→ 追，連續看不到 forget 秒 → 放棄（SIGHT） */
+  /** 看得到玩家嗎：前方 fov 度、range 公尺內、中間沒有牆；累計察覺 notice 秒（線索越多越快）→ 追，走到最後知道他在的地方，還是看不到 forget 秒 → 放棄（SIGHT） */
   _look(slime, delta) {
-    if (this.isIgnored) {
-      slime.notice = 0
-      if (slime.isChasing) Object.assign(slime, { isChasing: false, wander: null, home: { x: slime.x, z: slime.z } })
-      return
-    }
-    slime.lookTime = (slime.lookTime ?? 0) - delta
+    const people = this.people.filter(person => !person.isIgnored)
+    const isGone = !people.some(({ id }) => id === slime.prey) // 看著的那個人倒地、進了安全房、斷線
+    if (isGone) slime.notice = 0
+    if (isGone && slime.isChasing) Object.assign(slime, { isChasing: false, wander: null, home: { x: slime.x, z: slime.z } })
+    if (!people.length) return
+    slime.lookTime = isGone ? 0 : (slime.lookTime ?? 0) - delta
     if (slime.lookTime <= 0) {
       slime.lookTime += SIGHT.every
-      Object.assign(slime, this._clues(slime))
+      // 好幾個人：注意最明顯的那個；正在追 = 前 focus 秒不換人，之後改追有被察覺到的人裡最近的
+      const clues = people.map(person => ({ prey: person.id, ...this._clues(slime, person) }))
+      const now = clues.find(({ prey }) => prey === slime.prey)
+      const best = clues.reduce((a, b) => (b.alert > a.alert ? b : a), now ?? clues[0])
+      const far = ({ prey }) => {
+        const { x, z } = people.find(({ id }) => id === prey).body.position
+        return Math.hypot(x - slime.x, z - slime.z)
+      }
+      const [nearest = now] = slime.isChasing && !(slime.focus > 0) ? clues.filter(({ alert }) => alert > 0).sort((a, b) => far(a) - far(b)) : []
+      const next = slime.isChasing ? nearest : best
+      if (next.prey !== slime.prey && slime.isChasing) this._chase(slime, next.prey)
+      Object.assign(slime, next)
+      if (!slime.isChasing) slime.notice = (slime.notice ?? 0) + next.jump
+      slime.burst = null
     }
     if (slime.isChasing) {
-      slime.lost = slime.sight === 'seen' ? 0 : (slime.lost ?? 0) + delta // 又看到：重新算
+      slime.focus = Math.max(0, (slime.focus ?? 0) - delta)
+      if (this._isSensing(slime)) slime.lost = 0 // 又看到：重新算
+      else if (slime.isThere) slime.lost = (slime.lost ?? 0) + delta // 走到最後知道的地方才開始算
       if (slime.lost < SIGHT.forget) return
       slime.isChasing = false
       slime.notice = 0
@@ -691,33 +776,35 @@ export class Slimes {
     slime.calm = slime.sight === 'still' ? (slime.calm ?? 0) + delta : 0 // 看著玩家連續不動幾秒了
     slime.notice = Math.max(0, (slime.notice ?? 0) + { seen: delta * slime.alert, still: slime.calm > SIGHT.calm ? -delta : 0, none: -delta }[slime.sight])
     if (slime.notice < SIGHT.notice) return
-    slime.isChasing = true
-    slime.notice = 0
-    slime.lost = 0
-    slime.path = null // 馬上轉向玩家
+    this._chase(slime, slime.prey)
   }
 
   /**
    * 現在察覺得到玩家嗎：{ sight, alert }
    * sight = 'seen'（看得到或聽得到）、'none'、'still'（看得到，但是站著不動、離得夠遠）
-   * alert = 察覺的速度是幾倍（CLUE），沒察覺到 = 0
+   * alert = 察覺的速度是幾倍（CLUE），沒察覺到 = 0；jump = 剛響的一聲馬上加幾秒
    */
-  _clues(slime) {
-    const p = this.player.position
+  _clues(slime, person) {
+    const { body } = person
+    const p = body.position
     const dist = Math.hypot(p.x - slime.x, p.z - slime.z)
-    const canHide = !slime.isChasing || this._isLosing(slime)
-    const range = (slime.isChasing ? SIGHT.chase : SIGHT.range) * (canHide ? this._clarity() : 1)
-    const isInSight = dist < range && this._seenPart(slime, dist) >= SIGHT.part
-    const isStill = this._isStill()
+    const isPrey = slime.isChasing && slime.prey === person.id // 正在追他；追別人時，跟沒在追一樣算
+    const canHide = !isPrey || this._isLosing(slime)
+    const range = (isPrey ? SIGHT.chase : SIGHT.range) * (canHide ? this._clarity(body) : 1)
+    const isInSight = dist < range && this._seenPart(slime, dist, body) >= SIGHT.part
+    const isStill = this._isStill(body)
     const isSeen = isInSight && !(canHide && dist > SIGHT.still && isStill)
-    const { step, knock } = this._hears(slime, dist)
+    const { step, knock } = this._hears(slime, dist, person)
+    const move = !(isSeen && !isStill) && step // 看到在移動：移動的聲音不另外算
+    const isBurst = slime.burst?.noise === person.noise
+    const jump = isBurst ? ((slime.burst.kind === 'run' ? knock : move && CLUE.walk) * SENSE.hold) / 2 : 0
     const clues = [
       isSeen && (isStill ? CLUE.seen : CLUE.moving) + CLUE.closer * Math.max(0, CLUE.near - dist),
-      !(isSeen && !isStill) && step, // 看到在移動：移動的聲音不另外算
+      move,
       knock,
     ].filter(Boolean)
     const alert = clues.length ? Math.max(...clues) + CLUE.stack * (clues.length - 1) : 0
-    return { alert, sight: alert ? 'seen' : isInSight ? 'still' : 'none' }
+    return { alert, jump, sight: alert ? 'seen' : isInSight ? 'still' : 'none' }
   }
 
   /** 追的時候快要跟丟了（! 的外圈剩不到一半）：躲在暗處、站著不動才有用，也不再知道玩家走到哪裡 */
@@ -726,27 +813,23 @@ export class Slimes {
   }
 
   /** 玩家夠不夠亮：0（全黑，看不到）~ 1 */
-  _clarity() {
+  _clarity({ position: { x, y, z } }) {
     if (!this.getLight) return 1
-    const { x, y, z } = this.player.position
     return Math.min(1, this.getLight(new THREE.Vector3(x, y + 1.2, z)) / SIGHT.dark)
   }
 
   /** 玩家站著（蹲著）不動；轉頭沒關係 */
-  _isStill() {
-    const { velocity: v, isAirborne } = this.player
+  _isStill({ velocity: v, isAirborne }) {
     return !isAirborne && Math.hypot(v.x, v.z) < 0.2
   }
 
-  /** 玩家的身體看得到多少（0 ~ 1）：從眼睛往身體的每一點（BODY）看，要在視野裡、中間沒有東西擋住；追的時候不管視角 */
-  _seenPart(slime, dist) {
-    const { position: p, eye } = this.player
+  /** 玩家的身體看得到多少（0 ~ 1）：從眼睛往身體的每一點（BODY）看，要在視野裡、中間沒有東西擋住 */
+  _seenPart(slime, dist, { position: p, eye }) {
     const from = new THREE.Vector3(slime.x, (slime.ground ?? 0) + SIZE.h * 0.58 * slime.size, slime.z)
     const { degToRad } = THREE.MathUtils
     const [sx, sz] = dist > 1e-3 ? [(p.z - slime.z) / dist, -(p.x - slime.x) / dist] : [1, 0] // 從史萊姆看過去的左右
     const points = BODY.side.flatMap(side => BODY.up.map(up => new THREE.Vector3(p.x + sx * side, p.y + (eye + BODY.head) * up, p.z + sz * side)))
     const isInView = to => {
-      if (slime.isChasing) return true
       const [x, z] = [to.x - from.x, to.z - from.z]
       const yaw = Math.atan2(x, z) - slime.yaw
       return Math.abs(Math.atan2(Math.sin(yaw), Math.cos(yaw))) < degToRad(SIGHT.fov / 2) && Math.abs(Math.atan2(to.y - from.y, Math.hypot(x, z))) < degToRad(SIGHT.tall / 2)
@@ -770,7 +853,7 @@ export class Slimes {
       slime.home = { x: slime.x, z: slime.z }
       return
     }
-    if (lure.item.body) Object.assign(lure, { x: lure.item.object.position.x, z: lure.item.object.position.z }) // 被撿走、吞進去：留在最後的位置
+    if (lure.item.body || lure.item.isLoose) Object.assign(lure, { x: lure.item.object.position.x, z: lure.item.object.position.z }) // 被撿走、吞進去：留在最後的位置
     const dist = Math.hypot(lure.x - slime.x, lure.z - slime.z)
     if (dist > LURE.face || lure.yaw == null) lure.yaw = Math.atan2(lure.x - slime.x, lure.z - slime.z) // 走過去的方向：踩到之後就一直面向這邊，不再轉
     lure.stuck = dist < lure.best - 0.1 ? 0 : lure.stuck + delta
@@ -779,13 +862,13 @@ export class Slimes {
   }
 
   /** 感應到腳步：走路 6 m、跑步 12 m 內（沿著能走的路，隔著牆要繞過去）；蹲著走、站著不動感應不到；跳起來落地、敲到東西也聽得到（makeNoise）；回傳 { step = 移動的聲音、knock = 敲到東西 } 各讓察覺快幾倍（CLUE），0 = 沒聽到 */
-  _hears(slime, dist) {
-    const { player, dungeon } = this
+  _hears(slime, dist, { body: player, noise }) {
+    const { dungeon } = this
     const v = player.velocity
     const speed = Math.hypot(v.x, v.z)
     const step = player.isCrouch || speed < 0.5 ? 0 : speed > (player.walkSpeed + player.runSpeed) / 2 ? SENSE.run : SENSE.walk // 跟腳步聲一樣分走路、跑步（沒體力跑不動 = 走路）
-    const move = Math.max(step, this.noise.walk > 0 ? SENSE.walk : 0) // 落地 = 走路
-    const knock = this.noise.run > 0 ? SENSE.run : 0
+    const move = Math.max(step, noise.walk > 0 ? SENSE.walk : 0) // 落地 = 走路
+    const knock = noise.run > 0 ? SENSE.run : 0
     if (dist >= Math.max(move, knock)) return { step: 0, knock: 0 }
     const cell = dungeon.getCell(player.position.x, player.position.z)
     if (!cell) return { step: 0, knock: 0 }
@@ -803,6 +886,7 @@ export class Slimes {
       const local = new THREE.Vector3(Math.sin(k * 2.4) * 0.14, 0.12 + k * 0.05, Math.cos(k * 2.4) * 0.14) // 在身體裡的位置（史萊姆自己的座標）
       const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.5 + Math.random() * 0.6, Math.random() * Math.PI * 2, 0, 'YXZ'))
       slime.stomach.push({ item, time: 0, local, turn })
+      item.eater = slime.id
       this.sounds?.squish(Math.max(0, 1 - (slime.heard ?? Infinity) / HEAR) ** 2)
     })
   }
@@ -823,6 +907,7 @@ export class Slimes {
         object.scale.setScalar(0.85 * Math.min(1, 0.15 + (left / 2) * 0.85)) // 最後 2 秒慢慢縮小
         return true
       }
+      if (this.isPuppet) return true // 等房主通知
       const isHoly = entry.item.type === 'holyWater'
       this.items.destroy(entry.item)
       if (isHoly) this._cleanse(slime) // 消化聖水瓶：自己也融化
@@ -848,7 +933,7 @@ export class Slimes {
   _dropCore(slime) {
     const core = slime.mesh.getObjectByName('core')
     core.visible = false
-    if (!this.items) return
+    if (!this.items || this.isPuppet) return
     const { bottom } = ITEM_TYPES.slimeCore
     const at = core.getWorldPosition(new THREE.Vector3())
     at.y = Math.max(at.y - bottom, (slime.ground ?? 0) + 0.02) // 還沒整隻竄出來的：從地板上開始
@@ -910,6 +995,7 @@ export class Slimes {
   /** 跳向玩家：沿著能走的路（下一個洞口），速度 = 蹲走；壓扁 → 彈起來的時候才前進 */
   _hopToward(slime, delta) {
     const { player, dungeon } = this
+    const prey = this._preyOf(slime)?.body ?? player // 追的那個人
     const { lure } = slime
     const isNoticing = !slime.isChasing && !lure && slime.notice > 0 // 察覺到玩家、還沒開始追（降回 0 之前都算）：停下來不動
     if (!slime.isChasing && !lure && !isNoticing) {
@@ -926,8 +1012,8 @@ export class Slimes {
         } else this._rest(slime) // 沒有地方可以走：再停一下
       } else if (!slime.isWaiting && (isThere || slime.waitTime <= 0)) this._rest(slime, slime.wander.isFar)
     }
-    const isLosing = slime.isChasing && this._isLosing(slime)
-    if (slime.isChasing && !(isLosing && slime.trace)) slime.trace = { x: player.position.x, z: player.position.z } // 快跟丟了：只走到最後知道的地方
+    const isSensing = slime.isChasing && this._isSensing(slime)
+    if (isSensing || (slime.isChasing && !slime.trace)) Object.assign(slime, { trace: { x: prey.position.x, z: prey.position.z, best: Infinity, stuck: 0 }, isThere: false }) // 看不到了：走到最後知道的地方
     const target = lure ?? (slime.isChasing ? slime.trace : slime.wander ?? slime)
     slime.pathTime -= delta
     if (slime.pathTime <= 0 || !slime.path) {
@@ -937,37 +1023,28 @@ export class Slimes {
       const goal = new THREE.Vector3(target.x, 0, target.z)
       const { points, distance } = cell ? dungeon.soundPath(from, goal, cell) : { points: null, distance: Infinity }
       slime.path = this._navPoint(slime, goal) ?? this._nextPoint(slime, points) ?? goal
-      if (slime.isChasing) slime.heard = distance // 沿著路離玩家多遠（跳的聲音大小）
+      if (slime.isChasing && prey === player) slime.heard = distance // 沿著路離玩家多遠（跳的聲音大小）
     }
     const dx = slime.path.x - slime.x
     const dz = slime.path.z - slime.z
     const dist = Math.hypot(dx, dz)
     const toTarget = Math.hypot(target.x - slime.x, target.z - slime.z)
-    const isMoving = (lure ? !lure.isThere : slime.isChasing ? toTarget > (isLosing ? 0.3 : this._touchAt(slime)) : !slime.isWaiting && !isNoticing && toTarget > 0.25) && dist > 0.05 && !slime.knock
-    const before = slime.hop
-    slime.hop = (slime.hop + delta / HOP) % 1
-    const h = slime.hop
-    if (before < 0.5 && h >= 0.5) {
-      // 落地：「啵」（停著也一直在彈）
-      if (!slime.isChasing && (slime.hearTime = (slime.hearTime ?? 0) - HOP) <= 0) {
-        slime.hearTime = 1.5 // 沒在追：沿著路的距離不用每次算
-        const cell = dungeon.getCell(player.position.x, player.position.z)
-        slime.heard = cell ? dungeon.soundPath(new THREE.Vector3(slime.x, 0, slime.z), player.position, cell).distance : Infinity
-      }
-      this.sounds?.squish(Math.max(0, 1 - (slime.heard ?? Infinity) / HEAR) ** 2)
+    const isMoving = (lure ? !lure.isThere : slime.isChasing ? toTarget > (isSensing ? this._touchAt(slime) : 0.3) : !slime.isWaiting && !isNoticing && toTarget > 0.25) && dist > 0.05 && !slime.knock
+    if (this._bounce(slime, slime.hop + delta / HOP, delta, !(isSensing && prey === player))) {
       slime.hops++
       this._bite(slime)
     }
-    const air = Math.max(0, Math.sin(h * Math.PI * 2)) // 0 ~ 1：彈起來
-    const squash = Math.max(0, -Math.sin(h * Math.PI * 2)) // 壓扁
-    const amount = 1 // 停下來也照樣彈
+    if (slime.isChasing && !isSensing && !slime.isThere) {
+      const { trace } = slime
+      trace.stuck = toTarget < trace.best - 0.1 ? 0 : trace.stuck + delta
+      trace.best = Math.min(trace.best, toTarget)
+      slime.isThere = toTarget <= 0.3 || trace.stuck > (toTarget < 2 ? LURE.stuck : LURE.stuck * 3) // 走不到（在高的地方、被擋住）= 當作到了
+    }
+    const air = Math.max(0, Math.sin(slime.hop * Math.PI * 2))
     const { mesh } = slime
-    slime.ground = this._groundAt(slime, delta)
-    mesh.position.y = slime.ground + air * 0.22 * amount
-    mesh.scale.set(1 + squash * 0.18 * amount, 1 - squash * 0.22 * amount + air * 0.08 * amount, 1 + squash * 0.18 * amount)
     if (!isMoving) {
       if (lure) this._turnTo(slime, lure.yaw, delta) // 面向東西那邊
-      if (slime.isChasing && !isLosing) this._turnTo(slime, Math.atan2(player.position.x - slime.x, player.position.z - slime.z), delta) // 停在玩家面前：面向玩家
+      if (isSensing) this._turnTo(slime, Math.atan2(prey.position.x - slime.x, prey.position.z - slime.z), delta) // 停在玩家面前：面向玩家
       return
     }
     if (!slime.isChasing && !lure && !slime.wander.isFacing) {
@@ -985,6 +1062,29 @@ export class Slimes {
     else this._turnTo(slime, yaw, delta, 3, WANDER.spin)
     mesh.position.x = slime.x
     mesh.position.z = slime.z
+  }
+
+  /** 跳到一下的哪裡（hop：0 ~ 1，超過 1 = 下一下）：高度、壓扁、落地的「啵」（isFar = 沿著路的距離要自己算）；回傳剛剛是不是落地了（停著也一直在彈） */
+  _bounce(slime, hop, delta, isFar) {
+    const { dungeon, player } = this
+    const before = slime.hop
+    slime.beats += Math.floor(hop)
+    const h = (slime.hop = hop - Math.floor(hop))
+    const isLanded = before < 0.5 && h >= 0.5
+    if (isLanded) {
+      if (isFar && (slime.hearTime = (slime.hearTime ?? 0) - HOP) <= 0) {
+        slime.hearTime = 1.5 // 不用每次算
+        const cell = dungeon.getCell(player.position.x, player.position.z)
+        slime.heard = cell ? dungeon.soundPath(new THREE.Vector3(slime.x, 0, slime.z), player.position, cell).distance : Infinity
+      }
+      this.sounds?.squish(Math.max(0, 1 - (slime.heard ?? Infinity) / HEAR) ** 2)
+    }
+    const air = Math.max(0, Math.sin(h * Math.PI * 2)) // 0 ~ 1：彈起來
+    const squash = Math.max(0, -Math.sin(h * Math.PI * 2)) // 壓扁
+    slime.ground = this._groundAt(slime, delta)
+    slime.mesh.position.y = slime.ground + air * 0.22
+    slime.mesh.scale.set(1 + squash * 0.18, 1 - squash * 0.22 + air * 0.08, 1 + squash * 0.18)
+    return isLanded
   }
 
   /** 停在這裡、面向現在的方向 WANDER.wait 秒；isHome = 之後在這裡附近逛 */
@@ -1005,7 +1105,7 @@ export class Slimes {
       const d = THREE.MathUtils.randFloat(...(isFar ? WANDER.far : leg))
       const spot = { x: slime.x + Math.sin(a) * d, z: slime.z + Math.cos(a) * d, isFar }
       const cell = this.dungeon.getCell(spot.x, spot.z)
-      if (!cell || cell.isVoid || cell.isExit || cell.isStairsPart || (!isFar && Math.hypot(spot.x - home.x, spot.z - home.z) > range) || !this._isFree(spot.x, spot.z, SIZE.r * slime.size, slime)) continue
+      if (!cell || cell.isVoid || cell.isExit || cell.isStairsPart || cell.isCamp || (!isFar && Math.hypot(spot.x - home.x, spot.z - home.z) > range) || !this._isFree(spot.x, spot.z, SIZE.r * slime.size, slime)) continue
       spot.length = this.navigation?.isReady ? this._pathLength(slime, spot) : d
       if (spot.length !== null && spot.length < d * (isFar ? 2 : 1.4)) return spot
     }
@@ -1163,15 +1263,173 @@ export class Slimes {
         slime.z = other.z + (dz / d) * r * 2
       })
       if (isShoved || !player) continue
-      const [dx, dz] = [slime.x - player.position.x, slime.z - player.position.z]
-      const d = Math.hypot(dx, dz)
-      const min = r + player.radius
-      if (d >= min || d < 1e-6 || player.position.y > slime.mesh.position.y + SIZE.h * slime.size) continue
-      slime.x = player.position.x + (dx / d) * min
-      slime.z = player.position.z + (dz / d) * min
+      this.people.forEach(({ body: { position: p } }) => {
+        const [dx, dz] = [slime.x - p.x, slime.z - p.z]
+        const d = Math.hypot(dx, dz)
+        const min = r + player.radius
+        if (d >= min || d < 1e-6 || p.y > slime.mesh.position.y + SIZE.h * slime.size) return
+        slime.x = p.x + (dx / d) * min
+        slime.z = p.z + (dz / d) * min
+      })
     }
   }
+
+  /** 正在追（或注意）的那個人；不在了 = undefined */
+  _preyOf(slime) {
+    return this.people.find(({ id }) => id === slime.prey)
+  }
+
+  /** 安全房的藍牆：靠近就慢慢往外推，越近推得越快，永遠過不去 */
+  _repel(slime, delta) {
+    const { barrier } = this
+    if (!barrier) return
+    const at = this._squash.set(slime.x, 0, slime.z).applyMatrix4(barrier.inverse)
+    const r = SIZE.r * slime.size
+    const gap = -at.z - r // 離牆多遠（牆的這一面）
+    if (Math.abs(at.x) > barrier.half + r || gap > BARRIER.reach || at.z > 2) return
+    const { x, z } = barrier.way
+    const push = gap < 0 ? -gap : 0
+    this._shove(slime, x, z, push + BARRIER.push * (1 - Math.max(0, gap) / BARRIER.reach) * delta)
+    if (gap < BARRIER.reach * 0.5) this.onRepel?.()
+  }
+
+  _remove(slime) {
+    this.gone?.add(slime.id)
+    this.group.remove(slime.mesh)
+    slime.body.geometry.dispose()
+    slime.mark.material.dispose()
+  }
+
+  // 多人
+
+  /** 房主：現在每一隻的樣子（送給大家）：[編號, 狀態, x, z, 面向, 跳了幾下, 大小, 生命, 記號, 外圈, 這個狀態幾秒了, 誰搬著] */
+  pack() {
+    return this.list.map(slime => {
+      const mark = slime.state !== 'live' ? 0 : slime.isChasing ? 2 : slime.lure || slime.notice > 0 ? 1 : 0
+      const ring = slime.isChasing ? 1 - (slime.lost ?? 0) / SIGHT.forget : slime.notice > 0 ? slime.notice / SIGHT.notice : -1
+      return [slime.id, STATES.indexOf(slime.state), round(slime.x), round(slime.z), round(slime.yaw), round(slime.beats + slime.hop), slime.size, slime.health, mark, round(ring), round(slime.time), slime.carrier ?? 0]
+    })
+  }
+
+  /** 其他人：收到房主的 pack()；time = 房主送出的時間、me = 自己的編號 */
+  receive(list, time, me) {
+    if (!this.isPuppet) this.reset()
+    this.isPuppet = true
+    const ids = new Set(list.map(([id]) => id))
+    this.list = this.list.filter(slime => ids.has(slime.id) || this._remove(slime))
+    list.forEach(([id, code, x, z, yaw, beat, size, health, mark, ring, age, carrier]) => {
+      if (this.gone.has(id)) return // 這裡已經融化完了
+      const state = STATES[code]
+      let slime = this.list.find(slime => slime.id === id)
+      if (!slime) {
+        slime = this._spawn(x, z, state !== 'rise')
+        Object.assign(slime, { id, yaw, size, health, track: new Track(), time: age })
+        this.meals.get(id)?.forEach(item => this.eat(id, item))
+        this.meals.delete(id)
+      }
+      slime.track.push(time, [x, z, yaw, beat])
+      if (health < slime.health && !(performance.now() - slime.hitAt < 600)) slime.hurtTime = HURT_TIME // 別人打的；自己打的已經縮過了
+      Object.assign(slime, { size, health, isChasing: mark === 2, lost: mark === 2 ? (1 - ring) * SIGHT.forget : 0, notice: mark === 1 && ring > 0 ? ring * SIGHT.notice : 0, lure: mark === 1 && ring < 0 ? {} : null })
+      this._become(slime, state, { x, z, yaw, carrier: carrier === me ? null : carrier })
+    })
+  }
+
+  /** 其他人：換成房主說的狀態 */
+  _become(slime, state, { x, z, yaw, carrier }) {
+    const isLocked = performance.now() - slime.lockAt < ASK.every * 1000 // 剛剛自己搬起來、放下的：房主那邊還沒跟上
+    if (isLocked) return
+    if (slime.state === 'carried' && slime.carrier === null && !(state === 'carried' && carrier === null)) this.onLoseCarry?.()
+    if (state === 'stone') {
+      if (slime.state === 'stone' && slime.x === x && slime.z === z) return
+      if (slime.state === 'live' || slime.state === 'rise') this.sounds?.knockOn('stone', 0.76 * Math.max(0, 1 - (slime.heard ?? Infinity) / HEAR))
+      slime.body.material = this.materials.stone
+      Object.assign(slime, { x, z, yaw, carrier: null })
+      return this._settle(slime)
+    }
+    if (state === 'carried') {
+      if (slime.state !== 'stone' && slime.state !== 'carried') {
+        slime.body.material = this.materials.stone
+        this._settle(slime)
+      }
+      return void Object.assign(slime, { state, carrier })
+    }
+    if (STATES.indexOf(state) > STATES.indexOf(slime.state) || isStone(slime)) Object.assign(slime, { state, time: 0, from: slime.mesh.position.y })
+    if (slime.state === 'melt') slime.mesh.getObjectByName('core').visible = false
+  }
+
+  /** 其他人：每個畫面照收到的播放；回傳 false = 拿掉 */
+  _updatePuppet(slime, delta) {
+    if (slime.state !== 'live') return this._updateSlime(slime, delta)
+    const values = slime.track.sample(this.now ?? Infinity)
+    const { mesh } = slime
+    if (values) {
+      const [x, z, yaw, beat] = values
+      Object.assign(slime, { x, z, yaw })
+      mesh.position.x = x
+      mesh.position.z = z
+      mesh.rotation.y = yaw
+      this._bounce(slime, Math.max(0, beat - slime.beats), delta, true)
+    }
+    slime.target.position.set(slime.x, mesh.position.y + SIZE.h * 0.5 * slime.size, slime.z)
+    this._digest(slime, delta)
+    const { shove } = slime
+    if (shove && performance.now() - shove.at > ASK.shove * 1000 && (shove.x || shove.z)) {
+      this.onAsk?.({ do: 'shove', id: slime.id, x: round(shove.x), z: round(shove.z) })
+      slime.shove = { x: 0, z: 0, at: performance.now() }
+    }
+    return true
+  }
+
+  /** 其他人：房主說這個東西被 id 那一隻吞進去了（item 已經沒有物理） */
+  eat(id, item) {
+    const slime = this.list.find(slime => slime.id === id)
+    if (!slime) return void this.meals.set(id, [...(this.meals.get(id) ?? []), item])
+    Object.assign(item, { isSwallowed: true, eater: id })
+    const k = slime.stomach.length + 1
+    slime.stomach.push({ item, time: 0, local: new THREE.Vector3(Math.sin(k * 2.4) * 0.14, 0.12 + k * 0.05, Math.cos(k * 2.4) * 0.14), turn: new THREE.Quaternion().setFromEuler(new THREE.Euler(0.8, k * 2, 0, 'YXZ')) })
+  }
+
+  /** 其他人：請房主做一件事，還沒回應之前不要一直送 */
+  _ask(slime, name) {
+    if (performance.now() - slime.askAt < ASK.every * 1000) return
+    slime.askAt = performance.now()
+    this.onAsk?.({ do: name, id: slime.id })
+  }
+
+  /** 房主：做別人請的事；by = 誰、noise = 他弄出的聲音、findItem(id) → 物件 */
+  answer(message, by, { noise, findItem }) {
+    if (message.do === 'noise') return this.makeNoise(message.kind, noise)
+    if (message.do === 'hear') {
+      const item = findItem(message.item)
+      return item && this.hear(item, message.isLoud)
+    }
+    const slime = this.list.find(slime => slime.id === message.id)
+    if (!slime) return
+    const { x, y, z } = message
+    if (message.do === 'hit' && canHit(slime)) this._land(slime, new THREE.Vector3(x, y, z), message.attack, message.knock, by)
+    if (message.do === 'harden' && (slime.state === 'live' || slime.state === 'rise')) this._harden(slime)
+    if (message.do === 'cleanse') this._cleanse(slime)
+    if (message.do === 'carry' && slime.state === 'stone') Object.assign(slime, { state: 'carried', carrier: by })
+    if (message.do === 'place' && slime.state === 'carried' && slime.carrier === by) {
+      Object.assign(slime, { x, z, yaw: message.yaw, carrier: null })
+      this._settle(slime)
+    }
+    if (message.do === 'shove' && slime.state === 'live') {
+      const d = Math.hypot(x, z)
+      if (d > 1e-4) this._shove(slime, x / d, z / d, Math.min(d, 0.5))
+    }
+  }
+
+  /** 房主離開了：這一台自己接著算 */
+  _takeOver() {
+    this.isPlaced = true
+    this.cooldown = SPAWN.cooldown
+    this.count = 1 + Math.max(0, ...this.list.map(slime => slime.id), ...this.gone)
+    this.list.forEach(slime => Object.assign(slime, { prey: null, isChasing: false, focus: 0, trace: null, lure: null, notice: 0, wander: null, path: null, home: null, knock: null }))
+  }
 }
+
+const round = value => Math.round(value * 1000) / 1000
 
 /** 變成石頭的（放在地上、被搬著） */
 function isStone({ state }) {

@@ -33,6 +33,7 @@ import { Rewind } from './skills/rewind.js'
 import { SKILLS } from './skills/skills.js'
 import { ColliderDebug } from './debug/colliderDebug.js'
 import { Avatar } from './character/avatar.js'
+import { explorerReady } from './character/explorer.js'
 import { BagWindow } from './ui/bagWindow.js'
 import { QuestPanel } from './ui/questPanel.js'
 import { ItemManager } from './items/itemManager.js'
@@ -45,17 +46,21 @@ import { QuestManager, GATE_RISE } from './quests/questManager.js'
 import { COMMON, pagesOf } from './quests/knowledge.js'
 import { KnowledgePanel } from './ui/knowledgePanel.js'
 import { Marks } from './dungeon/marks.js'
+import { Camp } from './dungeon/camp.js'
+import { Spikes, SPIKES } from './dungeon/spikes.js'
+import { HitSparks } from './items/hitSparks.js'
 import { DungeonNavigation, prepareRecast } from './dungeon/navigation.js'
 import { QUALITY, QUALITY_NAMES, ADAPT } from './quality.js'
 import { findDeviceQuality } from './deviceQuality.js'
 import { Saves, isSame } from './saves.js'
-import { Vitals, PLAYER, DOWN } from './player/vitals.js'
+import { Vitals, PLAYER, DOWN, BLOCK, damageOf } from './player/vitals.js'
 
 const ESCAPE_TIME = 5
+const SPECTATE = 2.8 // 觀戰：鏡頭在那個人後面幾公尺
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
 // 快抬到平視時（turn 之後）轉向房間正中央；拿出 1 號火把花 drawTime 秒，剛好在可以動的那一刻（定點前 early 秒）拿好；開場時快捷列沒有選任何一格
 const AIM_RANGE = 60 // 左下角的準心距離最遠量幾公尺
-const SURFACE_NAMES = { stone: '石頭', wood: '木頭', metal: '金屬', soft: '泥土' } // 準心對到場景的什麼
+const SURFACE_NAMES = { stone: '石頭', wood: '木頭', metal: '金屬', soil: '泥土' } // 準心對到場景的什麼
 const POTION_HEAL = 300 // 紅色藥水回復多少生命
 const RISE_TIME = 3 // 倒地：念咒語幾秒爬起來
 const MARK_COLOR = '#7fe9ff' // 一個人玩時標記的顏色（多人 = 每個人自己的顏色）
@@ -134,11 +139,16 @@ class DungeonGame {
       chestSoundUrl: './src/sound/item/chest_open.wav', // 寶箱蓋子打開的聲音（null = 用合成的）
       // 瓶子：裝聖水、裝土壤（讀條）、灑聖水、倒出土壤（null = 用合成的）
       bottleSoundUrls: { fillWater: './src/sound/item/water_fill.wav', fillSoil: './src/sound/item/soil_fill.wav', pourWater: './src/sound/item/water_pour.wav', pourSoil: './src/sound/item/soil_pour.wav' },
-      dropSoundUrls: { bottle: './src/sound/hit/bottle.wav', bottleFull: './src/sound/hit/bottle_full.wav' }, // 空瓶、裝了東西的瓶子掉到地上（劍、火把、書用 hitSoundUrls 的）
       torchSoundUrls: { ignite: './src/sound/item/torch_ignite.wav', extinguish: './src/sound/item/torch_extinguish.wav' }, // 點燃、熄滅（火把、篝火；null = 用合成的）
       castSoundUrl: './src/sound/item/spell_cast.wav', // 施法（X 點亮）念咒語的聲音（null = 沒有）
-      // 揮擊打到石頭、木頭、金屬（每次音高微微不同）；blade = 劍打到東西時再加上的鐵器聲
-      hitSoundUrls: Object.fromEntries(['stone', 'wood', 'metal', 'blade'].map(name => [name, `./src/sound/hit/${name}_1.wav`])),
+      // 打擊、掉落：每樣東西一個聲音（itemSounds.js 的 hit：打人的 + 被打到的一起播放）；鐵劍多兩個劍刃的：砍到物體 edge、砍到生物 edgeFlesh
+      hitSoundUrls: Object.fromEntries(Object.entries({
+        stone: 'stone_1', wood: 'wood_1', metal: 'metal_1', soil: 'soil', // 材質
+        bottle: 'bottle', bottleFull: 'bottle_full', sword: 'blade_1', slimeCore: 'slime_core', // 物品
+        fist: 'fist', edge: 'edge', edgeFlesh: 'edge_flesh', // 只有攻擊時
+        person: 'person', slime: 'slime', // 生物
+        crawl: 'crawl', // 倒地爬行
+      }).map(([name, file]) => [name, `./src/sound/hit/${file}.wav`])),
       hallSoundUrl: './src/sound/ambient/rainfall.mp3', // 中央大廳（大樹）的雨聲，從破洞傳下來（下雨天才有；null = 沒有）
       exitSoundUrl: './src/sound/ambient/exit_outside.mp3', // 出口樓梯頂、洞口外面的聲音（null = 沒有）
       campfireSoundUrl: './src/sound/ambient/campfire.mp3', // 篝火的燃燒聲（null = 沒有；火盆沒有聲音）
@@ -282,6 +292,7 @@ class DungeonGame {
     this.isBagOpen = false // 背包視窗打開中（不暫停，可以走動）
     this.watch = null // 正在看柵欄打開：{ time, view }（_watchGate）
     this.isGateWatched = false // 這座地下城看過了
+    this.campEl = document.querySelector('.js-camp-text')
     this.fadeEl = document.querySelector('.js-fade')
     this.escapeTime = 0 // 逃生成功：還可以看四周幾秒（0 = 還沒逃出去）
     this.isMouseFree = false // Alt 放開滑鼠（不暫停，可以操作設定面板）
@@ -300,7 +311,7 @@ class DungeonGame {
     this.runBefore = null // 按了一次「從頭開始」、還沒確定：原本選的存檔
     this.isNewAsked = false
     this.isStartAsked = false // 從別的存檔開始會蓋掉上次進度：已經提醒過一次
-    this.vitals = new Vitals({ canBeHelped: () => this._hasHelper, onHurt: () => this._onHurt(), onDown: () => this._setDown(true), onRise: () => this._setDown(false), onDie: () => this.showResult(true) })
+    this.vitals = new Vitals({ canBeHelped: () => this._hasHelper, canRise: () => !this.multiplayer?.others.length, onHurt: () => this._onHurt(), onDown: () => this._setDown(true), onRise: () => this._setDown(false), onDie: () => this._die() })
     this.run = null // 這一輪的存檔（saves 的一筆）；null = 還沒開始、已經通關
     this.floor = 1 // 地下城第幾層：標題畫面的樣子跟著換（titleThemes.js）
     this.look = {} // 現在這一層牆面的樣子（FLOORS 的 look）
@@ -360,10 +371,10 @@ class DungeonGame {
     this.rain = new Rain({ scene: this.scene }) // 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花
     this.soundMeter = new SoundMeter(document.querySelector('.js-sound'))
     this.footsteps = new Footsteps({ urls: this.stepSoundUrls })
-    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, cast: this.castSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls, ...this.dropSoundUrls } })
+    this.itemSounds = new ItemSounds({ files: { gate: this.gateSoundUrl, trap: this.trapSoundUrl, unlock: this.unlockSoundUrl, chest: this.chestSoundUrl, cast: this.castSoundUrl, ...this.bottleSoundUrls, ...this.torchSoundUrls, ...this.hitSoundUrls } })
     this.itemSounds.rustle = () => this.footsteps.rustle() // 裝土壤：跟走在土上一樣的沙沙聲
     this.player = new FirstPersonController({
-      onStep: step => this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) }), // 踩在土上：沙沙聲
+      onStep: step => (step.mode === 'crawl' ? this.itemSounds.crawl() : this.footsteps.step({ ...step, surface: this.dungeon.surfaceAt(this.player.position.x, this.player.position.z) })), // 踩在土上：沙沙聲
       onLand: () => this.player.isCrouch || this.slimes.makeNoise('walk'), // 蹲著跳：很輕，史萊姆聽不到
       camera: this.camera,
       domElement: this.renderer.domElement,
@@ -378,6 +389,18 @@ class DungeonGame {
           this.play()
         } else if (!this.isMouseFree && !this.isBagOpen && !this.isLoading && !this.isTitle) this.openMenu()
       },
+    })
+    this.spikes = new Spikes({ scene: this.scene, dungeon: this.dungeon, materials: this.materials }) // 地刺
+    this.sparks = new HitSparks({ scene: this.scene }) // 打擊的火花
+    // 安全房：出口的柵欄後面，坐在篝火旁 = 準備出發去下一層
+    this.camp = new Camp({
+      scene: this.scene,
+      dungeon: this.dungeon,
+      player: this.player,
+      getTaken: () => this.multiplayer.seats,
+      onSit: () => this.itemManager.stopHold(),
+      onLift: () => this.itemSounds.gate(GATE_RISE.length, { position: this.camp.door.position, cell: this.camp.door.cell }),
+      onDepart: () => this._depart(),
     })
     this.inventory = new Inventory({ onChange: () => this.bagWindow?.render() })
     this.itemManager = new ItemManager({
@@ -407,6 +430,11 @@ class DungeonGame {
         this.torchSounds.removeSource(torch.position)
       },
       onBump: (id, direction) => this.multiplayer.bump(id, direction),
+      onSpark: (...spark) => {
+        this.sparks.spawn(...spark)
+        this.multiplayer.sendSpark(...spark)
+      },
+      onHit: (at, ...sound) => this.multiplayer.sendHit(at, sound),
       getPeople: () => (this.multiplayer?.isOn ? this.multiplayer.people : []),
       onDrop: (item, sound) => this.multiplayer.sendDrop(item, sound),
       onChange: () => this.bagWindow?.render(),
@@ -429,6 +457,7 @@ class DungeonGame {
         const power = [attack, isPush ? knock : 0]
         return this._showBackstab(this.slimes.strike(origin, forward, reach, ...power) ?? this.multiplayer.strike(origin, forward, reach, ...power, isCombo))
       },
+      onAim: (...look) => this.slimes.aimAt(...look) ?? this.multiplayer.aimAt(...look),
       onPierce: (from, to, scale, id) => {
         const power = this._powerOf('ironSword', scale)
         return this._showBackstab((id === null ? this.slimes.pierce(from, to, ...power) : null) ?? this.multiplayer.pierce(from, to, ...power, id))
@@ -463,7 +492,11 @@ class DungeonGame {
       isClear: (from, to) => !this._isWallBetween(from, to) && (this.itemManager.physics?.isClear(from, to) ?? true), // 擺設的形狀還沒建好：先只看牆
       getLight: point => this._lightInfo(point).total,
       onCleanse: () => this.tutorial.complete('cleanse'),
-      onBite: hit => this.vitals.state === 'up' && this._takeHit(hit), // 怪物不攻擊倒地的人
+      onBite: (hit, id) => (id === null ? this.hurtBySlime(hit) : this.multiplayer.bite(id, hit)),
+      getBarrier: () => this.camp.barrier,
+      onRepel: () => (this.camp.hit = 1),
+      onAsk: message => this.multiplayer.ask(message),
+      onLoseCarry: () => this.itemManager.dropCarry(),
     })
     // 第三人稱的人物（V 切換）：程式做的探險修士
     this.avatar = new Avatar({ scene: this.scene, camera: this.camera, player: this.player, itemManager: this.itemManager, castHand: this.castHand, applyLight: materials => this.torchLights.applyTo(materials), rayDistance: (from, direction, max) => this.itemManager.physics.distance(from, direction, max) })
@@ -546,7 +579,7 @@ class DungeonGame {
       onSaves: () => this.saveWindow.toggle(true),
       getRun: () => ({ run: this.run, seed: this.titleSeed }),
     })
-    this.saveWindow = new SaveWindow({ saves: this.saves, getCurrent: () => this.run, isRoom: () => this.roomWindow.isOpen, onSelect: save => this._selectRun(save), onStart: (save, button) => this._startSave(save, button) })
+    this.saveWindow = new SaveWindow({ saves: this.saves, getCurrent: () => (this.isCampSave ? this._nextRun() : this.run), onClose: () => this._closeCampSave(), isRoom: () => this.roomWindow.isOpen, onSelect: save => this._selectRun(save), onStart: (save, button) => this._startSave(save, button) })
     this.renderer.setAnimationLoop(() => this._tick())
     this.showTitle(this.run?.seed ?? this.seed ?? (urlSeed || randomSeed()))
     await this._openTitle()
@@ -618,7 +651,7 @@ class DungeonGame {
       if (!this.isPlaying) return
       if (!this.player.isLocked) {
         if (e.button === 0) this.player.lock()
-      } else if (this.escapeTime || this.intro || this.watch) return // 逃生後、開場動畫：不能用手上的東西
+      } else if (this.escapeTime || this.intro || this.watch || this.spectate || this.camp.isBusy) return // 逃生後、開場動畫、坐著：不能用手上的東西
       else if (e.button === 0) {
         this._showAim(true)
         this.itemManager.attack()
@@ -663,6 +696,13 @@ class DungeonGame {
         return
       }
       if (!this.isPlaying || this.escapeTime || this.intro || this.watch) return
+      if (this.spectate) {
+        // 死亡後看隊友
+        this.player.lock()
+        if (e.code === 'KeyA') this._switchView(-1)
+        if (e.code === 'KeyD') this._switchView(1)
+        return
+      }
       if (this.itemManager.isHandsFull && e.code === 'Tab') return // 搬東西、倒地：不能開背包
       if (e.code === 'Tab') {
         this.toggleBag(!this.isBagOpen)
@@ -670,6 +710,10 @@ class DungeonGame {
       }
       if (e.code === 'KeyI') {
         this.colliderDebug.isShown = !this.colliderDebug.isShown // 除錯：切換碰撞線（設定面板的勾勾跟著變）
+        return
+      }
+      if (e.code === 'KeyU') {
+        this.colliderDebug.isPhysicsShown = !this.colliderDebug.isPhysicsShown // 除錯：物理世界（物件）的碰撞框
         return
       }
       if (e.code === 'KeyO') {
@@ -693,6 +737,13 @@ class DungeonGame {
       // 按 Esc 回到遊戲時瀏覽器不准鎖定滑鼠（Esc 不算使用者操作），所以等下一個按鍵（例如 W）再鎖定
       if (this.isMouseFree) return
       this.player.lock()
+      if (this.camp.isBusy) {
+        // 坐在篝火旁
+        if (e.code === 'KeyE') this.camp.stand()
+        if (e.code === 'KeyF') this._openCampSave()
+        if (e.code === 'KeyV') this.toggleView()
+        return
+      }
       if (e.code === 'KeyQ') this.itemManager.switchHands()
       if (e.code === 'KeyE') this.itemManager.interact()
       if (e.code === 'KeyT') this._toggleMark()
@@ -737,6 +788,50 @@ class DungeonGame {
     this._updateMode()
   }
 
+  /** 安全房的倒數完了：一起去下一層（多人 = 由房主通知大家） */
+  _depart() {
+    if (this.isLoading || this.isTitle) return
+    if (this.multiplayer.isOn) return this.multiplayer.start(this.currentSeed, this.floor + 1)
+    this._finishFloor()
+    this.restart(false, this.currentSeed)
+  }
+
+  /** 坐著按 F：存檔（存的是下一層的開頭）；一個人玩時倒數先停住 */
+  _openCampSave() {
+    this.isCampSave = true
+    this.openMenu()
+    this.saveWindow.toggle(true, true)
+  }
+
+  /** 存檔的視窗關掉：直接回到遊戲 */
+  _closeCampSave() {
+    if (!this.isCampSave) return
+    this.isCampSave = false
+    if (this.isLoading || this.isTitle) return
+    this.play()
+    this.player.lock()
+  }
+
+  /** 每個人現在的狀態（camp.js 的 planDeparture），第一個是自己 */
+  get _people() {
+    return [{ isSeated: this.camp.isSeated, isDown: this.vitals.state !== 'up', isIn: this.camp.has(this.player.position) }, ...(this.multiplayer.isOn ? this.multiplayer.others.map(({ isSeated, isDown, position }) => ({ isSeated, isDown, isIn: !!position && this.camp.has(position) })) : [])]
+  }
+
+  /** 安全房：坐下、藍牆、倒數；isVisible(cell) = 圖塊看不看得到 */
+  _updateCamp(delta, isVisible) {
+    const { camp, multiplayer } = this
+    const people = this._people
+    camp.update(delta, { people, isLeader: !multiplayer.isGuest, isOpen: !!this.quests.gate?.isOpen, isVisible })
+    if (this.isLoading) return // 剛出發
+    this.quests.liftCampDoor(THREE.MathUtils.smoothstep(camp.lift, 0, 1))
+    if (this.campStairs) this.campStairs.visible = !!camp.door && isVisible(this.dungeon.getCell(camp.door.position.x, camp.door.position.z))
+    const isShown = camp.isSeated || camp.left !== null
+    const text = !isShown ? '' : camp.left !== null ? `${Math.ceil(camp.left)} 秒後前往第 ${this.floor + 1} 層` : `等隊友坐下（${people.filter(p => p.isSeated).length}／${people.length}）`
+    document.body.classList.toggle('is_camp', isShown)
+    document.body.classList.toggle('is_seated', camp.isSeated)
+    if (text !== this.campText) this.campEl.textContent = this.campText = text
+  }
+
   /** 走上出口的樓梯：人物消失、只能看四周，過一下子換一座新的地下城 */
   escape() {
     if (this.isBagOpen) this.toggleBag(false)
@@ -773,7 +868,7 @@ class DungeonGame {
     this.player.isFrozen = true
     this.vitals.safeTime = Math.max(this.vitals.safeTime, end + WATCH.fade + WATCH.safe)
     document.body.classList.add('is_watching')
-    this.showNotice('通往下一層', '鐵柵欄打開了', 4)
+    this.showNotice(this.camp.fire ? '通往安全房' : '通往出口', '鐵柵欄打開了', 4)
     return wait
   }
 
@@ -795,7 +890,7 @@ class DungeonGame {
     this.watch = null
     this.fadeEl.style.opacity = 0
     document.body.classList.remove('is_watching')
-    this.player.isFrozen = !!this.intro || this.escapeTime > 0
+    this.player.isFrozen = !!this.intro || this.escapeTime > 0 || !!this.spectate
   }
 
   /** 得到一篇見聞：提示名稱，按 Tab 的「見聞」看內容；剛進來時（多人：別人之前幾層的）不提示 */
@@ -963,6 +1058,7 @@ class DungeonGame {
   _startRoom(seed, floor) {
     if (!this.isTitle) {
       if (this.run?.floor < floor) this._finishFloor()
+      else this.isLeftBehind = false
       if (this.run?.seed !== seed || this.run.floor !== floor) this.run = this.saves.findRoom(seed, floor) ?? { seed, floor }
       return this.restart(false, seed, true)
     }
@@ -984,12 +1080,22 @@ class DungeonGame {
     this.floor = floor
   }
 
-  /** 走出這一層：上次進度記到下一層的開頭（回復過的生命、背包）；沒有下一層 = 通關（除錯換過種子的地圖不算） */
+  /** 現在出發的話，下一層的開頭（回復過的生命、背包、見聞） */
+  _nextRun() {
+    const { slots, left } = this.inventory
+    return { seed: this.currentSeed, floor: this.floor + 1, time: Date.now(), isRoom: !!this.run?.isRoom, health: this.isInCamp ? this.vitals.nextHealth : this.vitals.leftHealth, bag: { slots: slots.map(item => item?.type ?? null), left: left?.type ?? null }, known: [...this.quests.known].filter(id => COMMON.includes(id)) }
+  }
+
+  /** 跟得上去下一層：在安全房裡（最後一層沒有安全房） */
+  get isInCamp() {
+    return !this.camp.fire || this.camp.has(this.player.position)
+  }
+
+  /** 走出這一層：上次進度記到下一層的開頭；沒到安全房的人，下一層一開始就是倒地的（isLeftBehind）；沒有下一層 = 通關（除錯換過種子的地圖不算） */
   _finishFloor() {
     if (!this.run || this.currentSeed !== this.run.seed) return
-    const floor = this.run.floor + 1
-    const { slots, left } = this.inventory
-    if (FLOORS[floor]) this.run = this.saves.record({ seed: this.run.seed, floor, isRoom: this.run.isRoom, health: this.vitals.nextHealth, bag: { slots: slots.map(item => item?.type ?? null), left: left?.type ?? null }, known: [...this.quests.known].filter(id => COMMON.includes(id)) })
+    this.isLeftBehind = !this.isInCamp
+    if (FLOORS[this.floor + 1]) this.run = this.saves.record(this._nextRun())
     else {
       this.saves.record({ ...this.run, isDone: true })
       this.run = null
@@ -1023,6 +1129,7 @@ class DungeonGame {
     const isRoom = !!this.run?.isRoom
     this._leaveRoom()
     this._closeResult()
+    this._endSpectate()
     this.saveWindow.toggle(false)
     this.vitals.reset()
     this._setDown(false)
@@ -1046,6 +1153,9 @@ class DungeonGame {
       this._forgetSkills()
       this.itemManager.spawn([])
       this.marks.clear()
+      this.camp.reset()
+      this.spikes.clear()
+      this.isLeftBehind = false
       this._endEscape() // 還在看四周（逃生成功的字）就回標題
       this._showSolo(false)
       this.showTitle(this.run?.seed ?? (this.isTutorialMap ? this.titleSeed : isRoom ? randomSeed() : this.currentSeed))
@@ -1323,11 +1433,10 @@ class DungeonGame {
     this.showNotice('學會技能', key ? `${name}（${key}）` : name)
   }
 
-  /** 測試用（設定面板）：直接學會，按鍵的技能馬上用一次（不管冷卻） */
-  testSkill(id) {
-    if (this.quests.skills.has(id)) this.learn(id)
-    else this.quests.learnSkill(id)
-    this._useSkill(id)
+  /** 測試用（設定面板）：直接學會全部的技能；重新生成地下城就要重新學 */
+  learnAll() {
+    Object.keys(SKILLS).forEach(id => this.quests.learnSkill(id))
+    this.showNotice('學會技能', '全部')
   }
 
   /** 每座新的地下城重新學 */
@@ -1523,7 +1632,7 @@ class DungeonGame {
 
   /** 進到這一層之後自己走動過了：在那之前不會受傷，跟別的玩家也不會互相碰撞（大家都站在同一個出發點） */
   get hasMoved() {
-    return this.isTimerStarted
+    return this.isMoved
   }
 
   /** 還在跑下樓梯，沒到平地：別的玩家那邊先不顯示 */
@@ -1548,6 +1657,87 @@ class DungeonGame {
   /** 被其他玩家打到（scale = 傷害剩幾成）；進場動畫、過關、結算中不算 */
   hurtByPlayer(hit, scale) {
     if (this._isHittable) this._takeHit(hit, scale)
+  }
+
+  /** 別人打出來的火花 */
+  showSpark({ at, back, rest }) {
+    this.sparks.spawn(new THREE.Vector3().fromArray(at), new THREE.Vector3().fromArray(back), ...rest)
+  }
+
+  /** 別人打到東西的聲音：從打到的地方發出來 */
+  playHit({ at, sound }) {
+    const position = new THREE.Vector3().fromArray(at)
+    this.itemSounds.hit(...sound, { position, cell: this.dungeon.getCell(position.x, position.z) })
+  }
+
+  /** 被史萊姆咬到；怪物不攻擊倒地的人 */
+  hurtBySlime(hit) {
+    if (this._isHittable && this.vitals.state === 'up' && this._takeHit(hit)) this._playHurt('slime')
+  }
+
+  /** 多人：房主送來的倒數（這一層的、安全房的） */
+  setClock({ left, total, isOn, camp }) {
+    this.timeLeft = left
+    this.timeTotal = total
+    this.isTimerStarted ||= isOn
+    this.camp.left = camp
+  }
+
+  /** 死亡：還有隊友活著 = 看他們的視角，沒有 = 結算 */
+  _die() {
+    if (!this.multiplayer.living.length) return this.showResult(true)
+    this._setDown(true)
+    document.body.classList.remove('is_down')
+    const { yaw, pitch } = this.player
+    this.spectate = { index: null, pose: { yaw, pitch: Math.max(-0.2, pitch) }, view: { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() }, boom: null }
+    this.player.isFrozen = true
+    this._switchView(0)
+    document.body.classList.add('is_spectating')
+  }
+
+  /** 觀戰：換看下一個（1）、上一個（-1）還活著的人 */
+  _switchView(step) {
+    const { living } = this.multiplayer
+    if (!living.length) return
+    const k = living.findIndex(([index]) => index === this.spectate.index)
+    const [index, other] = living[k < 0 ? 0 : (k + step + living.length) % living.length]
+    if (index === this.spectate.index) return
+    Object.assign(this.spectate, { index, boom: null })
+    Object.assign(this.player, { yaw: other.body.yaw, pitch: -0.15 })
+    document.querySelector('.js-watch-name').textContent = other.name
+  }
+
+  _endSpectate() {
+    if (!this.spectate) return
+    this.spectate = null
+    document.body.classList.remove('is_spectating')
+  }
+
+  /** 觀戰的鏡頭：在那個人後面，滑鼠轉動鏡頭；大家都倒下了 = 結算。回傳鏡頭（null = 沒有在觀戰） */
+  _updateSpectate(delta) {
+    const { spectate, multiplayer, player } = this
+    if (!spectate) return null
+    const { living } = multiplayer
+    if (!living.length) {
+      this.showResult(true)
+      return null
+    }
+    if (!living.some(([index]) => index === spectate.index)) this._switchView(0)
+    const [, other] = living.find(([index]) => index === spectate.index)
+    const { view } = spectate
+    const eye = other.body.position.clone()
+    eye.y += other.eye + 0.15
+    view.quaternion.setFromEuler(new THREE.Euler(player.pitch, player.yaw, 0, 'YXZ'))
+    const back = new THREE.Vector3(0, 0.08, 1).normalize().applyQuaternion(view.quaternion)
+    const far = Math.max(0.3, this.itemManager.physics.distance(eye, back, SPECTATE + 0.3) - 0.3)
+    spectate.boom = spectate.boom === null || far < spectate.boom ? far : THREE.MathUtils.damp(spectate.boom, far, 6, delta)
+    view.position.copy(eye).addScaledVector(back, spectate.boom)
+    return view
+  }
+
+  /** 聽聲音的地方：看柵欄打開、觀戰時 = 那個鏡頭 */
+  get ear() {
+    return this._earAt ?? this.camera
   }
 
   /** 被其他玩家丟的東西打到：只有受擊的反應（人物的動作、鏡頭搖一下），不扣生命、沒有紅色、不擊退 */
@@ -1638,14 +1828,35 @@ class DungeonGame {
     explored.forEach(n => this.dungeon.tiles[n - 1] && this.minimap.explored.add(this.dungeon.tiles[n - 1].cell))
   }
 
-  /** 被打到：劍聖格擋住就沒事；扣生命（倒地時 = 一格虛血），真的受傷（不在無敵時間、已經走動過）才會往後退、搖一下；knock = 攻擊的人給的擊退（公尺），(x, z) = 往哪個方向 */
-  _takeHit({ attack, knock, x, z, isCombo }, scale = 1) {
-    if (!this.hasMoved || this.itemManager.block({ x, z })) return
-    const { isDown } = this.vitals
-    if (this.vitals.hurt(attack, scale, isCombo)) this.player.hit(isDown ? 0 : knock, x, z)
+  /** 自己被 from（slime、metal = 地刺）弄傷的聲音；別人也聽得到 */
+  _playHurt(from) {
+    const sound = [from, 'person', 0.5]
+    this.itemSounds.hit(...sound)
+    this.multiplayer.sendHit(this.player.position.clone().setY(this.player.position.y + 0.8), sound)
   }
 
-  /** 受傷：四周閃一下紅色（先不加聲音） */
+  /** 被打到，回傳有沒有受傷：劍聖格擋住就沒事（很重的攻擊還是會扣一部分：BLOCK）；扣生命（倒地時 = 一格虛血），真的受傷（不在無敵時間、已經走動過）才會往後退、搖一下；knock = 攻擊的人給的擊退（公尺），(x, z) = 往哪個方向 */
+  _takeHit({ attack, knock, x, z, isCombo }, scale = 1) {
+    if (!this.hasMoved) return false
+    const isBlocked = this.itemManager.block({ x, z })
+    if (isBlocked && damageOf(attack, PLAYER.defense) * scale < BLOCK.big) return false
+    const { isDown } = this.vitals
+    if (!this.vitals.hurt(attack, scale * (isBlocked ? BLOCK.rest : 1), isCombo)) return false
+    this.player.hit(isDown ? 0 : knock, x, z)
+    return true
+  }
+
+  /** 踩到地刺：扣生命（倒地時爬過去 = 一格虛血）；站著不動不會一直受傷，在上面移動才會再受傷（spikes.js） */
+  _touchSpikes() {
+    if (!this.hasMoved || !this._isHittable || this.player.isNoclip) return
+    const { position, velocity, radius } = this.player
+    if (!this.spikes.isHurting(position, radius) || !this.vitals.hurt(SPIKES.attack)) return
+    this.spikes.hurt(position)
+    this.player.hit(0, -velocity.x, -velocity.z) // 只有受傷的反應，不會被彈開
+    this._playHurt('metal')
+  }
+
+  /** 受傷：四周閃一下紅色（聲音見 _playHurt、itemManager.js 的 _strike） */
   _onHurt() {
     this.hurtEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 450, easing: 'ease-out' })
   }
@@ -1667,6 +1878,7 @@ class DungeonGame {
     if (isDown && this.isBagOpen) this.toggleBag(false)
     this.player.setDown(isDown)
     this.itemManager.setDown(isDown)
+    if (isDown) this.camp.stand(true)
     document.body.classList.toggle('is_down', isDown)
   }
 
@@ -1720,10 +1932,27 @@ class DungeonGame {
     return new THREE.Matrix4().makeRotationY(Math.PI).setPosition(gate.position.x, 0, layout.start.z - layout.tileSize / 2)
   }
 
+  /** 安全房北牆的門後面：往下一層的樓梯（佈景，跟起點房背後的是同一種）；沒有安全房 = 不放 */
+  async _placeCampStairs() {
+    this.campStairs?.removeFromParent()
+    this.campStairs = null
+    const door = this.dungeon.features.find(f => f.kind === 'campDoor')
+    if (!door) return
+    const { stairs } = this
+    await stairs.build()
+    const { tileSize } = this.dungeon.layout
+    const cell = this.dungeon.getCell(door.position.x, door.position.z)
+    this.campStairs = stairs.copyDown()
+    this.campStairs.rotation.y = Math.PI
+    this.campStairs.position.set(door.position.x, -stairs.heightAt(stairs.length), cell.z + tileSize / 2 + stairs.length)
+    this.scene.add(this.campStairs)
+  }
+
   /** 樓梯搬到起點房背後那道門的外面；這張地圖不是從樓梯進來的 = 拿掉 */
   async _placeStairs() {
     const gate = this.dungeon.features.find(f => f.kind === 'entryGate')
     const { stairs } = this
+    await this._placeCampStairs()
     if (!gate) return stairs.group.removeFromParent()
     await stairs.build()
     this._stairsMatrix().decompose(stairs.group.position, stairs.group.quaternion, stairs.group.scale)
@@ -1735,6 +1964,7 @@ class DungeonGame {
   showResult(isDead = false) {
     if (this.isBagOpen) this.toggleBag(false, false)
     if (isDead) this._setDown(true) // 倒在地上，直到換地圖
+    this._endSpectate()
     document.body.classList.remove('is_down')
     this.isResult = true
     this.isPlaying = false
@@ -1745,7 +1975,7 @@ class DungeonGame {
     const chests = this.quests.chests
     const rows = [
       ['種子', this.currentSeed],
-      ['花費時間', time(this.settings.timeLimit * 60 - this.timeLeft)],
+      ['花費時間', time(Math.max(0, this.timeTotal - this.timeLeft))],
       ['剩餘時間', time(this.timeLeft)],
       ['得到的見聞', `${this.quests.known.size} 則`],
       ['喝掉的藥水', `${this.stats.drinks} 瓶`],
@@ -1881,6 +2111,7 @@ class DungeonGame {
       this.torchLights.setTorches(this.dungeon.torches, this.dungeon.layout)
       this.itemManager.refreshStatics()
       this.quests.refresh()
+      this.camp.setup()
       await this._placeStairs()
       await this._warmUp()
       this.loading.set(1)
@@ -2233,7 +2464,7 @@ class DungeonGame {
 
   /** 這一層的地圖 */
   _layoutOf(seed) {
-    return generateLayout({ ...this.layout, ...FLOORS[this.floor]?.layout, seed })
+    return generateLayout({ ...this.layout, ...FLOORS[this.floor]?.layout, hasCamp: !!FLOORS[this.floor + 1], seed })
   }
 
   /** 開場動畫結束時站的地方（起點房產生好了才知道；教學 = 沒有） */
@@ -2242,6 +2473,21 @@ class DungeonGame {
     const gate = features.find(f => f.kind === 'entryGate')
     if (gate) return { x: gate.position.x, z: layout.start.z - layout.tileSize / 2 + WALK.stop }
     return features.find(f => f.kind === 'fallenGate')?.position
+  }
+
+  /** 沒跟到的人：放到離起點最近的火堆（篝火、火盆）旁邊，面向火；找不到 = 起點 */
+  _lieByFire({ x, z }) {
+    const { player } = this
+    const far = ({ position: p }) => Math.hypot(p.x - x, p.z - z)
+    const fires = this.dungeon.torches.filter(t => (t.name === '篝火' || t.name === '火盆') && t.isLit !== false && !t.isCamp).sort((a, b) => far(a) - far(b))
+    for (const { position: p } of fires) {
+      for (let k = 0; k < 24; k++) {
+        const a = (k * Math.PI) / 4
+        const d = 1.5 + Math.floor(k / 8) * 0.3
+        const at = { x: p.x + Math.sin(a) * d, y: 0, z: p.z + Math.cos(a) * d }
+        if (!player.isBlockedAt(at)) return player.setPose(at.x, at.z, a)
+      }
+    }
   }
 
   /** 站在 (x, z) 看得到的房間（看得到夜空的話，遠處也不用霧剔除：跟 _tick 一樣） */
@@ -2280,9 +2526,16 @@ class DungeonGame {
     // 開場：站在倒下的鐵柵欄上，面向門口（教學的地圖沒有）；柵欄附近不放物件
     const grate = isTutorial ? null : this.dungeon.features.find(f => f.kind === 'fallenGate')
     const entry = this.dungeon.features.find(f => f.kind === 'entryGate')
+    // 上一層沒到安全房：直接倒在離起點最近的火堆旁邊
+    const isLeft = this.isLeftBehind && !!run
+    this.isLeftBehind = false
     this.itemManager.keepOut = entry ? [{ ...this._entrySpot(), r: 2 }] : grate ? [{ x: grate.position.x, z: grate.position.z, r: 4 }] : []
+    if (isTutorial) this.spikes.clear()
+    else this.spikes.setup(seed)
+    this.itemManager.keepOut.push(...this.spikes.list.map(({ x, z }) => ({ x, z, r: SPIKES.size * 0.85 })))
     this.intro = null
-    if (grate) {
+    if (isLeft) this._lieByFire(start)
+    else if (grate) {
       const [gx, gz] = [grate.position.x, grate.position.z]
       const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
       // 一開始：沿著柵欄看向尖刺那一頭（柵欄倒下時尖刺朝房間中央、斜向外側；tileBuilder.js 的 _buildStartRubble）
@@ -2295,7 +2548,7 @@ class DungeonGame {
       this.player.isFrozen = true
       this.intro = { time: 0, from: along, to: toCenter, isDrawn: false }
     }
-    if (entry) {
+    if (entry && !isLeft) {
       // 從樓梯上面開始往下走
       this.intro = { isWalk: true, d: this.stairs.cut, x: entry.position.x, gate: entry.position.z, edge: start.z - half, isDrawn: false }
     }
@@ -2304,7 +2557,7 @@ class DungeonGame {
     const { cells } = layout
     const { physics } = this.itemManager
     physics.clearStatics()
-    const seen = this._seenRooms(this._entrySpot() ?? this.player.position)
+    const seen = this._seenRooms((!isLeft && this._entrySpot()) || this.player.position)
     const near = cells.filter(cell => seen.includes(cell.room)) // 遠處的走近了才建
     while (physics.prebuild(near, WORK.wait)) {
       loading.step('physics', 1 - physics.wanted.size / near.length)
@@ -2322,13 +2575,17 @@ class DungeonGame {
     this.stats = { drinks: 0, distance: 0 } // 結算用：喝了幾瓶藥水、走了多遠
     this.lastFeet = null
     this.timeLeft = this.settings.timeLimit * 60 // 每座新的地下城重新倒數（教學的地圖不計時）
-    this.isTimerStarted = false // 開始走路才開始倒數
+    this.timeTotal = this.timeLeft
+    this.isMoved = false // 自己走動過了
+    this.isTimerStarted = false // 開始走路才開始倒數（多人 = 有一個人走動）
+    this._endSpectate()
     this.timerEl.classList.toggle('is_hide', isTutorial)
     this.isTutorialMap = isTutorial
     this.slimes?.reset()
     this._forgetSkills()
     this._updateTimer(0)
     this.vitals.reset(run?.health, isTutorial)
+    this.camp.reset()
     this._setDown(false)
     this.itemManager.spawn(items, bag, true)
     loading.step('items', 0.4)
@@ -2349,6 +2606,7 @@ class DungeonGame {
     this._placeMoon()
     this.quests.setup()
     this._addFeatures()
+    this.camp.setup()
     this.isGateWatched = false
     this.quests.begin({ floor: this.floor, isMultiplayer: this.multiplayer.isOn, isTutorial, known: run?.known })
     this.knowledgePanel.reset()
@@ -2396,9 +2654,14 @@ class DungeonGame {
     this.torchLights.setTorches(this.dungeon.torches, layout)
     this.torchLights.setDim(1)
     await this._placeStairs()
-    if (entry) this._walkIn(0)
+    if (this.intro?.isWalk) this._walkIn(0)
+    else if (entry) this.quests.closeEntry(true)
+    if (isLeft) {
+      this.vitals.arriveDown()
+      this._setDown(true)
+    }
     this.player.isFrozen = !!this.intro
-    document.body.classList.toggle('is_walking', !!entry) // 走進來的時候不顯示介面，站定才出現
+    document.body.classList.toggle('is_walking', !!this.intro?.isWalk) // 走進來的時候不顯示介面，站定才出現
     if (title) {
       // 起跑前都準備好了，只差火光：一次算完，不然會看到火光一塊一塊補上（低、中畫質）
       this.torchLights.update(0)
@@ -2441,6 +2704,7 @@ class DungeonGame {
   /** 全部的幾何傳到顯示卡：開始玩、轉頭時不會頓一下 */
   async _warmUp() {
     this.dungeon.tiles.forEach(({ group }) => (group.visible = true)) // 看不到的圖塊也要傳
+    await explorerReady // 人物的模型
     await this.renderer.compileAsync(this.scene, this.camera)
     this._renderAll()
     this.itemManager.physics.ensure(this.player.position.x, this.player.position.z, this.itemManager.physics.ahead) // 出發點附近的物理形狀
@@ -2535,16 +2799,17 @@ class DungeonGame {
     const delta = this.isPaused ? 0 : Math.min(elapsed, 0.05)
     this._adaptScale(elapsed)
     const isRewinding = this.rewind.isPlaying
-    if (!this.intro?.isWalk && !isRewinding) this.player.update(delta) // 走樓梯進來：由 _walkIn 帶著走；時間回溯：由 rewind 帶著走
-    if (this.isPlaying && !this.intro && !this.watch && !isRewinding && !this.player.isNoclip) this.rewind.record()
+    if (!this.intro?.isWalk && !isRewinding && !this.camp.isBusy) this.player.update(delta) // 走樓梯進來：由 _walkIn 帶著走；時間回溯：由 rewind 帶著走；坐著：由 camp 帶著走
+    if (this.isPlaying && !this.intro && !this.watch && !isRewinding && !this.player.isNoclip && !this.camp.isBusy) this.rewind.record()
     this.rewind.update(delta)
     if (this.intro) this._updateIntro(delta)
-    const shot = this._updateWatch(delta) // 看柵欄打開：從柵欄前面看
+    const shot = this._updateWatch(delta) ?? this._updateSpectate(delta) // 看柵欄打開：從柵欄前面看；死亡後看隊友
+    this._earAt = shot
     this.avatar.isWatched = !!shot
     this.itemManager.physics.isKeeping = this._isWalkingIn
     const isFlying = this.player.isNoclip
-    const canAct = this.isPlaying && !this.isMouseFree && !this.escapeTime && !isFlying && !this.intro && !this.watch && !isRewinding
-    this.avatar.isFistUp = !this.isTitle && !this.intro && !this.escapeTime
+    const canAct = this.isPlaying && !this.isMouseFree && !this.escapeTime && !isFlying && !this.intro && !this.watch && !this.spectate && !isRewinding && !this.camp.isBusy
+    this.avatar.isFistUp = !this.isTitle && !this.intro && !this.escapeTime && !this.camp.isBusy
     this.itemManager.update(delta, canAct && !this.isBagOpen, canAct && this.isBagOpen)
     // 夜空只在看得到外面的地方畫（中央大廳、出口、自由視角）：其他地方遠處被霧遮住的圖塊不畫，後面要是霧的顏色，不能露出夜空
     // 看得到夜空的地方，遠處的圖塊也要畫（不然會從那裡露出夜空）
@@ -2552,7 +2817,7 @@ class DungeonGame {
     // 剔除要從真正畫的位置算：第三人稱的鏡頭在肩膀後面，從眼睛看不到、從鏡頭看得到的圖塊會整塊沒畫（一片黑，轉個角度又突然出現）
     const isThird = this.avatar?.isOn && !isFlying
     if (isThird) this.avatar.updateView(this.isPaused ? 0 : delta)
-    const view = shot ?? (isThird ? this.avatar.view : null)
+    const view = shot ?? this.itemManager.deskView(isThird ? this.avatar.view : null) // 讀書台桌上的書：鏡頭靠過去
     const { x: cx, z: cz } = this.intro?.isWalk ? this._entrySpot() : (view ?? this.camera).position // 樓梯在地圖外面：用站定的地方算
     const isOutside = isFlying || [...this.dungeon.visibleCells(cx, cz, 0)].some(cell => (cell.isCenter || cell.isExit) && this.dungeon.isBuilt(cell))
     this.sky.visible = isOutside
@@ -2563,6 +2828,8 @@ class DungeonGame {
     WATER_UNIFORMS.time.value += delta // 水滴、雨
     this.quests.uniforms.scale.value = this.renderer.domElement.height / 2
     this.quests.update(delta, isVisible)
+    this._updateCamp(delta, isVisible)
+    if (this.isLoading) return // 出發了
     this.castHand.update(this.isPlaying ? delta : 0)
     this.itemManager.castLift = this.castHand.lift
     this.colliderDebug?.update(delta)
@@ -2571,28 +2838,33 @@ class DungeonGame {
     if (this.isResult) this._updateRoomResult()
     if (this.isPlaying) this._updateSkills(delta)
     if (this.isPlaying && !this.escapeTime && !isFlying) this._updateVitals(delta)
-    this.slimes.update(delta, { isActive: this.isPlaying && !this.escapeTime && !isFlying, isIgnored: this.vitals.state !== 'up', elapsed: this.settings.timeLimit * 60 - this.timeLeft, canSpawn: !this.isTutorialMap && !this.multiplayer.isOn, isVisible })
+    const { isOn: isRoom, isGuest } = this.multiplayer
+    const self = { id: null, body: this.player, isIgnored: this.vitals.state !== 'up' || this.escapeTime > 0 || this.camp.has(this.player.position), noise: this.slimes.noise }
+    this.slimes.update(delta, { isActive: isRoom || (this.isPlaying && !this.escapeTime && !isFlying), people: [self, ...this.multiplayer.prey], isPuppet: isRoom && isGuest, now: this.multiplayer.hostTime(), elapsed: this.timeTotal - this.timeLeft, canSpawn: !this.isTutorialMap, isVisible })
     this._updateStamina()
     this._updateReadHint()
-    if (!this.isTimerStarted && this.isPlaying && !this.intro && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isTimerStarted = true
-    this._updateTimer(this.isPlaying && this.isTimerStarted && !this.escapeTime ? delta : 0)
+    if (!this.isMoved && this.isPlaying && !this.intro && Math.hypot(this.player.velocity.x, this.player.velocity.z) > 0.2) this.isMoved = true
+    if (this.isMoved || this.multiplayer.others.some(other => other.hasMoved)) this.isTimerStarted = true
+    this._updateTimer(this.isTimerStarted && (isRoom || (this.isPlaying && !this.escapeTime)) ? delta : 0)
     const burning = this.itemManager.items.filter(item => item.fire)
     burning.forEach(item => (item.fire.soundScale = this.itemManager.isInHand(item) ? this.heldTorchLevel : 1)) // 拿在手上的小聲一點；丟出去、插回牆上就恢復
     const others = this.multiplayer.fires
     others.forEach(fire => (fire.soundScale = this.heldTorchLevel))
     this.torchSounds.hearFrom(shot ?? this.camera)
-    this.torchSounds.update(this.camera.position, [...burning.map(item => item.fire), ...others])
+    const { position: ear } = this.spectate ? shot ?? this.camera : this.camera
+    this.torchSounds.update(ear, [...burning.map(item => item.fire), ...others])
     this.itemSounds.update((shot ?? this.camera).position, (from, to, cell) => this.dungeon.soundPath(from, to, cell)) // 柵欄的聲音：牆會擋住
-    this.campfireSounds.update(this.camera.position)
-    this.hallSounds.update(this.camera.position)
-    this.exitSounds.update(this.camera.position)
+    this.campfireSounds.update(ear)
+    this.hallSounds.update(ear)
+    this.exitSounds.update(ear)
     this.soundMeter.update()
     const feet = this.player.position
     this.rain.update(delta, isFlying ? null : { x: feet.x, z: feet.z, bottom: feet.y, top: this.camera.position.y + 0.15, radius: this.player.radius })
     this.tutorial.update(delta)
-    const cell = isFlying ? null : this.dungeon.getCell(this.player.position.x, this.player.position.z)
+    const seen = this.spectate ? this.multiplayer.players.get(this.spectate.index)?.body ?? this.player : this.player // 觀戰：地圖跟著那個人
+    const cell = isFlying ? null : this.dungeon.getCell(seen.position.x, seen.position.z)
     const map = this.isBagOpen ? this.bigMap : this.minimap // 開著大地圖時小地圖藏起來
-    const eye = { x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }
+    const eye = { x: seen.position.x, z: seen.position.z, yaw: seen.yaw }
     const dots = this._mapDots()
     const things = [...dots.potions, ...dots.items, ...dots.quests, ...dots.fires, ...this._mapThings()]
     if (cell && !this.intro) this.mapSight.update(eye, things)
@@ -2602,6 +2874,8 @@ class DungeonGame {
     this.compass.update(this.player.yaw)
     this._updateMarkHint(canAct)
     this.marks.update(delta, this.camera.position)
+    this.sparks.update(delta)
+    this.spikes.update(isVisible)
     if (cell !== this.currentCell) {
       this.currentCell = cell
       this.infoEl.textContent = isFlying ? '自由視角：WASD 飛、空白鍵上、C 下\nShift 加速、P 結束' : !cell?.room ? '' : this.minimap.isFull ? `${roomName(cell)}（C${cell.n}）` : roomTitle(cell)
@@ -2640,10 +2914,11 @@ class DungeonGame {
     const el = (this.readHintEl ??= document.querySelector('.js-read-hint'))
     const pages = pagesOf(this.quests.contentOf(reading))
     const text = pages.length > 1 ? `上下頁　${(reading.readPage ?? 0) + 1}／${pages.length}` : ''
-    if (this.readHint === text) return
-    this.readHint = text
+    const name = this.itemManager.isDeskReading ? '離開' : '闔上'
+    if (this.readHint === text + name) return
+    this.readHint = text + name
     const row = (side, label, name) => `<span><kbd aria-label="${label}">${mouseIcon(side)}</kbd>${name}</span>`
-    el.innerHTML = (text && row('middle', '滾輪', text)) + row('right', '右鍵', '闔上')
+    el.innerHTML = (text && row('middle', '滾輪', text)) + row('right', '右鍵', name)
   }
 
   /** 生命值、體力值：長條與右邊的數字 */
@@ -2662,16 +2937,18 @@ class DungeonGame {
     show(this.staminaEl, energy * PLAYER.stamina, PLAYER.stamina)
     // 盾牌：倒地後還能爬起來幾次；教學不會倒地，不顯示
     const { rises, isUndying } = this.vitals
-    this.risesEl.hidden = isUndying
+    this.risesEl.hidden = isUndying || this.multiplayer.others.length > 0 // 多人沒有自己爬起來
     if (this.risesEl.lastElementChild.textContent !== String(rises)) this.risesEl.lastElementChild.textContent = rises
     this.risesEl.classList.toggle('is_empty', !rises)
   }
 
-  /** 受傷後的無敵、倒地的倒數 */
+  /** 受傷後的無敵、不動時回血、倒地的倒數 */
   _updateVitals(delta) {
     const { vitals } = this
-    vitals.update(delta)
-    if (!vitals.isDown) return
+    const { velocity, isAirborne, isCrouch } = this.player
+    vitals.update(delta, { isStill: !isAirborne && Math.hypot(velocity.x, velocity.z) < 0.05, isCrouch })
+    this._touchSpikes()
+    if (!vitals.isDown || this.spectate) return
     const livesEl = (this.downLivesEl ??= document.querySelector('.js-down-lives'))
     if (livesEl.children.length !== DOWN.lives) livesEl.innerHTML = '<i></i>'.repeat(DOWN.lives)
     ;[...livesEl.children].forEach((el, k) => el.classList.toggle('is_lost', k >= vitals.lives))

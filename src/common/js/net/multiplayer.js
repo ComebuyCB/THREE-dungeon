@@ -1,3 +1,4 @@
+import * as THREE from 'three'
 import { Room } from './room.js'
 import { Track, Clock } from './track.js'
 import { RemotePlayer, PLAYER_COLORS } from './remotePlayer.js'
@@ -8,9 +9,12 @@ const RATE = 1 / 30 // 每隔幾秒送一次位置
 const DELAY = 0.09 // 別人丟的東西晚幾秒播放（跟人物一樣，才會從手上飛出去）
 const FRIENDLY = 0.2 // 玩家打到玩家：傷害只剩幾成
 const HIT = { angle: 0.5, up: 0.25 } // 揮擊打得到隊友：左右偏多少以內（弧度）、準心比頭頂高 / 比腳底低多少以內（公尺）
-const BODY = { r: 0.32, head: 0.15, lie: 1.4 } // 投擲的劍、打倒地的人用的身體：多粗、眼睛上面還有多高、趴著時從頭到腳多長（公尺）
+const BODY = { r: 0.32, head: 0.15, lie: 1.4, side: 0.15, deep: 0.2 } // side、deep = 打擊點：最多偏離身體正中間多遠、身體表面離中心多遠（公尺）； 投擲的劍、打倒地的人用的身體：多粗、眼睛上面還有多高、趴著時從頭到腳多長（公尺）
 const HELP = { time: 5, range: 2.4 } // 扶倒地的隊友：按 E 讀條幾秒、多近（公尺）
 const DROP = { r: 0.35, up: 0.5 } // 斷線的人身上的東西：掉在他腳邊多遠一圈、多高（公尺）
+const LOOT = { time: 0.8, range: 2.4 } // 拿死掉的隊友身上的東西：讀條幾秒、多近（公尺）
+const SLIMES = 0.1 // 房主每隔幾秒送一次史萊姆
+const CLOCK = 0.5 // 房主每隔幾秒送一次倒數
 const AWAY = 'away' // 在別人的背包裡、消失了
 
 /**
@@ -22,13 +26,16 @@ const AWAY = 'away' // 在別人的背包裡、消失了
  * - 地圖共用：大家的位置本來就知道，每台自己算「那個人看過哪裡」（main.js 的 _shareMap）；晚一點載入好的人再跟大家要一次（map?）
  * - 標記（dungeon/marks.js）：放的、拿掉的都送（mark、unmark）
  * - 技能：誰學的就只有他會；別台只看到書燒掉（learn）
- * - 倒地的隊友：對著他按 E 扶起來（getTargets、rescue）
+ * - 倒地的隊友：對著他按 E 扶起來（getTargets、rescue）；死掉的：一件一件拿走身上的東西（take → give，由他那一台交出來）
+ * - 史萊姆（monsters/slimes.js）：只有房主那一台在算，每秒送 10 次全部的樣子（slimes）；其他人打到、灑到、搬、推、發出聲音都請房主做（ask），咬到誰就由誰自己扣生命（bite）；
+ *   被吞進去的東西：物品的狀態是 eaten，key = 哪一隻
+ * - 打擊的火花：打的人送出位置、大小（spark）
+ * - 倒數、安全房的倒數：房主算，每秒送 2 次（clock）；腳步聲不用送：照人物的步伐在每一台播放（remotePlayer.js）
  * - 有人斷線：身上的東西掉在原地（bag = 每個人身上有什麼，變了才送；由房主放，房主斷線 = 每台各自放）
  * - 一起換層：房主再送一次 start，每一次的編號（round）加 1，上一層還在路上的訊息不理
  * - 玩家之間：會互相擋住（bodies，每台只推自己）；揮擊打得到（strike），由打的人判斷、被打的人自己扣生命、往後退；丟的東西會撞到人彈開（people，由丟的人算）
  * - 兩個人同時拿同一個：編號小的拿到（房主 = 0）
  * - 自己的地下城還沒做完時，收到的先排隊
- * 還沒同步的：史萊姆（多人時不出現）、倒數、腳步聲
  */
 export class Multiplayer {
   constructor(options) {
@@ -106,19 +113,72 @@ export class Multiplayer {
   /** 房間裡其他人：isOut = 走出去了、isDown = 倒地或死亡（還在載入的都不是） */
   get others() {
     return this.room.players.filter(({ index }) => index !== this.room.index).map(({ index }) => {
-      const { state } = this.players.get(index) ?? {}
-      return { isOut: !!state?.x, isDown: !!state?.z }
+      const { state, body } = this.players.get(index) ?? {}
+      return { index, isOut: !!state?.x, isDown: !!state?.z, isDead: state?.z === 2, hasMoved: !!state?.m, isSeated: !!state?.y, position: body?.position }
     })
+  }
+
+  /** 史萊姆看得到、追得到的其他玩家（slimes.js 的 people） */
+  get prey() {
+    if (!this.isOn) return []
+    return [...this.players].filter(([, other]) => other.isPresent).map(([id, { body, noise, state }]) => ({ id, body, noise, isIgnored: !!state.z || this.game.camp.has(body.position) }))
+  }
+
+  /** 現在播放到房主的什麼時間（史萊姆的位置用） */
+  hostTime() {
+    return this.clocks.get(0)?.at(performance.now() / 1000) ?? null
+  }
+
+  /** 史萊姆：請房主做（slimes.js 的 answer） */
+  ask(message) {
+    if (this.isOn) this._send({ t: 'ask', to: 0, ...message })
+  }
+
+  /** 房主：史萊姆咬到 index 那個人 */
+  bite(index, { attack, knock, x, z }) {
+    if (this.isOn) this._send({ t: 'bite', to: index, attack, knock, x: round(x), z: round(z) })
+  }
+
+  /** 觀戰：還活著、沒有走出去的玩家 [[編號, RemotePlayer]] */
+  get living() {
+    return this.isOn ? [...this.players].filter(([, other]) => other.state && other.state.z !== 2 && !other.isHidden && !other.isArriving) : []
+  }
+
+  /** 安全房：別人坐走的座位（第幾個，從 0 開始） */
+  get seats() {
+    return [...this.players.values()].filter(other => other.state?.y).map(other => other.state.y - 1)
   }
 
   /** 可以扶起來的隊友（倒地、還沒死），跟物件一起找對準的是哪一個 */
   getTargets() {
     if (!this.isOn) return []
-    return [...this.players].filter(([, other]) => other.isPresent && other.state.z === 1).map(([index, other]) => {
+    return [...this._lootTargets(), ...[...this.players].filter(([, other]) => other.isLying && other.state.z === 1).map(([index, other]) => {
       const target = (other.target ??= { name: `${this._nameOf(index)}（倒下了）`, position: other.body.position.clone(), aim: 0.8, cover: 0.9, range: HELP.range, use: { name: '扶起來', time: HELP.time, run: () => this._send({ t: 'rescue', to: index }) } })
       target.position.copy(other.body.position).y += 0.25
       return target
+    })]
+  }
+
+  /** 死掉的隊友：身上還有東西就可以拿，一次一件（背包的順序） */
+  _lootTargets() {
+    return [...this.players].filter(([index, other]) => other.isLying && other.state.z === 2 && this.bags.get(index)?.length).map(([index, other]) => {
+      const [{ id, type }] = this.bags.get(index)
+      const target = (other.loot ??= { name: `${this._nameOf(index)}（死亡）`, position: other.body.position.clone(), aim: 0.8, cover: 0.9, range: LOOT.range })
+      target.use = { name: `拿走${ITEM_TYPES[type]?.name ?? '東西'}`, time: LOOT.time, run: () => this._send({ t: 'take', to: index, id }) }
+      target.position.copy(other.body.position).y += 0.25
+      return target
     })
+  }
+
+  /** 自己死了，隊友拿走身上的 id 這一件（已經被別人拿走 = 沒有） */
+  _giveLoot(id, to) {
+    const item = this._find(id)
+    if (this.game.vitals.state !== 'dead' || !item || this._placeOf(item) !== 'bag') return
+    const { type } = item
+    this.known.set(id, AWAY) // 不用再說它消失了
+    this.game.itemManager.erase(item)
+    this._send({ t: 'give', to, id, type })
+    this._scanBag()
   }
 
   /** 自己學會技能：別台的書也燒掉；slot = 放書的位置 */
@@ -168,8 +228,21 @@ export class Multiplayer {
     })
   }
 
+  /** 現在揮過去會打到的那個人：{ distance, at = 準心指著身體的哪裡 }，沒有 = null（揮擊時手、武器對準用） */
+  aimAt(origin, forward, reach) {
+    const hit = this._findHit(origin, forward, reach)
+    return hit && { distance: hit.distance, at: this._pointOn(hit, origin, forward) }
+  }
+
   /** 揮擊：打準心前面最近的玩家，對方往後退 knock 公尺；isCombo = 連砍的第二下；倒地的也打得到（死亡的打不到）；回傳 { distance, surface }，沒打到 = null */
   strike(origin, forward, reach, attack, knock, isCombo = false) {
+    const hit = this._findHit(origin, forward, reach)
+    if (!hit) return null
+    this._send({ t: 'hit', to: hit.index, attack, knock, x: hit.x, z: hit.z, isCombo })
+    return { distance: hit.distance, surface: 'person', at: this._pointOn(hit, origin, forward) }
+  }
+
+  _findHit(origin, forward, reach) {
     if (!this.isOn || !this.game.hasMoved) return null
     const flat = Math.hypot(forward.x, forward.z) || 1e-6
     const { slimes, player } = this.game
@@ -189,9 +262,32 @@ export class Multiplayer {
       const isHit = distance < reach && off < HIT.angle && aim > y - HIT.up && aim < y + other.eye + HIT.up
       return isHit && isOpen(origin, other.body.position.clone().setY(y + other.eye * 0.7)) ? { index, distance, x: round(dx), z: round(dz) } : null
     }).filter(Boolean).sort((a, b) => a.distance - b.distance)
-    if (!hit) return null
-    this._send({ t: 'hit', to: hit.index, attack, knock, x: hit.x, z: hit.z, isCombo })
-    return { distance: hit.distance, surface: 'soft' }
+    return hit ?? null
+  }
+
+  /** 打在身體的哪裡：準心指著的地方（畫面正中央），稍微偏出去就拉回身體上；origin、forward = 打的人的眼睛、看的方向 */
+  _pointOn({ index, distance }, origin, forward) {
+    const { body, eye } = this.players.get(index)
+    if (body.isDown) return origin.clone().addScaledVector(forward, distance)
+    const { x, y, z } = body.position
+    const flat = new THREE.Vector3(forward.x, 0, forward.z)
+    const slope = forward.y / (flat.length() || 1e-6)
+    flat.normalize()
+    const away = new THREE.Vector3(x - origin.x, 0, z - origin.z)
+    const far = away.dot(flat)
+    const side = flat.clone().multiplyScalar(far).sub(away).clampLength(0, BODY.side) // 準心往旁邊偏多少
+    const deep = Math.max(0.1, far - BODY.deep)
+    return new THREE.Vector3(x, 0, z).add(side).addScaledVector(flat, deep - far).setY(THREE.MathUtils.clamp(origin.y + slope * deep, y + 0.1, y + eye + 0.08))
+  }
+
+  /** 打到東西的火花：別台也看得到 */
+  sendSpark(at, back, ...rest) {
+    if (this.isOn) this._send({ t: 'spark', at: at.toArray().map(round), back: back.toArray().map(round), rest })
+  }
+
+  /** 打到東西的聲音 [from, to, power]：別台從打到的地方播放 */
+  sendHit(at, sound) {
+    if (this.isOn) this._send({ t: 'strike', at: at.toArray().map(round), sound })
   }
 
   /** 投擲的劍：劍尖從 from 劃到 to 有沒有刺到玩家；id = 已經撞到他了；回傳同 strike */
@@ -200,7 +296,7 @@ export class Multiplayer {
     const [hit] = [...this.players].filter(([index, other]) => other.isAlive && (id === null || id === index)).map(([index, other]) => ({ index, distance: id === null ? touchAt(other, from, to, 0.1) : 0 })).filter(({ distance }) => distance !== null).sort((a, b) => a.distance - b.distance)
     if (!hit) return null
     this._send({ t: 'hit', to: hit.index, attack, knock, x: round(to.x - from.x), z: round(to.z - from.z) })
-    return { distance: hit.distance, surface: 'soft' }
+    return { distance: hit.distance, surface: 'person' }
   }
 
   /** 自己丟的東西打到 index 那個人；(x, z) = 往他的方向 */
@@ -226,6 +322,7 @@ export class Multiplayer {
       this._scanFlags()
       this._sendMoves(now)
     }
+    if (this.room.isHost) this._lead(delta, now)
     this.players.forEach(player => player.update(delta, now, (x, z) => {
       const cell = game.dungeon.getCell(x, z)
       return !cell || isVisible(cell)
@@ -233,11 +330,26 @@ export class Multiplayer {
   }
 
   /** 自己丟的東西撞到地上、牆上的聲音：別台在同一個地方播放 */
-  sendDrop(item, [kind, power, surface, , level]) {
-    if (this.isOn && item.net?.isMine) this._send({ t: 'drop', id: item.id, kind, power: round(power), surface, level })
+  sendDrop(item, [from, to, power, , level]) {
+    if (this.isOn && item.net?.isMine) this._send({ t: 'drop', id: item.id, sound: [from, to, round(power)], level })
   }
 
   // internal
+
+  /** 房主：史萊姆、倒數 */
+  _lead(delta, now) {
+    const { slimes, camp, timeLeft, timeTotal, isTimerStarted } = this.game
+    this.slimeTime = (this.slimeTime ?? 0) + delta
+    if (this.slimeTime >= SLIMES) {
+      this.slimeTime %= SLIMES
+      this._send({ t: 'slimes', s: now, list: slimes.pack() })
+    }
+    this.clockTime = (this.clockTime ?? 0) + delta
+    if (this.clockTime < CLOCK && (camp.left === null) === this.wasWaiting) return
+    this.clockTime = 0
+    this.wasWaiting = camp.left === null
+    this._send({ t: 'clock', left: round(timeLeft), total: timeTotal, isOn: isTimerStarted, camp: camp.left === null ? null : round(camp.left) })
+  }
 
   _send(message) {
     this.room.send({ ...message, n: this.round })
@@ -273,6 +385,15 @@ export class Multiplayer {
     if (message.t === 'rescue') return this.game.helpUp(this._nameOf(from))
     if (message.t === 'bag') return this.bags.set(from, message.list)
     if (message.t === 'bump') return this.game.bumpByItem(message)
+    if (message.t === 'bite') return this.game.hurtBySlime(message)
+    if (message.t === 'take') return this._giveLoot(message.id, from)
+    if (['slimes', 'ask', 'clock'].includes(message.t)) {
+      if (this.game.isLoading || this.game.isTitle) return
+      if (message.t === 'slimes') this.game.slimes.receive(message.list, message.s, this.room.index)
+      else if (message.t === 'clock') this.game.setClock(message)
+      else this.game.slimes.answer(message, from, { noise: this.players.get(from)?.noise ?? { walk: 0, run: 0 }, findItem: id => this._find(id) })
+      return
+    }
     if (message.t !== 'player') return this.queue.push(message)
     if (this.game.isLoading || this.game.isTitle) return // 還在載入：之後再顯示
     if (!this.players.has(from)) this.players.set(from, new RemotePlayer({ ...(this.members.get(from) ?? { seat: from, name: this._nameOf(from) }), game: this.game }))
@@ -321,7 +442,8 @@ export class Multiplayer {
 
   _sendPlayer(now) {
     const { player, itemManager: hands, castHand, escapeTime, isResult, vitals } = this.game
-    const { position: p, velocity: v, yaw, pitch, bobPhase } = player
+    const { position: p, velocity: v, bobPhase } = player
+    const { yaw, pitch } = this.game.spectate?.pose ?? player // 觀戰時轉的是鏡頭，不是躺在地上的自己
     const { swing, holding, drinking } = hands
     this._send({
       t: 'player',
@@ -330,16 +452,18 @@ export class Multiplayer {
       a: +player.isAirborne,
       k: +player.isCrouch,
       z: { up: 0, down: 1 }[vitals.state] ?? 2, // 1 = 倒地、2 = 死亡
+      y: this.game.camp.seatNumber, // 安全房：坐在第幾個座位（從 1 開始），0 = 沒有坐著
       b: player.hurt ? [player.hurt.time, player.hurt.x, player.hurt.z].map(round) : 0, // 被打到的反應
+      p: +!!hands.carrying, // 搬著石頭史萊姆
       h: hands.held?.type ?? null,
       o: hands.offhand?.type ?? null,
-      w: swing ? [round(swing.time), swing.length, +swing.isWeapon, swing.kind ?? 0, round(swing.charge ?? 0)] : 0,
+      w: swing ? [round(swing.time), swing.length, +swing.isWeapon, swing.kind ?? 0, round(swing.charge ?? 0), ...(swing.aim ?? []).map(round)] : 0, // 最後三個 = 往哪裡打（眼睛的座標）
       c: holding && !holding.run && !holding.isToss ? round(holding.time) : 0, // 蓄力：投擲，或下劈（j）
       j: +!!holding?.isChop,
       q: +hands.isBlocking, // 格擋
       d: drinking ? round(drinking.time) : 0,
       u: round(hands.pourTilt),
-      r: hands.reading ? (hands.reading.pageTo ?? 0) + 1 : 0, // 正在讀書：第幾頁 + 1
+      r: hands.reading && hands.reading === hands.held ? (hands.reading.pageTo ?? 0) + 1 : 0, // 正在讀書：第幾頁 + 1
       g: hands.held?.type === 'magicBook' ? this.game.quests.pageOf(hands.held) : 0, // 拿著的書寫什麼（quests/knowledge.js 的編號）
       l: round(castHand.lift),
       f: round(hands.followTime),
@@ -355,16 +479,16 @@ export class Multiplayer {
     return this.game.itemManager.items.find(item => item.id === id)
   }
 
-  /** 在哪裡：bag、slot、torch（插在火把台）、ground */
+  /** 在哪裡：bag、slot、torch（插在火把台）、eaten（在史萊姆肚子裡）、ground */
   _placeOf(item) {
     const { slots, left, cursor } = this.game.inventory
     if (slots.includes(item) || left === item || cursor === item) return 'bag'
-    return item.slot ? 'slot' : item.bracket ? 'torch' : 'ground'
+    return item.isSwallowed ? 'eaten' : item.slot ? 'slot' : item.bracket ? 'torch' : 'ground'
   }
 
   _stateOf(item) {
     const place = this._placeOf(item)
-    return place === 'bag' ? 'bag' : [place, item.type, item.slot ? keyOf(item.slot) : item.bracket?.key ?? ''].join()
+    return place === 'bag' ? 'bag' : [place, item.type, item.isSwallowed ? item.eater : item.slot ? keyOf(item.slot) : item.bracket?.key ?? ''].join()
   }
 
   /** 物品的狀態變了（自己拿起、放下、點燃…）就送出去 */
@@ -405,6 +529,7 @@ export class Multiplayer {
     const message = { t: 'item', id: item.id, type: item.type, place }
     if (place === 'slot') message.key = keyOf(item.slot)
     if (place === 'torch') message.key = item.bracket.key
+    if (place === 'eaten') message.key = item.eater
     if (place === 'ground') {
       const isStill = item.body ? isResting(item.body) : !!item.isLoose
       Object.assign(message, { s: performance.now() / 1000, v: poseOf(item), isStill })
@@ -462,6 +587,9 @@ export class Multiplayer {
     else if (message.t === 'flag') this._applyFlag(message)
     else if (message.t === 'drop') this._applyDrop(message)
     else if (message.t === 'learn') this._applyLearn(message)
+    else if (message.t === 'give') this._applyGive(message)
+    else if (message.t === 'spark') this.game.showSpark(message)
+    else if (message.t === 'strike') this.game.playHit(message)
     else if (message.t === 'mark') this.game.addMark(message)
     else if (message.t === 'unmark') this.game.marks.remove(this.game.marks.find(message.id))
     else if (message.t === 'map?') this._send({ t: 'map', to: message.from, map: this.game.packMap() })
@@ -504,6 +632,9 @@ export class Multiplayer {
     } else if (place === 'torch') {
       const torch = dungeon.torches.find(torch => torch.key === key)
       if (torch) itemManager._mount(item, torch)
+    } else if (place === 'eaten') {
+      Object.assign(item, { isSwallowed: true, eater: key })
+      this.game.slimes.eat(key, item)
     } else {
       this._loosen(item, from)
       item.net.track.push(s, v)
@@ -511,6 +642,13 @@ export class Multiplayer {
     }
     itemManager.scene.add(item.object)
     this.known.set(id, this._stateOf(item))
+  }
+
+  /** 從死掉的隊友身上拿到一件；背包滿了 = 掉在前面 */
+  _applyGive({ id, type }) {
+    if (!ITEM_TYPES[type] || this._find(id)) return
+    const item = this.game.itemManager.giveItem(type)
+    item.id = id
   }
 
   _applyMove(id, from, time, values, isRest) {
@@ -530,11 +668,11 @@ export class Multiplayer {
     item.net = { by: from, track: new Track(), rest: null }
   }
 
-  _applyDrop({ id, kind, power, surface, level }) {
+  _applyDrop({ id, sound, level }) {
     const item = this._find(id)
     if (!item) return
     const position = item.object.position.clone()
-    this.game.itemSounds.drop(kind, power, surface, { position, cell: this.game.dungeon.getCell(position.x, position.z) }, level)
+    this.game.itemSounds.drop(...sound, { position, cell: this.game.dungeon.getCell(position.x, position.z) }, level)
   }
 
   /** 別人學會技能：那本書燒掉（瓶子變空瓶由物品同步） */

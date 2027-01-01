@@ -2,11 +2,23 @@ import * as THREE from 'three'
 import { getCaveReverb } from '../audio/caveReverb.js'
 
 const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'mark', 'block', 'squish', 'chime', 'escape', 'rewind', 'backstab', 'page'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
+const CREATURES = ['person', 'slime'] // 生物：劍刃砍到有砍到肉的聲音
+/** 兩個聲音的比例 [打人的, 被打到的]：一主一從，一樣大聲會搶在一起、聽起來像兩件事 */
+const MIX = {
+  hit: [0.5, 1], // 一般：被打到的是主角
+  edge: [0.75, 0.8], // 鐵劍砍物體
+  bottle: [0.9, 0.85], // 瓶子：清脆的玻璃聲要聽得清楚
+  bottleFull: [0.9, 0.85],
+  cut: [1, 0.5], // 鐵劍砍到生物：砍肉聲是主角
+  drop: [1, 0.5], // 掉到地上：自己是主角
+}
+const MUFFLE = { soil: 0.5, person: 0.7, slime: 0.7 } // 硬的東西打在軟的上面：自己的聲音剩多少，而且悶一點
+const SOFT = ['fist', 'slime', 'slimeCore', 'edge'] // 不受上面影響的：本來就是軟的；劍刃砍到生物有自己的聲音
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
  * 有音檔的用音檔（files：名字 → 網址）：鐵柵欄打開（gate）、陷阱（trap）、寶箱開鎖與打開（unlock、chest）、裝水與裝土（fillWater、fillSoil）、灑出去（pourWater、pourSoil）、點火與熄滅（ignite、extinguish）、
- *   打擊（stone、wood、metal、blade：每次音高微微不同）、瓶子落地（bottle、bottleFull）；還沒載入好就用合成的
+ *   打擊、掉落（見 hit，每次音高微微不同）；還沒載入好就用合成的
  */
 export class ItemSounds {
   constructor({ files = {} } = {}) {
@@ -113,31 +125,30 @@ export class ItemSounds {
   }
 
   /**
-   * 揮擊打到東西：依打到什麼（surface = stone、wood、metal）播放音檔，每次音高微微不同
-   * 其他（土、瓶子 = soft）、還沒載入好：合成的悶響；isWeapon = 劍：同時多一聲鐵器的聲音（打在土上沒有）
+   * 一下打擊 = 兩個聲音同時：打人的東西（from）+ 被打到的東西（to），各自用自己的聲音
+   * 每樣東西只有一個聲音，打別人、被打到、掉到地上都是它：
+   *   材質 stone、wood、metal、soil；物品 bottle、bottleFull、sword（劍身）、slimeCore；拳頭 fist；生物 person、slime
+   * 例外是鐵劍用劍刃攻擊（from = edge）：砍到物體 = edge，砍到生物 = edgeFlesh
+   * 誰大聲、誰小聲見 MIX；兩邊同一種（火把打木頭）只播一次
+   * power 0 ~ 1 = 多用力；place = { position, cell }：從哪裡發出來（不填 = 自己打的，就在面前）
    */
-  hit(surface, power, isWeapon) {
-    if (!this._varied(surface, 0.6 + power * 0.4)) this.knock(power)
-    if (isWeapon && surface !== 'soft') this.blade(power)
+  hit(from, to, power, place = null) {
+    this._clash(from, to, 0.6 + power * 0.4, place)
   }
 
-  /** 鐵劍打到東西時多的那一聲鐵器聲 */
-  blade(power) {
-    this._varied('blade', 0.2 + power * 0.25)
+  /** 東西掉到地上、撞到牆：同 hit，但輕輕碰到就很小聲；scale = 音量再乘多少（輕輕放下的） */
+  drop(from, to, power, place, scale = 1) {
+    this._clash(from, to, (0.12 + power * 0.88) * scale, place, true, power < 0.4 ? { stopAt: 0.1, fade: 0.05 } : {}) // 輕輕碰到：只留第一下，音檔後面的反彈不要
   }
 
-  /**
-   * 東西掉到地上、撞到牆：kind = bottle（空瓶）、bottleFull（裝了東西的瓶子）、sword（鐵器聲）、wood（火把、書）
-   * power 0 ~ 1 = 撞得多用力；surface = 撞到什麼（土上 = soft，悶一點）；place = { position, cell }；scale = 音量再乘多少（輕輕放下的）
-   */
-  drop(kind, power, surface, place, scale = 1) {
-    const isSoft = surface === 'soft'
-    const gain = (0.12 + power * 0.88) * (isSoft ? 0.35 : 1) * scale
-    const play = (name, volume, options) => this._file(name, gain * volume, { place, rate: (0.94 + Math.random() * 0.12) * (isSoft ? 0.9 : 1), ...options })
-    if (kind === 'slime') this.squish(gain / Math.max(1, (this.listener?.distanceTo(place.position) ?? 0) / 4)) // 史萊姆核心：跟史萊姆落地一樣的「啵」
-    else if (kind === 'sword') play('blade', 0.5, { level: 'dropSword' })
-    else if (kind === 'wood') play('wood', 0.6, { level: 'dropWood' })
-    else play(kind, 0.6, power < 0.4 ? { stopAt: 0.1, fade: 0.05 } : {}) // 輕輕碰到：只留第一下，後面的反彈不要
+  /** 只有一個東西的聲音（試聽、史萊姆變成石頭落地） */
+  knockOn(name, power, options = {}) {
+    if (!this._varied(name, power, options)) this.knock(power)
+  }
+
+  /** 倒地爬行，往前拉一下：布料拖過地板，跟蹲著走差不多小聲；place 同 hit */
+  crawl(place = null) {
+    this._varied('crawl', 1, { place })
   }
 
   /** 施法念咒語（約 1 秒）；還沒載入好 = 沒有聲音 */
@@ -152,7 +163,7 @@ export class ItemSounds {
     this._tone({ from: 520 * pitch, to: 880 * pitch, length: 0.05, gain: 0.08 * volume, attack: 0.3 })
   }
 
-  /** 悶悶的一聲（打到土、瓶子） */
+  /** 悶悶的一聲：打擊的音檔還沒載入好時用 */
   knock(power) {
     this._tone({ from: 180, to: 110, length: 0.09, gain: 0.25 + power * 0.2, attack: 0.004 })
     this._noise({ type: 'lowpass', from: 900, q: 0.7, length: 0.05, gain: 0.25 + power * 0.15 })
@@ -253,7 +264,7 @@ export class ItemSounds {
 
   /** 用劍擋下攻擊：「鏘」，鐵器聲加上高高的餘音 */
   block() {
-    this._varied('blade', 0.9)
+    this._varied('sword', 0.45, { level: 'block' })
     ;[2093, 3136, 4410].forEach((hz, n) => this._tone({ from: hz, to: hz * 0.985, length: 0.3 / (n + 1), gain: 0.14 / (n + 1), attack: 0.005 }))
     this._noise({ type: 'bandpass', from: 4200, to: 1800, q: 1.2, length: 0.08, gain: 0.5, attack: 0.02 })
   }
@@ -294,9 +305,19 @@ export class ItemSounds {
     return true
   }
 
-  /** 播一個音檔，每次音高微微不同（打擊聲）；還沒載入好 = false */
-  _varied(name, gain) {
-    return this._file(name, gain, { rate: 0.94 + Math.random() * 0.12 })
+  /** 打人的 + 被打到的，同時播放；isDrop = 掉落、撞到（自己是主角）；options = 打人的那一聲怎麼播（_file） */
+  _clash(from, to, gain, place, isDrop = false, options = {}) {
+    if (from === to) return this.knockOn(to, gain * 1.2, { place, ...options })
+    const isCut = from === 'edge' && CREATURES.includes(to)
+    const [own, struck] = MIX[isCut ? 'cut' : isDrop && from !== 'edge' ? 'drop' : from] ?? MIX.hit
+    const muffle = SOFT.includes(from) ? 1 : MUFFLE[to] ?? 1
+    this.knockOn(isCut ? 'edgeFlesh' : from, gain * muffle * own, { place, pitch: muffle < 1 ? 0.9 : 1, ...options })
+    this.knockOn(to, gain * struck, { place })
+  }
+
+  /** 播一個音檔，每次音高微微不同（打擊聲）；pitch = 音高再乘多少；還沒載入好 = false */
+  _varied(name, gain, { pitch = 1, ...options } = {}) {
+    return this._file(name, gain, { rate: (0.94 + Math.random() * 0.12) * pitch, ...options })
   }
 
   /** 播一個音檔：回傳 { stop }（stop = 很快漸出、停止）；還沒載入好 = false，改用合成的。stopAt = 幾秒後開始漸出（fade 秒）然後停止（不填 = 整段播完）；place = { position, cell }：有位置（越遠越小聲、牆會擋住）；level = 用哪個聲音的音量倍率（不填 = 音檔的名字） */

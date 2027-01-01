@@ -42,7 +42,7 @@ function grow(result, k) {
 /** 一本闔起來的書：寬 w（書背的厚度，x）、高 h（y）、深 d（z），原點在底部中間；封面（dirt）+ 一點點露出來的書頁（bone）；isSolid = 自己一個碰撞；回傳封面那一筆零件 */
 function book(parts, rng, w, h, d, matrix, isSolid = true) {
   const color = coverColor(rng)
-  const cover = ['dirt', solid(new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0), { matrix, color }), isSolid]
+  const cover = ['dirt', solid(new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0), { matrix, color }), isSolid, 'timber']
   parts.push(cover)
   parts.push(['bone', solid(new THREE.BoxGeometry(w * 0.8, h * 0.94, 0.01).translate(0, h / 2, d / 2 - 0.003), { matrix, tone: rng.range(0.55, 0.75) }), false]) // 書口：舊舊的紙
   return cover

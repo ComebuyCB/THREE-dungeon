@@ -3,13 +3,14 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { DIRS, ROOM_HEIGHT, DOOR_HEIGHT, PARTITION_WALL } from './layout.js'
 import { StoneBatch } from './stoneBlocks.js'
 import { VineBatch } from './vines.js'
-import { hullPoints } from './parts.js'
+import { hullPoints, log } from './parts.js'
 import { PropPool, moveHull } from './propPool.js'
 import { STATUE_RADIUS, SHRINE_FRONT } from './monuments.js'
 import { stairParts, gateParts } from './shrines.js'
 import { poolRadius, poolParts, pillarParts, fallenParts, PLINTH } from './hall.js'
 import { soilSteps, SOIL_HEIGHT } from './soil.js'
 import { TORCH_IN_BRACKET } from './fires.js'
+import { SEAT, seatAngle } from './camp.js'
 import { chestSize, CHEST_SIZE } from './chest.js'
 import { treeSteps, TREE, HILL, hillAt } from './tree.js'
 import { puddleParts, dropParts, PUDDLE_Y, GRAVITY } from './water.js'
@@ -114,6 +115,8 @@ export class TileBuilder {
           cell.openings.S = { ...plan, door: plan.door + u, voids: plan.voids.map(shift), holes: plan.holes.map(shift), isBlocked: true, isEntry: layout.entry === 'gate' } // isEntry = 沒有堵死，看得到後面的樓梯
         }
       }
+      // 安全房：北牆（地圖的外圈）有一道跟標題一樣的門，後面是往下一層的樓梯（佈景，走不過去）
+      if (this._isCampEnd(cell)) cell.openings.N = { ...planOpening(layout, cell, DIRS[0], this, true, cell.walls.N), isBlocked: true, isEntry: true }
     })
   }
 
@@ -146,7 +149,7 @@ export class TileBuilder {
         const turn = this._junction(cell, d, plus)
         if (turn?.count === 2 && !turn.isStraight && !(cell.mask & plus.bit)) join(id(cell, d), id(cell, plus))
       }
-      if ((cell.mask & d.bit && (cell === exit || next === exit)) || (cell.isStart && d.key === 'S' && !(cell.mask & 4))) isExitLike.add(id(cell, d))
+      if ((cell.mask & d.bit && (cell === exit || next === exit)) || (cell.isStart && d.key === 'S' && !(cell.mask & 4)) || (d.key === 'N' && cell.isCamp && cell !== exit)) isExitLike.add(id(cell, d))
     }))
     const exitLike = new Set([...isExitLike].map(find))
     const plans = new Map()
@@ -236,7 +239,7 @@ export class TileBuilder {
     const { size, cells } = this.layout
     const [i, j] = [cell.i + d.di, cell.j + d.dj]
     const next = i >= 0 && j >= 0 && i < size && j < size ? cells[j * size + i] : null
-    const isStairs = c => c.room?.kind === 'stairs' || c.isExit || c.isStairsPart
+    const isStairs = c => ['stairs', 'camp'].includes(c.room?.kind) || c.isExit || c.isStairsPart
     return !(cell.mask & d.bit) && !cell.isVoid && !!next && !next.isVoid && !isStairs(cell) && !isStairs(next) && hasWallHole(this.layout, cell, d)
   }
 
@@ -244,6 +247,11 @@ export class TileBuilder {
   _isStartWall(cell) {
     const cells = cell.room?.cells
     return cell.room?.kind === 'start' && !(cell.mask & 4) && cell.j === Math.min(...cells.map(c => c.j))
+  }
+
+  /** 安全房最裡面（北邊）那一塊：北牆有往下一層的門 */
+  _isCampEnd(cell) {
+    return cell.isCamp && cell !== this.layout.exit
   }
 
   /** 這一邊是不是隔牆（同一間房間的兩塊之間有牆） */
@@ -422,6 +430,8 @@ export class TileBuilder {
     const torchPlan = this._planTorches(cell, rng, ctx)
     const extra = rng.fork() // 陷阱石塊（另外一支亂數）
     ctx.trap = this._planTrap(cell, extra, ctx)
+    if (cell.isCamp && cell === this.layout.exit) this._buildCampGate(ctx)
+    if (this._isCampEnd(cell)) this._buildCampDoor(ctx)
     if (ctx.exit) this._buildExit(torchPlan, ctx)
     else DIRS.forEach(dir => this._thin(this._isPartition(cell, dir), () => this._buildSide(dir, !!(cell.mask & dir.bit) || !!cell.openings?.[dir.key]?.isBlocked, torchPlan.get(dir) ?? [], ctx)))
     this._buildGoneCorners(ctx)
@@ -433,10 +443,8 @@ export class TileBuilder {
       const isShrine = !!shrine
       const isToExit = this._exitDir(cell) === dir || cell.litDoor === dir.key
       const half = cell.torchPattern === 'half' ? (count++ % 2 ? 'dead' : 'lit') : undefined
-      // 起點崩塌的那面牆：倒塌石的西邊（+x）熄滅、東邊（-x）點燃；南牆的座標框 +u = -x
-      const isStartWall = dir.key === 'S' && this._isStartWall(cell)
-      const isEast = isStartWall && cell.x - u < cell.room.cells.reduce((t, c) => t + c.x, 0) / cell.room.cells.length
-      const torch = this._thin(this._isPartition(cell, dir), () => this._buildTorch(this._frame(dir), u, ctx.lateTorches.has(dir) ? { ...ctx, rng: late } : ctx, isShrine ? shrine.states[k] ?? half : isStartWall ? (isEast ? 'lit' : 'dead') : isToExit ? 'lit' : half)) // 隔牆上的火把貼著比較薄的牆面
+      const isStartWall = dir.key === 'S' && this._isStartWall(cell) // 起點背後的門：兩側都點燃
+      const torch = this._thin(this._isPartition(cell, dir), () => this._buildTorch(this._frame(dir), u, ctx.lateTorches.has(dir) ? { ...ctx, rng: late } : ctx, isShrine ? shrine.states[k] ?? half : isStartWall || isToExit || cell.isCamp ? 'lit' : half)) // 隔牆上的火把貼著比較薄的牆面
       if (isShrine) shrine.torches.push(torch)
     }))
     return ctx
@@ -650,6 +658,47 @@ export class TileBuilder {
     // 逃出去的範圍（快爬到洞口時）：柵欄座標裡的方框 [最小, 最大]，從樓梯頂那一段的地板到洞口的天花板
     const escape = { box: [[-STAIRS.half, floorAt(end - STAIRS.escape) - 0.5, end - STAIRS.escape - at], [STAIRS.half, roof(end), end - at]] }
     features.push({ kind: 'gate', position: new THREE.Vector3(0, 1.3, 0).applyMatrix4(matrix), matrix, collider, escape, ...GATE })
+  }
+
+  /** 安全房（camp.js）的通道門：鐵柵欄（跟出口的一樣），後面的藍牆由 camp.js 做 */
+  _buildCampGate({ cell, colliders, features }) {
+    const { half, wall } = this
+    const exit = this._exitFrame(cell)
+    const at = -half + wall * 0.55
+    const [minX, maxX, minZ, maxZ] = exit.area(-STAIRS.half - 0.3, STAIRS.half + 0.3, at - 0.12, at + 0.12)
+    const collider = { type: 'box', minX, maxX, minZ, maxZ }
+    colliders.push(collider)
+    const matrix = exit.matrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, at))
+    features.push({ kind: 'gate', position: new THREE.Vector3(0, 1.3, 0).applyMatrix4(matrix), matrix, collider, ...GATE })
+  }
+
+  /** 安全房北牆、通往下一層的門：關著的鐵柵欄（出發時拉起來）與藍色結界（camp.js），後面是往下的樓梯（main.js 的 _placeCampStairs） */
+  _buildCampDoor({ colliders, features }) {
+    const at = this.half - this.wall * 0.55
+    const matrix = new THREE.Matrix4().makeTranslation(0, 0, at)
+    colliders.push({ type: 'box', minX: -EXIT_HALF - 0.4, maxX: EXIT_HALF + 0.4, minZ: at - 0.12, maxZ: this.half })
+    features.push({ kind: 'campDoor', position: new THREE.Vector3(0, 1.3, at), matrix, ...GATE })
+  }
+
+  /** 安全房的正中間：篝火（固定的，不會熄滅）、四周四根可以坐的木頭 */
+  _buildCamp({ rng, center, addProp, addReady, torches, colliders, hulls, placed }) {
+    const at = (x, y, z) => new THREE.Vector3(center.x + x, y, center.z + z)
+    const fire = this.props.pick('campfire', rng)
+    const yaw = rng.range(0, Math.PI * 2)
+    const matrix = makeMatrix(at(0, 0, 0), { y: yaw })
+    const pieces = addProp(fire, matrix)
+    colliders.push({ type: 'circle', x: center.x, z: center.z, r: fire.radius, dome: null, top: fire.top })
+    placed.push({ x: center.x, z: center.z, r: SEAT.far + 0.7 })
+    torches.push({ embers: pieces.filter((_, k) => fire.geometries[k][0] === 'ember'), shape: { geometries: fire.geometries, flame: fire.flame, yaw }, position: fire.flame.clone().applyMatrix4(matrix), normal: new THREE.Vector3(0, 1, 0), size: 2.1, power: 2.4, name: '篝火', isLit: true, isFixed: true, isCamp: true })
+    for (let k = 0; k < SEAT.count; k++) {
+      const a = seatAngle(k)
+      const [x, z] = [Math.sin(a) * SEAT.far, Math.cos(a) * SEAT.far]
+      const [dx, dz] = [(Math.cos(a) * SEAT.length) / 2, (-Math.sin(a) * SEAT.length) / 2]
+      const g = log(at(x - dx, SEAT.r, z - dz), at(x + dx, SEAT.r, z + dz), SEAT.r, rng, { tone: rng.range(0.8, 1) })
+      hulls.push(hullPoints(g, 'timber'))
+      addReady('timber', g)
+      colliders.push(rectCollider({ x: 0, z: 0, hw: SEAT.length / 2, hd: SEAT.r, top: SEAT.height }, makeMatrix(at(x, 0, z), { y: a }), a, SEAT.height))
+    }
   }
 
   /** 出口樓梯頂端的洞口：石堆與藤蔓 */
@@ -938,13 +987,14 @@ export class TileBuilder {
       const extra = rng.int(0, 2)
       rng.shuffle([...DIRS]).filter(dir => !shrines.some(s => s.dir === dir)).slice(0, extra).forEach(dir => put(dir, -Math.sign(plan.get(dir)?.[0] ?? 1) * rng.range(2.5, inner - 1.5)))
     }
-    // 起點房崩塌的那面南牆：只有左右對稱的火把（倒塌石西邊熄滅、東邊點燃）：入口兩側各一支（共 2 支），一半的地圖兩旁那兩塊的正中間再各一支（共 4 支）
+    // 起點房崩塌的那面南牆：只有左右對稱的火把（都點燃）：入口兩側各一支（共 2 支），一半的地圖兩旁那兩塊的正中間再各一支（共 4 支）
     if (this._isStartWall(cell)) {
       const isFour = createRandom(mixSeed(this.layout.seed ?? 1, 9101)).chance(0.5) // 整面牆一起決定（種子）
       plan.set(DIRS[2], cell.openings?.S?.isBlocked ? [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4].map(u => u + cell.openings.S.door) : isFour ? [0] : [])
     }
     const toExit = this._exitDir(cell)
     if (toExit) plan.set(toExit, [-(EXIT_HALF + 2.4), EXIT_HALF + 2.4]) // 通往出口的門：兩側固定各一支點亮的火把
+    if (this._isCampEnd(cell)) plan.set(DIRS[0], [-1, 1].map(s => (s * (EXIT_HALF + 0.15 + inner)) / 2)) // 安全房的門：兩側各一支
     const lead = DIRS.find(d => d.key === cell.litDoor) // 教學：起點前方的門，兩側各一支點亮的火把（洞口偏一邊：跟著洞口中心）
     if (lead) {
       const door = cell.openings[lead.key].door
@@ -1029,6 +1079,7 @@ export class TileBuilder {
       areas.push(d.x ? [near, far, c - w, c + w] : [c - w, c + w, near, far])
     })
     if (cell.openings?.S?.isEntry) areas.push([cell.openings.S.door * -1 - wide, cell.openings.S.door * -1 + wide, -half, -room])
+    if (cell.openings?.N?.isEntry) areas.push([cell.openings.N.door - wide, cell.openings.N.door + wide, room, half])
     if (!exit) areas.push(...this._goneAreas(cell, room))
     add('joint', new THREE.PlaneGeometry(half * 2, half * 2).rotateX(-Math.PI / 2).translate(0, -0.1, 0))
     const look = this._flatLook(ctx.roomRng(3), 5, 5, ctx.roomBounds)
@@ -1340,8 +1391,9 @@ export class TileBuilder {
     const tint = p => stains.reduce((shade, s) => shade * (1 - 0.35 * Math.max(0, 1 - ((p.x - s.x) ** 2 + (p.z - s.z) ** 2) / s.r ** 2)), 0.92)
     const batch = new StoneBatch(this.stoneDetail)
     batch.block(new THREE.Matrix4().makeTranslation(0, TRAP.rise - h / 2, 0).multiply(basis), w, d, h, rng, { tint, relief: 0.12, grid: 0.6, jointDark: 0.045, wear: 0 })
-    features.push({ kind: 'trap', position: new THREE.Vector3(cx, 0, cz), matrix: new THREE.Matrix4().makeTranslation(cx, 0, cz), geometry: batch.toGeometry(), size: [w, d], drop: TRAP.rise + TRAP.sink })
-    floor.boxes.push({ matrix: new THREE.Matrix4().makeTranslation(cx, -TRAP.sink - h / 2, cz).multiply(basis), w, h: d, d: h }) // 物理：陷下去之後的高度
+    const box = { matrix: new THREE.Matrix4().makeTranslation(cx, TRAP.rise - h / 2, cz).multiply(basis), w, h: d, d: h, material: 'iron' } // 物理：踩下去時一起沉（questManager.js 的 _sink）；打到 = 鐵的聲音
+    features.push({ kind: 'trap', position: new THREE.Vector3(cx, 0, cz), matrix: new THREE.Matrix4().makeTranslation(cx, 0, cz), geometry: batch.toGeometry(), size: [w, d], drop: TRAP.rise + TRAP.sink, box })
+    floor.boxes.push(box)
   }
 
   /**
@@ -1780,6 +1832,13 @@ export class TileBuilder {
       placed.push({ x: spot.x, z: spot.z, r: 0.15 })
       R.spots.push({ kind: 'skeleton', position: spot })
       return true
+    }
+
+    if (cell.isCamp) {
+      // 安全房：只有篝火、坐的木頭、一些碎石
+      this._buildCamp(R)
+      for (let k = 0; k < 14; k++) gravel(rng.range(x0, x1), rng.range(z0, z1), rng.range(0.7, 1.1))
+      return
     }
 
     // 1. 特殊雕像（任務）：位置在 _planShrine 決定好了（那一塊的座標框）；雕像、它的任務資料留在那一塊（兩旁的火把是那一塊的）

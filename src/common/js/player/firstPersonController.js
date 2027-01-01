@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { KNOCK_DECAY } from './vitals.js'
 
-const HURT = { time: 0.45, amount: 0.045, nod: 0.3, beats: 2 } // 被打到：反應幾秒、鏡頭上下搖幾公尺、每搖 1 公尺點頭多少（弧度）、搖幾下
+const HURT = { time: 0.45, amount: 0.034, nod: 0.3, beats: 2 } // 被打到：反應幾秒、鏡頭上下搖幾公尺、每搖 1 公尺點頭多少（弧度）、搖幾下
 
 /**
  * FirstPersonController：第一人稱走路、跳躍
@@ -23,7 +23,7 @@ export class FirstPersonController {
       getColliders: null, // (x, z) → 附近的碰撞 [{ type: 'box', minX, maxX, minZ, maxZ } | { type: 'circle', x, z, r, dome?, top? } | { type: 'rect', x, z, hw, hd, ax, az, top? }]
       getBodies: null, // () → 推得動的東西 [{ x, z, r, top, push(nx, nz, distance) → 真的推動了多遠 }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
-      onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（倒地爬行沒有；鏡頭晃動每個週期一次、在最低點；腳步聲用）
+      onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch' | 'crawl'（倒地爬行，往前拉一下；鏡頭晃動每個週期一次、在最低點；腳步聲用）
       onLand: null, // () → 跳起來（或掉下去）落地
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
       eyeHeight: 1.65, // 眼睛高度（公尺）
@@ -89,6 +89,7 @@ export class FirstPersonController {
     this.isNoclip = false // 除錯用的自由視角：飛來飛去、穿過任何東西（setNoclip）
     this.isCrouch = false
     this.isDown = false // 倒地：只能爬行
+    this.seatYaw = null // 坐在安全房的篝火旁：身體面向哪裡（camp.js 帶著走，人物的動作也用這個）；null = 沒有坐著
     this.isAirborne = false // 跳起來、還沒落地
     this.riseSpeed = 0 // 在空中往上的速度（公尺 / 秒）
     this.isJumpQueued = false // 按了跳躍，下一個畫面起跳（按很短也不會漏掉）
@@ -226,6 +227,16 @@ export class FirstPersonController {
     this.velocity.set(0, 0, 0)
     this.riseSpeed = 0
     this._applyCamera(0)
+  }
+
+  /** 別的東西帶著走的時候（坐在篝火旁）：體力照常回復、被打到的反應照常結束 */
+  idle(delta) {
+    this._updateEnergy(delta, false, true)
+    if (this.hurt && (this.hurt.time += delta) >= HURT.time) this.hurt = null
+    this.knock = null
+    this.isJumpQueued = false
+    this.isRunOn = false
+    this.setCrouch(false)
   }
 
   /** 站在 { x, y, z } 會不會跟東西重疊（會被推開超過 0.2 m） */
@@ -387,13 +398,12 @@ export class FirstPersonController {
     this.isAirborne = false
     this.eye -= Math.min(0.16, -this.riseSpeed * 0.025)
     if (ground - p.y < 0.2) p.y = ground // 落在石頭邊上（差比較多）就平順地升上去
-    this._step()
+    if (!this.isDown) this._step()
     this.onLand?.()
   }
 
   _step() {
-    if (this.isDown) return // 爬行先不加聲音
-    this.onStep?.({ mode: this.isCrouch ? 'crouch' : this.velocity.length() > (this.walkSpeed + this.runSpeed) / 2 ? 'run' : 'walk' })
+    this.onStep?.({ mode: this.isDown ? 'crawl' : this.isCrouch ? 'crouch' : this.velocity.length() > (this.walkSpeed + this.runSpeed) / 2 ? 'run' : 'walk' })
   }
 
   /**

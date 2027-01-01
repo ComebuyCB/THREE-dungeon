@@ -67,6 +67,15 @@ export class EntryStairs {
     this.cap.visible = isTop
   }
 
+  /** 同樣的樓梯再放一份（安全房的門後面，往下一層）：幾何、材質共用；下面那一頭用黑色的擋板擋住 */
+  copyDown() {
+    const copy = this.group.clone()
+    const cap = copy.children[this.group.children.indexOf(this.cap)]
+    cap.position.set(0, 3, 0)
+    cap.visible = true
+    return copy
+  }
+
   /** d 那裡的地板多高 */
   heightAt(d) {
     return THREE.MathUtils.clamp(d - this.flat, 0, this.length - this.flat) * TileBuilder.STAIR_SLOPE

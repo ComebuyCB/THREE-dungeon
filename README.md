@@ -29,7 +29,9 @@ npx serve .
 | 右鍵讀條 | 點一下開始讀條，再點一下停止；移開準心、走遠也會停止。讀條滿了才生效：喝藥水 0.5 秒（喝完變空瓶）；沒有對準火時，按住右鍵 1 秒熄滅手上燒著的火把（放開就取消）；對準燒著的火按一下右鍵 1 秒熄滅它；點火：手上與對準的火把一個燒著、一個熄滅，熄滅的會被點燃（3 秒）；拿熄滅的火把對準篝火、火盆 1.5 秒點燃；拿燒著的火把對準沒有火的篝火 3 秒點燃；拿空瓶裝聖水、發光的土 5 秒；打開出口的鐵柵欄 1 秒 |
 | 左鍵 | 用手上的物件揮擊（鐵劍揮得比較大），空手 = 右手出拳，打得到史萊姆 |
 | 學會「劍聖」、拿著劍 | 點左鍵 = 連砍兩下；按住左鍵 = 蓄力，放開往下重劈（2 倍 ~ 5 倍傷害）；按住右鍵 = 格擋前方 180 度；按住中鍵投擲時劍尖朝前，刺到會受傷（傷害同下劈） |
-| E（石頭史萊姆、倒地） | 土壤撒到史萊姆會變成石頭：按 E 搬起來，再按 E 放下，搬著時不能做別的事；倒地時按 E 念咒語爬起來（每層一次） |
+| E（石頭史萊姆、倒地） | 土壤撒到史萊姆會變成石頭：按 E 搬起來，再按 E 放下，搬著時不能做別的事；倒地時按 E 念咒語爬起來（每層一次，只有單人） |
+| E、F（安全房） | 打開的鐵柵欄後面：對著原木按 E 坐下 = 準備前往下一層，再按 E 或走動 = 取消；坐著時按 F 存檔 |
+| A / D（多人、死亡後） | 換下一個隊友的視角；活著的人對死亡的隊友按 E = 拿走他身上的東西 |
 | 滑鼠左鍵 | 在背包裡：點一下 = 右手換成那個物件；拖曳 = 移到別格（有東西就互換），拖到視窗外就丟掉 |
 | Q | 左右手交換（右手空的 = 把左手的拿回來）；在背包裡 = 指著的物件跟左手的交換 |
 | 滑鼠中鍵 | 點一下 = 輕輕丟出手上的物件；按住 = 蓄力投擲（放開丟出去，越久越遠，2 秒最遠，按右鍵取消）；在背包裡 = 丟掉指著的物件 |
@@ -56,10 +58,10 @@ npx serve .
 | `src/common/js/viewer/` | 物件檢視（`viewer.html`）：`modelViewer.js` = 畫面與面板、`modelList.js` = 有哪些物件、`mapUsage.js` = 算整張地圖的用量 |
 | `src/common/js/deviceQuality.js` | 第一次開啟時量顯示卡的速度，挑跑得動的畫質當預設 |
 | `src/common/js/saves.js` | 存檔（localStorage）：上次進度（單人、多人各一個）+ 5 格手動存檔（種子碼、第幾層、生命、背包）；匯入、清除全部資料 |
-| `src/common/js/net/multiplayer.js` | 多人連線（試做）：玩家、物品、機關的同步，扶隊友、斷線掉東西、一起換層 |
+| `src/common/js/net/multiplayer.js` | 多人連線（試做）：玩家、物品、機關、史萊姆、倒數的同步，扶隊友、斷線掉東西、一起換層 |
 | `src/common/js/net/room.js` | 開房間、加入（PeerJS）；`track.js` = 播放別人傳來的位置、`remotePlayer.js` = 別的玩家的人物 |
 | `src/common/js/ui/roomWindow.js` | 標題的「多人遊戲」頁：房號、名單、開始 |
-| `src/common/js/ui/saveWindow.js` | 存檔視窗：標題的「讀取存檔」（開始、刪除、下載、匯入）、過關結算的「存檔」 |
+| `src/common/js/ui/saveWindow.js` | 存檔視窗：標題的「讀取存檔」（開始、刪除、下載、匯入）、安全房的「存檔」 |
 | `src/common/js/dungeon/openings.js` | 洞口的輪廓、牆上看得到隔壁的破洞（相鄰兩塊共用） |
 | `src/common/js/dungeon/rocks.js` | 地上的石頭：大石頭、碎石、掉下來的方石塊、碎屑 |
 | `src/common/js/dungeon/geometry.js` | 幾何工具：擺放、貼圖座標、石塊、石頭 |
@@ -71,6 +73,12 @@ npx serve .
 | `src/common/js/dungeon/water.js` | 中央大廳的水：滴水的水窪、天花板的水滴與水花（shader 算落下與濺起） |
 | `src/common/js/dungeon/rain.js` | 中央大廳的雨：碰到東西（地面、樹、石頭、玩家）才濺起水花（高度圖 + 每個畫面在 JS 裡算） |
 | `src/common/js/dungeon/chest.js` | 寶箱的模型（鐵寶箱、華麗的寶箱、大寶箱；箱身、可以打開的蓋子） |
+| `src/common/js/dungeon/camp.js` | 安全房：坐下、出發的倒數規則、擋史萊姆的藍色薄牆 |
+| `src/common/js/dungeon/spikes.js` | 地刺：放在哪裡、多痛 |
+| `src/common/js/character/explorer.js`、`avatar.js` | 主角：骨架、材質、載入模型；動作（走、跑、蹲、坐、爬、握東西、出拳）全部用程式算 |
+| `src/models/explorer.glb` | 主角的模型（Blender 產生，見「人物模型」） |
+| `tools/blender/explorer.py` | 產生主角模型的 Blender 腳本 |
+| `src/common/js/items/hitSparks.js` | 打擊的火花：大小、每種材質的倍率（`SPARKS`） |
 | `src/common/js/dungeon/marks.js` | 玩家按 T 放在地上的標記 |
 | `src/common/js/audio/caveReverb.js` | 洞穴的回音：全部的聲音都經過這裡（設定面板「聲音 → 回音強度」） |
 | `src/common/js/audio/masterOutput.js` | 聲音的最後一站：整體放大、限制器（不會破音） |
@@ -134,15 +142,36 @@ npx serve .
 | `src/sound/item/torch_ignite.wav` | 點燃火把、篝火（`torchSoundUrls`）；CC0，剪自 Freesound [#479338](https://freesound.org/s/479338/) |
 | `src/sound/item/torch_extinguish.wav` | 火熄滅（`torchSoundUrls`）；CC0，剪自 Freesound [#831929](https://freesound.org/s/831929/) |
 | `src/sound/item/spell_cast.wav` | X 點亮時低聲念咒語（`castSoundUrl`）；CC0，剪自 Freesound [#851761](https://freesound.org/s/851761/)，降噪、放大 |
-| `src/sound/hit/stone_1.wav` | 打到石頭（`hitSoundUrls`）；CC0，剪自 Freesound [#431019](https://freesound.org/s/431019/) |
-| `src/sound/hit/wood_1.wav` | 打到木頭（`hitSoundUrls`）；CC0，剪自 Freesound [#386228](https://freesound.org/s/386228/) |
-| `src/sound/hit/metal_1.wav` | 打到金屬（`hitSoundUrls`）；CC0，剪自 Freesound [#410364](https://freesound.org/s/410364/) |
-| `src/sound/hit/blade_1.wav` | 劍打到東西時加上的鐵器聲（`hitSoundUrls`）；CC0，剪自 Freesound [#442769](https://freesound.org/s/442769/) |
-| `src/sound/hit/bottle.wav` | 空瓶掉到地上（`dropSoundUrls`）；CC0，剪自 Freesound [#594443](https://freesound.org/s/594443/) |
-| `src/sound/hit/bottle_full.wav` | 裝了東西的瓶子掉到地上（`dropSoundUrls`）；CC0，剪自 Freesound [#450781](https://freesound.org/s/450781/) |
+| `src/sound/hit/stone_1.wav` | 石頭（`hitSoundUrls`）；CC0，剪自 Freesound [#431019](https://freesound.org/s/431019/) |
+| `src/sound/hit/wood_1.wav` | 木頭：火把、書也是（`hitSoundUrls`）；CC0，剪自 Freesound [#386228](https://freesound.org/s/386228/) |
+| `src/sound/hit/metal_1.wav` | 鐵（`hitSoundUrls`）；CC0，剪自 Freesound [#410364](https://freesound.org/s/410364/) |
+| `src/sound/hit/blade_1.wav` | 鐵劍的劍身：被打到、掉到地上、格擋（`hitSoundUrls`）；CC0，剪自 Freesound [#442769](https://freesound.org/s/442769/) |
+| `src/sound/hit/bottle.wav` | 空瓶（`hitSoundUrls`）；CC0，剪自 Freesound [#594443](https://freesound.org/s/594443/) |
+| `src/sound/hit/bottle_full.wav` | 裝了東西的瓶子（`hitSoundUrls`）；CC0，剪自 Freesound [#450781](https://freesound.org/s/450781/) |
+| `src/sound/hit/soil.wav` | 泥土（`hitSoundUrls`）；CC0，剪自 Freesound [#536766](https://freesound.org/s/536766/) |
+| `src/sound/hit/fist.wav` | 拳頭（`hitSoundUrls`）；CC0，剪自 Freesound [#517744](https://freesound.org/s/517744/) |
+| `src/sound/hit/edge.wav` | 鐵劍的劍刃砍到物體（`hitSoundUrls`）；CC0，剪自 Freesound [#175949](https://freesound.org/s/175949/) |
+| `src/sound/hit/edge_flesh.wav` | 鐵劍的劍刃砍到人、史萊姆（`hitSoundUrls`）；CC0，剪自 Freesound [#504615](https://freesound.org/s/504615/) |
+| `src/sound/hit/person.wav` | 人被打到（`hitSoundUrls`）；CC0，剪自 Freesound [#685204](https://freesound.org/s/685204/) |
+| `src/sound/hit/slime.wav` | 史萊姆被打到（`hitSoundUrls`）；CC0，剪自 Freesound [#495118](https://freesound.org/s/495118/) |
+| `src/sound/hit/slime_core.wav` | 史萊姆核心（`hitSoundUrls`）；CC0，剪自 Freesound [#590032](https://freesound.org/s/590032/)，疊上史萊姆跳的「啵」（`squish`） |
+| `src/sound/hit/crawl.wav` | 倒地爬行，布料在地上拖過去（`hitSoundUrls`）；CC0，由 Freesound [#864644](https://freesound.org/s/864644/)（布料）、[#481863](https://freesound.org/s/481863/)（拖著身體）疊成 |
 | `src/common/js/ui/menuSettings.js` | 選單的「設定」頁：畫質、滑鼠靈敏度、亮度、音量 |
 | `src/common/js/ui/tutorial.js` | 教學的指引清單（要加步驟就改 `STEPS`；教學地圖的物件在 `main.js` 的 `tutorialMap`） |
 | `src/common/js/ui/settingsPanel.js` | 右側設定面板（曝光、青苔、霧、火把、玩家、圖塊大小、種子；跟預設值不同的才存在瀏覽器） |
+
+## 人物模型
+
+主角由 `tools/blender/explorer.py` 產生（Blender 5.3，約 45 秒）。只改顏色、材質不用重做，在 `explorer.js` 的 `COLORS` 改。
+
+1. 下載 Blender 官方的 [Human Base Meshes](https://www.blender.org/download/demo-files/#assets)（1.4.1，CC0），解壓縮
+2. 在專案根目錄執行（最後的資料夾是預覽圖，可以不寫）：
+
+   ```
+   blender --background --disable-autoexec human_base_meshes_bundle.blend --python tools/blender/explorer.py -- src/models/explorer.glb 預覽圖資料夾
+   ```
+
+關節的位置寫在腳本的 `JOINTS`，跟 `explorer.js` 的要一樣；改了一邊，另一邊也要改。
 
 ## 加遊戲物件
 

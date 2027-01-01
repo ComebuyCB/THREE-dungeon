@@ -63,10 +63,11 @@ export class PropPool {
   _create({ parts, ...rest }, simple = null) {
     const groups = {}
     const hulls = []
-    parts.forEach(([key, geometry, isSolid], k) => {
+    // made = 打到時算什麼材質（跟貼圖不一樣時才寫，例如書的封面）
+    parts.forEach(([key, geometry, isSolid, made = key], k) => {
       if (!simple) (groups[key] ??= []).push(geometry)
       else if (!simple.every || k % simple.every === 0) (groups[key] ??= []).push(simplify(geometry, simple.limit)) // every = 每幾個零件只留一個（碎屑）
-      if (isSolid) hulls.push(Object.assign(isSolid === true ? hullPoints(geometry) : isSolid, { material: key }))
+      if (isSolid) hulls.push(Object.assign(isSolid === true ? hullPoints(geometry) : isSolid, { material: made }))
     })
     const geometries = Object.entries(groups).map(([key, list]) => {
       const merged = mergeGeometries(list)

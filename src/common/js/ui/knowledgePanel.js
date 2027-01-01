@@ -151,7 +151,7 @@ export class KnowledgePanel {
     const { pageEl, shown } = this
     pageEl.classList.toggle('is_empty', !shown)
     if (!shown) {
-      pageEl.replaceChildren(Object.assign(document.createElement('p'), { textContent: '還沒有任何見聞。\n找到發光的華麗書本，拿在手上按右鍵閱讀。' }))
+      pageEl.replaceChildren(Object.assign(document.createElement('p'), { textContent: '還沒有任何見聞。\n找到華麗書本，按右鍵閱讀。' }))
       return
     }
     const { title, fact, lines, draw, topics, number } = pagesOf(this.quests.entryOf(shown))[this.page]

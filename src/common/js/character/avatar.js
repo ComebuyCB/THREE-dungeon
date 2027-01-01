@@ -12,6 +12,7 @@ import { bottleRadius } from '../items/itemTypes.js'
  * - 往旁邊走：下半身轉向走的方向（最多 60°），上半身轉回來看前面；抬頭低頭時胸口、頭跟著
  * - 右手：握住手上物件的握點（GRIP：火把柄、瓶身、劍柄、書的邊）：手掌貼在握點外面、手掌的寬沿著柄、手指依粗細包住，不會插進物件裡；兩節手臂 IK
  * - 左手：左手那一格的物件，握法跟右手左右相反；施法（X）：空手就舉高右手、手掌張開，拿著東西就連東西一起舉
+ * - 坐在安全房的篝火旁（seatYaw）：身體面向火、手放在膝蓋上，上半身跟著看的方向轉
  * - 長袍前後兩片跟著腿擺
  * - 鏡頭：只在畫面算圖時拉到肩膀後上方（view），遊戲邏輯（準心、互動、燈光、聽聲音）都還是用眼睛的位置，所以瞄準跟第一人稱一樣
  * - 第一人稱也畫身體（isFirstBody，設定「第一人稱看得到身體」；做法同 THREE-SF6）：整個身體照畫、只有頭縮掉，
@@ -27,6 +28,7 @@ export const EYE = 0.128 // 眼睛在頭的關節上面多高（explorer.js 的�
 const CROUCH = { lean: 0.5, torso: 0.62, foot: 0.06, max: 0.62 } // 蹲下：上半身往前彎多少（弧度）、髖到眼睛多長（算彎腰低了多少）、腳在髖前面多少、髖最多降多少（公尺，縮放前）
 const ANKLE = BODY.hips - BODY.thigh - BODY.shin // 站直時腳踝離地多高
 const PRONE = { back: 1.4, up: 0.2, arm: 2.5, reach: 0.5, elbow: 1, knee: 0.9, surge: 0.1 } // 倒地爬行：腳在頭後面多遠、身體離地多高（公尺，縮放前）、手臂往頭上伸多少、左右手輪流多往前伸多少、拉的時候手肘與膝蓋彎多少（弧度）、身體前後擺多少
+const SIT = { hips: 0.5, foot: 0.44, lean: 0.16, twist: 1.2, arm: 0.5, elbow: 0.75 } // 坐著：髖離地多高、腳在髖前面多少（公尺，縮放前）、往前傾多少、上半身最多轉多少、手臂往前、手肘彎多少（弧度）
 const FIRST = { forward: 0.17, down: 0.36, up: 0.11, shrug: 0.3 } // 第一人稱：鏡頭在頭（關節）前面多遠（平視、低頭 = 脖子往前探，越過胸口看得到腳）、上面多高（身體縮放前）；肩膀最多往前送多遠
 /**
  * 每種物件的握點（物件自己的座標）：at = 柄的中心、axis = 柄的方向（拇指那一側朝 +axis）、r = 柄的半徑；
@@ -47,8 +49,8 @@ const GRIP = {
   openBook: { at: [0.215, 0.005, 0.05], axis: [0, 0, -1], r: 0.02, normal: [-1, 0, 0] }, // 閱讀：抓著打開的書的左右兩邊（左手沒東西就一起扶著）
   slimeCore: { at: [0, 0, 0], axis: [0, 1, 0], r: 0.14, radiusAt: t => Math.sqrt(Math.max(0, 0.14 ** 2 - t * t)) },
 }
-// 空手的右拳（掌心離鏡頭：x 右、y 上、z 前後，公尺）：rest = 平常舉在右下角，punch = 打出去
-const FIST = { rest: [0.23, -0.23, -0.48], punch: [0.06, -0.13, -0.66], turn: [0.8, 1.45], out: 0.35, back: 0.45 } // turn = 拳頭轉多少（弧度：0 = 拇指朝上、π/2 = 掌心朝下）；out、back = 揮擊的幾成時打到底、開始收回來
+// 空手的右拳（掌心離鏡頭：x 右、y 上、z 前後，公尺）：rest = 平常舉在右下角；出拳 = 往被打的身體中心（swing.aim）伸 reach（第一人稱離眼睛、第三人稱離肩膀幾公尺），punch = 偏右、偏下一點點，才看得到火花；twist、lean = 第三人稱上半身跟著轉、往前傾幾弧度
+const FIST = { rest: [0.23, -0.23, -0.48], punch: [0.015, -0.03], reach: [0.68, 0.5], twist: 0.55, lean: 0.14, turn: [0.8, 1.45], out: 0.35, back: 0.45 } // turn = 拳頭轉多少（弧度：0 = 拇指朝上、π/2 = 掌心朝下）；out、back = 揮擊的幾成時打到底、開始收回來
 const DEFAULT_GRIP = { at: [0, 0, 0], axis: [0, 1, 0], r: 0.04 }
 const PALM = { half: 0.015, center: 0.045, grip: 0.08 } // 手掌一半的厚度、手掌中心離手腕多遠、握東西時柄貼在掌心哪裡（靠近指根，手指才包得住）
 const THUMB_LEAN = 0.35 // 握東西時拇指往上（拇指那一側）斜多少（弧度）
@@ -228,17 +230,21 @@ export class Avatar {
     this.crouch = damp(this.crouch, player.isCrouch && !player.isDown ? 1 : 0, 10, delta)
     this.prone = damp(this.prone, player.isDown ? 1 : 0, 6, delta)
     this.air = damp(this.air, player.isAirborne ? 1 : 0, 12, delta)
+    const isSeated = typeof player.seatYaw === 'number'
+    this.sit = damp(this.sit ?? 0, isSeated ? 1 : 0, 6, delta)
     // 步伐跟著腳步聲（firstPersonController.js 的 bobPhase：每個週期一步，依各姿勢的「每秒步數」）；動畫一個循環 = 左右各一步
     const steps = player.bobPhase ?? 0
     this.phase += ((isBack ? -1 : 1) * (steps - (this._steps ?? steps))) / 2
     this.crawl = damp(this.crawl, player.isDown && steps !== this._steps ? 1 : 0, 6, delta)
     this._steps = steps
-    const { move, run, crouch, air } = this
+    const { move, run, crouch, air, sit } = this
     const p = this.phase
 
     // 位置、面向：下半身轉向走的方向
-    const turn = !isBack && speed > 0.25 ? THREE.MathUtils.clamp(Math.atan2(-side, Math.max(along, 0.2)), -1.05, 1.05) : 0
-    this.bodyYaw = damp(this.bodyYaw, turn, 8, delta)
+    const wrap = a => Math.atan2(Math.sin(a), Math.cos(a))
+    const turn = isSeated ? wrap(player.seatYaw - player.yaw) : !isBack && speed > 0.25 ? THREE.MathUtils.clamp(Math.atan2(-side, Math.max(along, 0.2)), -1.05, 1.05) : 0
+    this.bodyYaw = isSeated ? turn + wrap(this.bodyYaw - turn) * Math.exp(-8 * delta) : damp(wrap(this.bodyYaw), turn, 8, delta) // 坐著：身體一直面向火，往後看也不會繞一圈
+    const twist = THREE.MathUtils.clamp(wrap(this.bodyYaw), -SIT.twist, SIT.twist) // 上半身轉回來看前面
     this.model.position.copy(player.position)
     this.model.rotation.set((this.prone * Math.PI) / 2, player.yaw + Math.PI + this.bodyYaw, 0) // 模型面向 +z、玩家 yaw 0 = 看 -z
     this.model.position.addScaledVector(forward, (Math.sin(steps) * PRONE.surge * this.crawl - PRONE.back) * this.prone * this.model.scale.x).y += PRONE.up * this.prone * this.model.scale.x
@@ -247,12 +253,12 @@ export class Avatar {
     const amp = THREE.MathUtils.lerp(0.42, 0.78, run) * (1 - crouch * 0.4) * move
     const bob = move * (0.018 + run * 0.035) * (1 - Math.cos(p * 2)) * 0.5
     const hit = this.isFirst ? 0 : flinchOf(player.hurt) * (1 - this.prone)
-    const drop = crouch * this._crouchDrop() + hit * 0.06 // 被打到：膝蓋一沉
+    const drop = crouch * this._crouchDrop() + hit * 0.06 + sit * (BODY.hips - SIT.hips) // 被打到：膝蓋一沉
     j.hips.position.y = BODY.hips - bob - drop + air * 0.05
     j.hips.rotation.set(0, Math.sin(p) * 0.1 * move, Math.sin(p) * 0.035 * move)
 
     // 腿：大腿前後擺；往前擺的那一段膝蓋彎起來；腳掌大致保持平
-    const { thigh: crouchThigh, knee: crouchKnee } = bendLeg(BODY.hips - ANKLE - drop, CROUCH.foot * crouch)
+    const { thigh: crouchThigh, knee: crouchKnee } = bendLeg(BODY.hips - ANKLE - drop, CROUCH.foot * crouch + SIT.foot * sit)
     ;[['left', 0], ['right', Math.PI]].forEach(([name, offset]) => {
       const q = p + offset
       const swing = Math.sin(q)
@@ -265,23 +271,23 @@ export class Avatar {
     })
     // 長袍：前片跟著往前擺得比較多的那隻腳，後片跟著往後的
     const legs = [j.leftLeg.rotation.x, j.rightLeg.rotation.x]
-    j.robeFront.rotation.x = Math.min(0, Math.min(...legs) * THREE.MathUtils.lerp(0.55, 0.92, crouch)) // 蹲下：蓋在大腿上，垂到膝蓋
+    j.robeFront.rotation.x = Math.min(0, Math.min(...legs) * THREE.MathUtils.lerp(0.55, 0.92, Math.max(crouch, sit))) // 蹲下、坐著：蓋在大腿上，垂到膝蓋
     j.robeFront.scale.y = THREE.MathUtils.lerp(1, 0.9, crouch)
-    j.robeBack.scale.y = THREE.MathUtils.lerp(1, 0.75, crouch) // 不要穿進地板
+    j.robeBack.scale.y = THREE.MathUtils.lerp(1, 0.75, crouch) * (1 - sit * 0.55) // 不要穿進地板
     j.robeBack.rotation.x = Math.max(0, Math.max(...legs) * 0.55)
 
     // 上半身：跑步往前傾、蹲下彎腰、呼吸；上半身轉回來看前面；抬頭低頭
     const breathe = Math.sin(this.time * 1.7) * 0.012 * (1 - move)
-    j.spine.rotation.set(run * 0.22 * move + crouch * CROUCH.lean + breathe, -this.bodyYaw * 0.45 - Math.sin(p) * 0.08 * move, 0)
-    j.chest.rotation.set(-player.pitch * 0.22 + breathe, -this.bodyYaw * 0.35 - Math.sin(p) * 0.06 * move, 0)
-    j.neck.rotation.set(-player.pitch * 0.25 - run * 0.1 * move, -this.bodyYaw * 0.2, 0)
+    j.spine.rotation.set(run * 0.22 * move + crouch * CROUCH.lean + sit * SIT.lean + breathe, -twist * 0.45 - Math.sin(p) * 0.08 * move, 0)
+    j.chest.rotation.set(-player.pitch * 0.22 + breathe, -twist * 0.35 - Math.sin(p) * 0.06 * move, 0)
+    j.neck.rotation.set(-player.pitch * 0.25 - run * 0.1 * move, -twist * 0.2, 0)
     j.head.rotation.set(-player.pitch * 0.35 - crouch * 0.2, 0, 0)
 
     // 手：跟腳反方向擺；跑步手肘彎；在空中張開
     ;[['left', 1, 0], ['right', -1, Math.PI]].forEach(([name, s, offset]) => {
       const swing = Math.sin(p + offset)
-      j[`${name}Arm`].rotation.set(swing * amp * 0.75 - air * 0.5 + Math.sin(this.time * 1.3 + offset) * 0.02 * (1 - move), 0, s * (0.08 + air * 0.35 + run * 0.05))
-      j[`${name}Fore`].rotation.set(-(0.12 + move * 0.18 + run * 1.05 * move + air * 0.5), 0, 0)
+      j[`${name}Arm`].rotation.set(swing * amp * 0.75 - air * 0.5 + Math.sin(this.time * 1.3 + offset) * 0.02 * (1 - move) - sit * SIT.arm, 0, s * (0.08 + air * 0.35 + run * 0.05))
+      j[`${name}Fore`].rotation.set(-(0.12 + move * 0.18 + run * 1.05 * move + air * 0.5 + sit * SIT.elbow), 0, 0)
       j[`${name}Arm`].position.x = s * 0.2 // 肩膀（第一人稱可能往前送過，見 _reach）
       j[`${name}Arm`].position.z = -0.01
       j[`${name}Arm`].position.y = 0.15
@@ -299,6 +305,13 @@ export class Avatar {
       j[`${name}Shin`].rotation.x = lerp(j[`${name}Shin`].rotation.x, pull * PRONE.knee, this.prone)
     })
     if (hit) this._flinch(hit, forward)
+    if (!this.isFirst && !this.itemManager.held) {
+      // 出拳：右肩往前送
+      const out = punchOf(this.itemManager.swing)
+      j.chest.rotation.y += out * FIST.twist
+      j.neck.rotation.y -= out * FIST.twist
+      j.spine.rotation.x += out * FIST.lean
+    }
     // 趴著：抬頭看前面
     j.neck.rotation.x -= this.prone * 0.5
     j.head.rotation.x -= this.prone * 0.5
@@ -332,14 +345,17 @@ export class Avatar {
     const { joints } = this
     const { lerp, smoothstep } = THREE.MathUtils
     const k = this.model.scale.x
-    const t = swing ? swing.time / swing.length : 1
-    const out = t < FIST.out ? Math.sin((t / FIST.out) * (Math.PI / 2)) : 1 - smoothstep(t, FIST.back, 1)
+    const out = punchOf(swing)
     const frame = this.isFirst ? this.camera.quaternion : new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, this.body.yaw)
     const axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(frame)
-    const at = FIST.rest.map((v, n) => lerp(v, FIST.punch[n], out))
+    // 打到哪裡：第一人稱是鏡頭座標，第三人稱是世界座標
+    const shoulder = joints.rightArm.getWorldPosition(new THREE.Vector3())
+    const target = !swing?.aim ? null : this.isFirst ? new THREE.Vector3(...swing.aim).setLength(FIST.reach[0]) : this.itemManager._aimPoint(true).sub(shoulder).setLength(FIST.reach[1] * k).add(shoulder)
+    const punch = target && this.isFirst ? [target.x + FIST.punch[0], target.y + FIST.punch[1], target.z] : [0.06, -0.13, -0.66]
+    const at = FIST.rest.map((v, n) => lerp(v, punch[n], out))
     at[1] += Math.sin(this.phase * 2) * 0.008 * this.move // 走路時輕輕晃
     if (this.isFirst) at[1] -= flinchOf(this.player.hurt) * 0.04 // 被打到：手往下一震
-    const palm = this.isFirst ? axis(...at).add(this.camera.position) : joints.rightArm.getWorldPosition(new THREE.Vector3()).add(axis(at[0] - 0.24, at[1] + 0.12, at[2] + 0.1))
+    const palm = this.isFirst ? axis(...at).add(this.camera.position) : shoulder.clone().add(axis(FIST.rest[0] - 0.24, FIST.rest[1] + 0.12, FIST.rest[2] + 0.1)).lerp(target ?? shoulder, target ? out : 0)
     // y = 往手腕（拳頭朝前）；邊打邊轉成掌心朝下
     const roll = lerp(...FIST.turn, out)
     const thumb = axis(-Math.sin(roll), Math.cos(roll), 0)
@@ -490,6 +506,13 @@ export class Avatar {
   }
 }
 
+/** 出拳伸出去多少：0 ~ 1 */
+function punchOf(swing) {
+  if (!swing) return 0
+  const t = swing.time / swing.length
+  return t < FIST.out ? Math.sin((t / FIST.out) * (Math.PI / 2)) : 1 - THREE.MathUtils.smoothstep(t, FIST.back, 1)
+}
+
 /** 正在讀的書（magicBook.js 的 setBook） */
 const isOpenBook = item => item.object.userData.state === 'read'
 
@@ -513,7 +536,7 @@ function setDigits(hand, weight) {
 function clenchDigits(hand, thumb, weight) {
   const { fingers, thumb: { tip } } = hand.userData.digits
   setDigits(hand, weight)
-  fingers.forEach(({ bends }) => bends.forEach((bend, n) => (bend.grip = [1.5, 1.7, 1.2][n])))
+  fingers.forEach(({ bends }) => bends.forEach((bend, n) => (bend.grip = [1.55, 1.85, 1.3][n])))
   tip.grip = 0.75
   const y = new THREE.Vector3(0.2, 0.62, 0.76).normalize() // 指尖的反方向
   const x = new THREE.Vector3().crossVectors(y, new THREE.Vector3(0.75, 0.3, -0.6)).normalize() // 指甲朝外（拇指那一側、前面）

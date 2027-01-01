@@ -119,7 +119,7 @@ export class Minimap {
   explore(current) {
     const { cells, size } = this.layout
     const room = roomOf(current)
-    const exits = room.flatMap(c => DIRS.filter(d => c.mask & d.bit).map(d => cells[(c.j + d.dj) * size + c.i + d.di])).filter(c => c?.isExit || c?.isStairsPart)
+    const exits = room.flatMap(c => DIRS.filter(d => c.mask & d.bit).map(d => cells[(c.j + d.dj) * size + c.i + d.di])).filter(isWayOut)
     ;[...room, ...exits.flatMap(roomOf)].forEach(c => this.explored.add(c))
   }
 
@@ -173,7 +173,7 @@ export class Minimap {
     // 1. 地板：整間一塊（進去過的 = 石頭色、所在的房間亮一點；相通尚未探索的 = 暗）；洞口的通道畫到圖塊的邊（鄰居畫另一半）
     shown.forEach(c => {
       const isKnown = open.has(c)
-      const isExit = c.isExit || c.isStairsPart
+      const isExit = isWayOut(c)
       ctx.fillStyle = isExit ? (isKnown ? this.exitColor : this.exitUnknownColor) : !isKnown ? this.unknownColor : room.includes(c) ? this.currentColor : this.floorColor
       const [x0, y0] = at(c.x + reachOf(c, 'W'), c.z + reachOf(c, 'N'))
       const [x1, y1] = at(c.x - reachOf(c, 'E'), c.z - reachOf(c, 'S'))
@@ -290,7 +290,7 @@ export class Minimap {
       const inset = cell * 0.14
       const lane = cell * 0.08
       const most = cell / 2 - inset - lane // 通道最多偏到房間的邊
-      ctx.fillStyle = c.isExit || c.isStairsPart ? this.exitColor : current && roomOf(current).includes(c) ? this.currentColor : this.roomColor // 整間房間一起亮
+      ctx.fillStyle = isWayOut(c) ? this.exitColor : current && roomOf(current).includes(c) ? this.currentColor : this.roomColor // 整間房間一起亮
       const edge = key => (c.gone?.has(key) ? 0 : inset) // 同一間房間：沒有牆的那幾邊畫到格子的邊，接成一整間
       ctx.fillRect(x + edge('W'), y + edge('N'), cell - edge('W') - edge('E'), cell - edge('N') - edge('S'))
       // 通道：北 = 上、東 = 右、南 = 下、西 = 左
@@ -377,9 +377,9 @@ export class Minimap {
   /** 大地圖的地名：出口寫在樓梯上；其他的只寫玩家現在在哪裡，在地圖正下方 */
   _drawNames(shown, current, at) {
     const { layout: { size, tileSize }, unit } = this
-    const stairs = shown.filter(c => c.isExit || c.isStairsPart) // 看得到的樓梯正中間，讓開鐵柵欄的名稱
+    const stairs = shown.filter(isWayOut) // 看得到的樓梯正中間，讓開鐵柵欄的名稱
     const middle = axis => stairs.reduce((sum, c) => sum + c[axis], 0) / stairs.length
-    if (stairs.length) this._write('出口', ...at(middle('x'), middle('z')), 15, '#cfe4ff')
+    if (stairs.length) this._write(stairs[0].isCamp ? '安全房' : '出口', ...at(middle('x'), middle('z')), 15, '#cfe4ff')
     const [x, y] = at(-((size - 1) / 2) * tileSize, -tileSize / 2)
     if (current?.room) this._write(roomTitle(current), x, y + 24 * unit, 18, '#ffe2ae')
   }
@@ -534,6 +534,9 @@ export class Minimap {
     ctx.restore()
   }
 }
+
+/** 出口的樓梯、安全房 */
+const isWayOut = cell => !!(cell?.isExit || cell?.isStairsPart || cell?.isCamp)
 
 /** 面向（世界的前方 = (-sin yaw, -cos yaw)）→ 畫布上的角度（右 = 東 = -x、下 = 南 = -z） */
 function facingOf(yaw) {

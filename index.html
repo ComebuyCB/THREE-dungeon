@@ -230,6 +230,18 @@
     <p class="index_down-text js-down-time" aria-hidden="true"></p>
   </div>
 
+  <!-- 安全房（dungeon/camp.js）：倒數、等隊友；坐著時能做的事 -->
+  <div class="index_camp" role="status">
+    <p class="index_camp-text js-camp-text"></p>
+    <p class="index_camp-keys"><span><kbd>E</kbd>站起來</span><span><kbd>F</kbd>存檔</span></p>
+  </div>
+
+  <!-- 死亡後看隊友（main.js 的 _die） -->
+  <div class="index_watch" role="status">
+    <p class="index_camp-text">觀看 <span class="js-watch-name"></span></p>
+    <p class="index_camp-keys"><span><kbd>A</kbd><kbd>D</kbd>換人</span></p>
+  </div>
+
   <!-- 左上角：生命值、體力值（數值在長條裡）；生命右邊的盾牌 = 這一層倒地後還能爬起來幾次 -->
   <div class="index_vitals" aria-hidden="true">
     <div class="index_vital is_health"><span>生命</span><i class="js-health"><b></b></i><span class="index_rises js-rises"><svg viewBox="0 0 24 24"><path d="M12 2 21 5v7c0 5-3.6 8.4-9 10-5.4-1.6-9-5-9-10V5z"/></svg><b></b></span></div>

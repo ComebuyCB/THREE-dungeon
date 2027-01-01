@@ -11,6 +11,7 @@ export class SaveWindow {
   constructor(options) {
     const def = {
       saves: null, // Saves
+      onClose: null, // () → 關掉了
       getCurrent: null, // () → 標題選中的存檔（沒有 = null）
       isRoom: () => false, // 是不是從多人遊戲的房間打開的
       onSelect: null, // (save) → 標題換成這一個（房間裡選的）
@@ -75,12 +76,13 @@ export class SaveWindow {
   // public
 
   toggle(isOpen, isKeeping = false) {
+    const wasOpen = this.isOpen
     this.isOpen = isOpen
     this.isKeeping = isOpen && isKeeping
     this.picked = ''
     this.asking = ''
     this.screen.classList.toggle('is_saves', isOpen)
-    if (!isOpen) return
+    if (!isOpen) return void (wasOpen && this.onClose?.())
     this.saves.load() // 別的分頁可能改過
     this.title.textContent = isKeeping ? '存檔' : '讀取存檔'
     this.download.hidden = isKeeping

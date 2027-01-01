@@ -1,9 +1,12 @@
 /** 玩家的數值（體力 = 畫面上顯示的最大值，消耗的快慢在 firstPersonController.js 的 stamina） */
 export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100, knock: 0.4 } // knock = 打到對方時，對方往後退幾公尺（看攻擊的人，跟對方是誰無關）
 export const KNOCK_DECAY = 8 // 擊退：每秒慢下來的快慢（一開始的速度 = 退的距離 × 這個）
+export const BLOCK = { big: 50, rest: 0.75 } // 格擋：一下的傷害在 big 以上擋不完全，還是扣幾成；比較小的完全擋下
 const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）；玩家揮一下的時間（itemManager.js 的 SWING）比這個長一點，連續打隊友每一下都算
 export const DOWN = { time: 120, rises: 1, health: 0.3, safe: 5, lives: 3 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷；lives = 虛血幾格（倒地時每受傷一次少一格，不管多痛）
-const REST = { healed: 0.5, down: 0.1 } // 到下一層時：站著的回復幾成；倒著爬過去的只有幾成
+/** 站著不動慢慢回血：still = 不動幾秒後開始，rate = 每秒回復多少；蹲著 = crouchRate，等待的時間也快 crouchWait 倍（中途蹲下就從那時開始算快的） */
+export const REGEN = { still: 3, crouchWait: 2, rate: 2, crouchRate: 5 }
+const REST = { healed: 0.5, down: 0.1 } // 到下一層時：在安全房裡的回復幾成（倒地的也算）；沒跟到的只剩幾成
 
 /**
  * 傷害 = 攻擊力 × 100 ÷（100 + 防禦力），最少 1
@@ -23,6 +26,7 @@ export class Vitals {
       onDown: null, // () → 倒地
       onRise: null, // () → 爬起來
       onDie: null, // () → 死亡
+      canRise: () => true, // 可不可以自己念咒語爬起來（多人 = 不行，只能等隊友來扶）
       canBeHelped: () => false, // 多人：有沒有站著的隊友可以來扶（沒有的話，自己爬起來的次數用完就直接死亡）
     }
 
@@ -46,19 +50,39 @@ export class Vitals {
     this.isUndying = isUndying
     this.state = 'up'
     this.safeTime = 0 // 還有幾秒不會受傷
+    this.stillTime = 0 // 站著不動多久了（REGEN.still 秒開始回血；蹲著算得比較快）
+    this.regen = 0 // 還沒滿 1 點的回血
     this.downTime = 0 // 倒地：還有幾秒死亡
     this.lives = DOWN.lives // 倒地：虛血剩幾格
-    this.rises = DOWN.rises // 還可以自己爬起來幾次
+    this.risesLeft = DOWN.rises // 還可以自己爬起來幾次
+    this.riseHealth = null // 爬起來有多少生命；null = DOWN.health 成
+  }
+
+  /** 現在還可以自己爬起來幾次 */
+  get rises() {
+    return this.canRise() ? this.risesLeft : 0
   }
 
   get isDown() {
     return this.state === 'down'
   }
 
-  /** 走到下一層時有多少生命 */
+  /** 在安全房裡出發，到下一層時有多少生命（倒地、爬進來的從 0 開始加，到下一層就站起來） */
   get nextHealth() {
-    if (this.state !== 'up') return Math.round(PLAYER.health * REST.down)
     return Math.min(PLAYER.health, this.health + PLAYER.health * REST.healed)
+  }
+
+  /** 沒到安全房就被帶到下一層：只剩這些生命，而且是倒地的（arriveDown） */
+  get leftHealth() {
+    return Math.round(PLAYER.health * REST.down)
+  }
+
+  /** 一到這一層就是倒地的；被扶起來 = 帶過來的生命 */
+  arriveDown() {
+    this.riseHealth = this.health
+    this.health = 0
+    this.state = 'down'
+    this.downTime = DOWN.time
   }
 
   /**
@@ -70,6 +94,7 @@ export class Vitals {
     if (this.state !== 'up' || this.safeTime > (isCombo ? SAFE_TIME : 0)) return 0
     const damage = Math.max(1, Math.round(damageOf(attack, PLAYER.defense) * scale))
     this.health = Math.max(this.isUndying ? 1 : 0, this.health - damage)
+    this.stillTime = 0 // 受傷：重新等
     if (!isCombo) this.safeTime = SAFE_TIME // 連砍的第二下不重新計算，不然下一次連砍的第一下會打不到
     this.onHurt?.(damage)
     if (!this.health) this._fall()
@@ -93,21 +118,38 @@ export class Vitals {
   /** 倒地時爬起來：自己念咒語（用掉一次）、isHelped = 隊友扶起來的（不用掉） */
   rise(isHelped = false) {
     if (!this.isDown || (!isHelped && !this.rises)) return
-    if (!isHelped) this.rises--
+    if (!isHelped) this.risesLeft--
     this.state = 'up'
-    this.health = PLAYER.health * DOWN.health
+    this.health = this.riseHealth ?? PLAYER.health * DOWN.health
+    this.riseHealth = null
     this.safeTime = DOWN.safe
     this.onRise?.()
   }
 
-  update(delta) {
+  /** isStill = 站在原地不動、isCrouch = 蹲著（慢慢回血用） */
+  update(delta, { isStill = false, isCrouch = false } = {}) {
     this.safeTime = Math.max(0, this.safeTime - delta)
-    if (!this.isDown) return
+    if (!this.isDown) return this._rest(delta, isStill, isCrouch)
     this.downTime = Math.max(0, this.downTime - delta)
-    if (!this.downTime) this._die()
+    if (!this.downTime || (!this.rises && !this.canBeHelped())) this._die() // 隊友也都倒下了：不用等
   }
 
   // internal
+
+  /** 不動一陣子之後慢慢回血 */
+  _rest(delta, isStill, isCrouch) {
+    if (this.state !== 'up' || !isStill) {
+      this.stillTime = this.regen = 0
+      return
+    }
+    const isReady = this.stillTime >= REGEN.still
+    this.stillTime += delta * (isCrouch ? REGEN.crouchWait : 1)
+    if (!isReady) return
+    this.regen += delta * (isCrouch ? REGEN.crouchRate : REGEN.rate)
+    const whole = Math.floor(this.regen)
+    this.regen -= whole
+    if (whole) this.heal(whole)
+  }
 
   /** 生命歸零：還能自己爬起來、隊友能來扶 = 倒地；都不行 = 結束 */
   _fall() {
