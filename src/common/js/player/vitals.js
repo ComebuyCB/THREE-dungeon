@@ -70,7 +70,7 @@ export class Vitals {
     if (this.state !== 'up' || this.safeTime > (isCombo ? SAFE_TIME : 0)) return 0
     const damage = Math.max(1, Math.round(damageOf(attack, PLAYER.defense) * scale))
     this.health = Math.max(this.isUndying ? 1 : 0, this.health - damage)
-    this.safeTime = SAFE_TIME
+    if (!isCombo) this.safeTime = SAFE_TIME // 連砍的第二下不重新計算，不然下一次連砍的第一下會打不到
     this.onHurt?.(damage)
     if (!this.health) this._fall()
     return damage

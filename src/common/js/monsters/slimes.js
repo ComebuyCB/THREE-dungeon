@@ -43,11 +43,14 @@ const DIRS_OF = cell => DIRS.filter(d => cell.mask & d.bit) // 這個圖塊有�
 const DIR_VEC = new THREE.Vector3()
 const HEAR = 16 // 跳的聲音最遠聽得到幾公尺（沿著能走的路）
 // 追擊：玩家進到視野（前方左右共 fov 度、上下共 tall 度、range 公尺內），身體有 part 以上看得到（沒被牆、擺設擋住）才會察覺；追的時候四面八方都看得到、也看得比較遠（chase 公尺）
-// notice = 累計看得到（或聽得到）玩家幾秒才開始追，看不到就用一樣的速度慢慢降回 0；forget = 追的時候連續幾秒看不到就放棄（又看到就重新算）
+// notice = 累計察覺到玩家幾秒才開始追（速度 1 倍時；幾倍看 CLUE），沒有線索就慢慢降回 0；forget = 追的時候連續幾秒看不到就放棄（又看到就重新算）
 // 躲起來：沒在追的時候，以及追到「!」的外圈剩不到 weak（幾成）之後才有用
 //   dark = 玩家那裡的亮度低於這個，看得到的距離就照比例變短，亮度 0 = 完全看不到
-//   still = 離這麼遠以外站著不動：? 不會增加也不會減少；追的時候 = 看不到
-const SIGHT = { fov: 60, tall: 90, range: 12, chase: 15, part: 0.5, notice: 2, forget: 4, every: 0.2, dark: 3, still: 4, weak: 0.5 }
+//   still = 離這麼遠以外站著不動：? 不會增加，連續不動 calm 秒後開始降；追的時候 = 看不到
+const SIGHT = { fov: 60, tall: 90, range: 12, chase: 15, part: 0.5, notice: 2, forget: 4, every: 0.2, dark: 3, still: 4, calm: 1, weak: 0.5 }
+// 察覺的速度（倍）：seen = 看到站著不動、moving = 看到在移動，near 公尺內每靠近 1 公尺再加 closer；walk = 走路聲、落地聲，run = 跑步聲，knock = 敲到東西的聲音
+// 看到在移動時，走路、跑步、落地的聲音不另外算；其他同時有好幾個 = 最大的那個，再每多一個加 stack
+const CLUE = { seen: 1, moving: 1.5, near: 4, closer: 0.1, walk: 1, run: 1.2, knock: 1, stack: 0.25 }
 const BACKSTAB = 3 // 從背後打還沒在追的史萊姆：傷害幾倍
 // 沒在追：往前面走一段（leg 公尺，左右偏 turn 弧度以內，每秒最多轉 spin 弧度；前面走不了才轉別的方向），到了面向那邊停 wait 秒再走；平常不離開家（生出來的地方）range 公尺
 // 每次有 roam 的機率走遠一點（far 公尺，可以穿過門到隔壁），那裡就變成新的家；near = 教學的史萊姆不走遠：{ range, leg }
@@ -665,7 +668,7 @@ export class Slimes {
     return true
   }
 
-  /** 看得到玩家嗎：前方 fov 度、range 公尺內、中間沒有牆；累計看到（或聽到）notice 秒 → 追，連續看不到 forget 秒 → 放棄（SIGHT） */
+  /** 看得到玩家嗎：前方 fov 度、range 公尺內、中間沒有牆；累計察覺 notice 秒（線索越多越快）→ 追，連續看不到 forget 秒 → 放棄（SIGHT） */
   _look(slime, delta) {
     if (this.isIgnored) {
       slime.notice = 0
@@ -675,7 +678,7 @@ export class Slimes {
     slime.lookTime = (slime.lookTime ?? 0) - delta
     if (slime.lookTime <= 0) {
       slime.lookTime += SIGHT.every
-      slime.sight = this._sees(slime)
+      Object.assign(slime, this._clues(slime))
     }
     if (slime.isChasing) {
       slime.lost = slime.sight === 'seen' ? 0 : (slime.lost ?? 0) + delta // 又看到：重新算
@@ -685,7 +688,8 @@ export class Slimes {
       this._rest(slime) // 先看著那邊停一下，再在這裡附近亂逛
       return
     }
-    slime.notice = Math.max(0, (slime.notice ?? 0) + { seen: delta, still: 0, none: -delta }[slime.sight])
+    slime.calm = slime.sight === 'still' ? (slime.calm ?? 0) + delta : 0 // 看著玩家連續不動幾秒了
+    slime.notice = Math.max(0, (slime.notice ?? 0) + { seen: delta * slime.alert, still: slime.calm > SIGHT.calm ? -delta : 0, none: -delta }[slime.sight])
     if (slime.notice < SIGHT.notice) return
     slime.isChasing = true
     slime.notice = 0
@@ -693,15 +697,27 @@ export class Slimes {
     slime.path = null // 馬上轉向玩家
   }
 
-  /** 現在看得到（或聽得到）玩家嗎：'seen'、'none'、'still'（看得到，但是站著不動、離得夠遠） */
-  _sees(slime) {
+  /**
+   * 現在察覺得到玩家嗎：{ sight, alert }
+   * sight = 'seen'（看得到或聽得到）、'none'、'still'（看得到，但是站著不動、離得夠遠）
+   * alert = 察覺的速度是幾倍（CLUE），沒察覺到 = 0
+   */
+  _clues(slime) {
     const p = this.player.position
     const dist = Math.hypot(p.x - slime.x, p.z - slime.z)
     const canHide = !slime.isChasing || this._isLosing(slime)
     const range = (slime.isChasing ? SIGHT.chase : SIGHT.range) * (canHide ? this._clarity() : 1)
     const isInSight = dist < range && this._seenPart(slime, dist) >= SIGHT.part
-    if (isInSight && !(canHide && dist > SIGHT.still && this._isStill())) return 'seen'
-    return this._hears(slime, dist) ? 'seen' : isInSight ? 'still' : 'none'
+    const isStill = this._isStill()
+    const isSeen = isInSight && !(canHide && dist > SIGHT.still && isStill)
+    const { step, knock } = this._hears(slime, dist)
+    const clues = [
+      isSeen && (isStill ? CLUE.seen : CLUE.moving) + CLUE.closer * Math.max(0, CLUE.near - dist),
+      !(isSeen && !isStill) && step, // 看到在移動：移動的聲音不另外算
+      knock,
+    ].filter(Boolean)
+    const alert = clues.length ? Math.max(...clues) + CLUE.stack * (clues.length - 1) : 0
+    return { alert, sight: alert ? 'seen' : isInSight ? 'still' : 'none' }
   }
 
   /** 追的時候快要跟丟了（! 的外圈剩不到一半）：躲在暗處、站著不動才有用，也不再知道玩家走到哪裡 */
@@ -762,16 +778,19 @@ export class Slimes {
     lure.isThere = dist < LURE.near || lure.stuck > (dist < 2 ? LURE.stuck : LURE.stuck * 3) // 還遠：可能正在繞路，多等一下
   }
 
-  /** 感應到腳步：走路 6 m、跑步 12 m 內（沿著能走的路，隔著牆要繞過去）；蹲著走、站著不動感應不到；跳起來落地、敲到東西也聽得到（makeNoise） */
+  /** 感應到腳步：走路 6 m、跑步 12 m 內（沿著能走的路，隔著牆要繞過去）；蹲著走、站著不動感應不到；跳起來落地、敲到東西也聽得到（makeNoise）；回傳 { step = 移動的聲音、knock = 敲到東西 } 各讓察覺快幾倍（CLUE），0 = 沒聽到 */
   _hears(slime, dist) {
     const { player, dungeon } = this
     const v = player.velocity
     const speed = Math.hypot(v.x, v.z)
     const step = player.isCrouch || speed < 0.5 ? 0 : speed > (player.walkSpeed + player.runSpeed) / 2 ? SENSE.run : SENSE.walk // 跟腳步聲一樣分走路、跑步（沒體力跑不動 = 走路）
-    const range = Math.max(step, this.noise.walk > 0 ? SENSE.walk : 0, this.noise.run > 0 ? SENSE.run : 0)
-    if (dist >= range) return false
+    const move = Math.max(step, this.noise.walk > 0 ? SENSE.walk : 0) // 落地 = 走路
+    const knock = this.noise.run > 0 ? SENSE.run : 0
+    if (dist >= Math.max(move, knock)) return { step: 0, knock: 0 }
     const cell = dungeon.getCell(player.position.x, player.position.z)
-    return !!cell && dungeon.soundPath(new THREE.Vector3(slime.x, 0, slime.z), player.position, cell).distance < range
+    if (!cell) return { step: 0, knock: 0 }
+    const { distance } = dungeon.soundPath(new THREE.Vector3(slime.x, 0, slime.z), player.position, cell)
+    return { step: distance >= move ? 0 : move === SENSE.run ? CLUE.run : CLUE.walk, knock: distance < knock ? CLUE.knock : 0 }
   }
 
   /** 經過地上的瓶子、史萊姆核心、華麗書本：吞進身體裡（看得到在裡面） */
