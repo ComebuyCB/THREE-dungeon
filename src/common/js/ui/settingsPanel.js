@@ -1,7 +1,7 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { PLAYER } from '../player/vitals.js'
-import { STATS as SLIME } from '../monsters/slimes.js'
+import { STATS as SLIME, SPAWN } from '../monsters/slimes.js'
 import { SOUND_GROUPS, levelKey } from '../audio/soundLevels.js'
 
 const STORAGE_KEY = 'dungeonMake.settings.2' // 以前的版本（沒有 .2）存了全部的值，會蓋掉新的預設值，所以不用了
@@ -184,16 +184,19 @@ export class SettingsPanel {
     }
     fightFolder.add(vitals, 'health', 0, PLAYER.health, 1).name('目前血量（0 = 倒地）').listen()
     fightFolder.add(PLAYER, 'attack', 0, 1000, 10).name('角色攻擊力')
+    fightFolder.add(PLAYER, 'knock', 0, 1, 0.05).name('角色擊退對方（m）')
     fightFolder.add(PLAYER, 'defense', 0, 1000, 10).name('角色防禦力')
     fightFolder.add(ITEM_TYPES.ironSword, 'attack', 0, 1000, 10).name('鐵劍增加的攻擊力')
+    fightFolder.add(ITEM_TYPES.ironSword, 'knock', 0, 1, 0.05).name('鐵劍增加的擊退（m）')
     fightFolder.add(SLIME, 'attack', 0, 1000, 10).name('史萊姆攻擊力')
+    fightFolder.add(SLIME, 'knock', 0, 1, 0.05).name('史萊姆擊退玩家（m）')
     fightFolder.add(SLIME, 'defense', 0, 1000, 10).name('史萊姆防禦力')
     fightFolder.add(SLIME, 'hops', 1, 6, 1).name('史萊姆幾跳攻擊一次')
 
-    // 史萊姆（測試）：在前方生一隻（不管亮度、距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
+    // 史萊姆（測試）：在前方生一隻（不管距離、冷卻），跳到開始生怪的時間，冷卻歸零，拿一瓶聖水
     const slimeFolder = debug.addFolder('史萊姆（測試）')
     slimeFolder.add({ spawn: () => game.slimes.spawnInFront() }, 'spawn').name('▶ 在前方 5 m 生一隻')
-    slimeFolder.add({ time: () => (game.timeLeft = Math.min(game.timeLeft, 7 * 60 - 1)) }, 'time').name('⏩ 倒數跳到 6:59（開始生怪）')
+    slimeFolder.add({ time: () => (game.timeLeft = Math.min(game.timeLeft, game.settings.timeLimit * 60 - SPAWN.startAt)) }, 'time').name('⏩ 跳到開始後 3 分鐘（開始生怪）')
     slimeFolder.add({ cool: () => (game.slimes.cooldown = 0) }, 'cool').name('冷卻歸零（馬上找下一個位置）')
     slimeFolder.add(game.slimes, 'isShownOnMap').name('小地圖顯示史萊姆（綠點）')
 

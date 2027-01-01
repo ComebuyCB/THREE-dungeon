@@ -1,6 +1,7 @@
 /** 玩家的數值（體力 = 畫面上顯示的最大值，消耗的快慢在 firstPersonController.js 的 stamina） */
-export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100 }
-const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）
+export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100, knock: 0.4 } // knock = 打到對方時，對方往後退幾公尺（看攻擊的人，跟對方是誰無關）
+export const KNOCK_DECAY = 8 // 擊退：每秒慢下來的快慢（一開始的速度 = 退的距離 × 這個）
+const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）；玩家揮一下的時間（itemManager.js 的 SWING）比這個長一點，連續打隊友每一下都算
 const DOWN = { time: 60, rises: 1, health: 0.3, safe: 5 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷
 const REST = { healed: 0.5, down: 0.1 } // 到下一層時：站著的回復幾成；倒著爬過去的只有幾成
 

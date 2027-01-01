@@ -54,7 +54,7 @@ export function poolParts(rng, hasWater) {
   return { parts, circles: [{ x: 0, z: 0, r: 0.56, top: 0.5 }], focus: V(0, 0.5, 0) }
 }
 
-/** 書台桌：厚木桌，中間斜架上是打開的魔法書（發光的文字），兩側各一個放瓶子的圓盤 */
+/** 書台桌：厚木桌，中間一個放書的斜架（書是物件，questManager.js 放上去的華麗書本），兩側各一個放瓶子的圓盤 */
 export function lecternParts(rng) {
   const parts = []
   const wood = g => parts.push(['timber', g, true])
@@ -76,35 +76,10 @@ export function lecternParts(rng) {
     iron(new THREE.CylinderGeometry(0.098, 0.098, 0.006, 28).translate(x, TABLE_TOP + 0.003, z), 0.6)
   })
 
-  // 斜架與魔法書：書面朝前上方
+  // 放書的斜架：書面朝前上方
   wood(plank(0.5, 0.03, 0.36, rng).applyMatrix4(makeMatrix(V(0, TABLE_TOP + 0.11, -0.02), { x: 0.55 })))
   wood(plank(0.44, 0.2, 0.05, rng).translate(0, TABLE_TOP + 0.1, -0.13))
-  const pose = makeMatrix(V(0, TABLE_TOP + 0.137, -0.005), { x: 0.55 })
-  const [cover, ...pages] = openBook(0.46, 0.31)
-  parts.push(['dirt', solid(cover, { matrix: pose, color: new THREE.Color(0.75, 0.2, 0.85) }), false])
-  pages.forEach(g => parts.push(['bone', solid(g, { matrix: pose, tone: 1.1 }), false]))
-  // 發光的文字與法陣：另外做（lecternGlow），學會技能之後要熄掉
   return { parts, circles: [-0.5, 0, 0.5].map(x => ({ x, z: 0, r: 0.34, top: TABLE_TOP, isClear: true })), rects: [{ x: 0, z: 0, hw: w / 2, hd: d / 2, top: TABLE_TOP }], focus: V(0, TABLE_TOP + 0.12, 0) }
-}
-
-/**
- * 書台桌上魔法書發光的文字與法陣（書台桌的座標，跟 lecternParts 的書同一個位置）；回傳一個幾何（頂點顏色 = 亮度，配不受光的材質）
- * 跟書台桌分開：questManager.js 自己畫，學會技能之後藏起來
- */
-export function lecternGlow(rng) {
-  const pose = makeMatrix(V(0, TABLE_TOP + 0.137, -0.005), { x: 0.55 })
-  const list = []
-  const glow = g => list.push(solid(g, { matrix: pose, color: new THREE.Color(0.12, 0.42, 1.5) }))
-  for (let r = 0; r < 7; r++) {
-    for (let x = -0.185; x < -0.045; ) {
-      const size = rng.range(0.008, 0.022)
-      glow(new THREE.BoxGeometry(size, 0.002, 0.006).translate(x + size / 2, 0.0515, -0.1 + r * 0.033))
-      x += size + 0.007
-    }
-  }
-  ;[0.055, 0.04].forEach(r => glow(new THREE.TorusGeometry(r, 0.0022, 4, 28).rotateX(Math.PI / 2).translate(0.112, 0.052, 0)))
-  for (let k = 0; k < 3; k++) glow(new THREE.BoxGeometry(0.076, 0.002, 0.003).rotateY((k / 3) * Math.PI).translate(0.112, 0.052, 0))
-  return list
 }
 
 /** 往上的樓梯（原點在最下面一階的前緣、+z = 往上走的方向）與最上面的平台；length 長、rise 高、landing = 平台多長 */

@@ -1,4 +1,7 @@
 import * as THREE from 'three'
+import { KNOCK_DECAY } from './vitals.js'
+
+const HURT = { time: 0.45, amount: 0.045, nod: 0.3, beats: 2 } // 被打到：反應幾秒、鏡頭上下搖幾公尺、每搖 1 公尺點頭多少（弧度）、搖幾下
 
 /**
  * FirstPersonController：第一人稱走路、跳躍
@@ -9,6 +12,7 @@ import * as THREE from 'three'
  * - 碰撞只算水平面：玩家是半徑 radius 的圓，跟方框（牆）、圓（擺設）推開
  * - 石頭（有 dome 的圓）頂端比腳高不到 stepHeight 就不擋，直接走上去；太高的才會被擋住
  * - 活的東西（getBodies：史萊姆）會擋路，走過去會慢慢把牠推開；倒地（setDown）= 只能很慢地爬，不能跑、跳、站起來
+ * - 被打到（hit）：往攻擊的反方向退一小段（撞到牆就停住）、鏡頭上下搖兩下
  * - 走路時鏡頭微微上下晃、左右擺（重心在兩腳之間移動），往哪邊擺就稍微往哪邊歪
  */
 export class FirstPersonController {
@@ -20,6 +24,7 @@ export class FirstPersonController {
       getBodies: null, // () → 推得動的東西 [{ x, z, r, top, push(nx, nz, distance) → 真的推動了多遠 }]
       onLockChange: null, // (isLocked) → 滑鼠鎖定 / 解除
       onStep: null, // ({ mode }) → 踩一步，mode = 'walk' | 'run' | 'crouch'（倒地爬行沒有；鏡頭晃動每個週期一次、在最低點；腳步聲用）
+      onLand: null, // () → 跳起來（或掉下去）落地
       onCrouchChange: null, // (isCrouch) → 蹲下 / 站起來
       eyeHeight: 1.65, // 眼睛高度（公尺）
       radius: 0.3, // 身體半徑（公尺）
@@ -88,6 +93,8 @@ export class FirstPersonController {
     this.riseSpeed = 0 // 在空中往上的速度（公尺 / 秒）
     this.isJumpQueued = false // 按了跳躍，下一個畫面起跳（按很短也不會漏掉）
     this._passed = new Set() // 爬上去過的石頭、擺設：離開之前不當成牆，走下來才不會突然被彈開
+    this.hurt = null // 被打到的反應 { time, x, z }：過了幾秒、往哪個方向退（人物的動作也用這個，見 flinchOf）
+    this.knock = null // 正在被擊退 { x, z, speed }
     this.eye = this.eyeHeight // 目前的眼睛高度（蹲下 / 站起來時平滑過去）
     this._move = new THREE.Vector3()
     this._mouse = { recent: 0, time: 0, held: null } // 最近的滑鼠移動量（像素）、上次移動的時間、被擋下的那一次
@@ -159,6 +166,14 @@ export class FirstPersonController {
     this.onCrouchChange?.(isCrouch)
   }
 
+  /** 被打到：往 (x, z) 的方向退 distance 公尺（攻擊的人決定；0 = 只搖一下、不退，例如被丟的東西打到），鏡頭搖一下；剛好重疊、沒有方向 = 往背後退 */
+  hit(distance, x, z) {
+    const d = Math.hypot(x, z)
+    const [nx, nz] = d > 1e-3 ? [x / d, z / d] : [Math.sin(this.yaw), Math.cos(this.yaw)]
+    this.hurt = { time: 0, x: nx, z: nz }
+    if (distance) this.knock = { x: nx, z: nz, speed: distance * KNOCK_DECAY }
+  }
+
   /** 倒地（只能爬行，姿勢當成蹲著）/ 爬起來 */
   setDown(isDown) {
     if (this.isDown === isDown) return
@@ -174,6 +189,7 @@ export class FirstPersonController {
   setNoclip(isOn) {
     if (isOn === this.isNoclip) return
     this.isNoclip = isOn
+    this.hurt = this.knock = null
     if (isOn) {
       this._ground = this.position.clone()
       this.position.y += this.eye
@@ -190,6 +206,7 @@ export class FirstPersonController {
   /** 直接放到 (x, z)，面向 yaw */
   setPose(x, z, yaw = this.yaw, pitch = 0) {
     this.isNoclip = false
+    this.hurt = this.knock = null
     this.position.set(x, 0, z)
     this.velocity.set(0, 0, 0)
     this.isAirborne = false
@@ -249,10 +266,12 @@ export class FirstPersonController {
 
     const before = this.position.clone()
     this.position.addScaledVector(this.velocity, delta)
+    const isKnocked = this._react(delta)
     this._pushBodies(delta)
     this._collide(delta)
     this._followGround(delta)
-    const moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
+    let moved = Math.hypot(this.position.x - before.x, this.position.z - before.z)
+    if (isKnocked) moved = Math.min(moved, this.velocity.length() * delta) // 被打退的不算自己走的，不踩腳步
     // 步伐節奏：每種狀態「全速時每秒幾步」換算成「每公尺幾步」，再乘上實際移動的距離
     // 走路 ↔ 跑步之間（加速、減速）用速度內插，節奏平順變化
     const runFactor = THREE.MathUtils.clamp((this.velocity.length() - this.walkSpeed) / Math.max(0.01, this.runSpeed - this.walkSpeed), 0, 1)
@@ -274,6 +293,20 @@ export class FirstPersonController {
   }
 
   // internal
+
+  /** 被打到之後：往後退，越來越慢；回傳是不是正在退 */
+  _react(delta) {
+    if (this.hurt && (this.hurt.time += delta) >= HURT.time) this.hurt = null
+    const { knock } = this
+    if (!knock) return false
+    const slow = Math.exp(-KNOCK_DECAY * delta)
+    const step = this.isFrozen ? 0 : (knock.speed * (1 - slow)) / KNOCK_DECAY
+    this.position.x += knock.x * step
+    this.position.z += knock.z * step
+    knock.speed *= slow
+    if (knock.speed < 0.05) this.knock = null
+    return true
+  }
 
   /** 自由視角：position 就是眼睛的位置 */
   _noclip(delta) {
@@ -334,6 +367,7 @@ export class FirstPersonController {
     this.eye -= Math.min(0.16, -this.riseSpeed * 0.025)
     if (ground - p.y < 0.2) p.y = ground // 落在石頭邊上（差比較多）就平順地升上去
     this._step()
+    this.onLand?.()
   }
 
   _step() {
@@ -368,6 +402,13 @@ export class FirstPersonController {
     const sway = Math.cos(this.bobPhase / 2 - Math.PI * 0.75) * this.bob.sway * bobWeight
     this.camera.position.set(this.position.x + Math.cos(this.yaw) * sway, this.position.y + this.eye + bob, this.position.z - Math.sin(this.yaw) * sway)
     this.camera.rotation.set(this.pitch, this.yaw, -sway * this.bob.roll)
+    if (this.hurt) {
+      // 被打到：先往下沉、再彈回來，越來越小
+      const t = this.hurt.time / HURT.time
+      const shake = -Math.sin(t * Math.PI * 2 * HURT.beats) * (1 - t) ** 2 * HURT.amount
+      this.camera.position.y += shake
+      this.camera.rotation.x += shake * HURT.nod
+    }
     if (this._crawlWeight < 0.001) return
     // 爬行：伸手時身體往後縮、低頭，拉的時候往前衝、抬頭；左右手輪流，身體跟著歪
     const { surge, nod, roll } = this.crawl
@@ -504,6 +545,12 @@ export class FirstPersonController {
       })
     }
   }
+}
+
+/** 被打到的動作做到多少（0 ~ 1）：很快彎下去、慢慢回來；hurt = { time }，null = 0 */
+export function flinchOf(hurt) {
+  const t = hurt ? hurt.time / HURT.time : 1
+  return t < 0.2 ? Math.sin((t / 0.2) * (Math.PI / 2)) : 1 - THREE.MathUtils.smoothstep(t, 0.2, 1)
 }
 
 /**

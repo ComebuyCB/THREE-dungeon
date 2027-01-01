@@ -10,7 +10,7 @@ const KEYS = {
 }
 
 /** 正在做的時候怎麼取消（key = 開始時的按鍵）：按一下切換的 = 同一個鍵再按一次；要一直按住的 = 放開；蓄力投擲 = 按右鍵 */
-const cancelOf = key => key === '長按右鍵' ? { key: '右鍵', name: '放開取消' } : { key: key === '長按左鍵' ? '右鍵' : key, name: '取消' }
+const cancelOf = key => key === '長按右鍵' ? { key: '右鍵', name: '放開取消' } : { key: key === '長按中鍵' ? '右鍵' : key, name: '取消' }
 
 /**
  * ActionPrompt：準心周圍的提示（平常在準心下面置中；讀條時圓圈右邊 = 正在做的事，下面 = 怎麼取消）

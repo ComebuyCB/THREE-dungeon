@@ -3,7 +3,7 @@ import { Saves, isSame, SLOT_COUNT, LAST } from '../saves.js'
 /**
  * SaveWindow：存檔視窗，兩種用法：
  * - 讀取（標題的「讀取存檔」）：上次進度 + 5 格手動存檔；從某一個開始玩、刪除、下載成檔案、從檔案匯入（換裝置用）
- *   點一列 = 選來下載（picked）；「選擇」要按兩次：第二次變成金色的「繼續遊戲」，按下就開始；從多人遊戲打開的 = 「確定選擇」，回到房間
+ *   點一列 = 選中（picked），下面的「開始遊戲」才能按；從多人遊戲打開的 = 「選擇存檔」，回到房間
  * - 存檔（isKeeping，過關結算的「存檔」）：把上次進度存進 5 格的其中一格，已經有東西的要按兩次
  */
 export class SaveWindow {
@@ -14,6 +14,7 @@ export class SaveWindow {
       isRoom: () => false, // 是不是從多人遊戲的房間打開的
       onSelect: null, // (save) → 標題換成這一個（房間裡選的）
       onStart: null, // (save, button) → 從這個存檔開始玩；button = 按下的按鈕
+      startEl: '.js-saves-start',
       screenEl: '#startScreen', // 整個選單
       titleEl: '#savesTitle',
       openEl: '.js-saves-open',
@@ -38,6 +39,7 @@ export class SaveWindow {
     this.title = document.querySelector(def.titleEl)
     this.list = document.querySelector(def.listEl)
     this.note = document.querySelector(def.noteEl)
+    this.start = document.querySelector(def.startEl)
     this.download = document.querySelector(def.downloadEl)
     this.import = document.querySelector(def.importEl)
     this.file = document.querySelector(def.fileEl)
@@ -45,8 +47,8 @@ export class SaveWindow {
     // 4. setup runtime state
     this.isOpen = false
     this.isKeeping = false // 存檔（不是讀取）
-    this.picked = '' // 選來下載的（LAST 或第幾格，文字）
-    this.asking = '' // 選中的那一列按了一次哪個按鈕（select、keep、remove）：再按一次才算
+    this.picked = '' // 選中的（LAST 或第幾格，文字）
+    this.asking = '' // 選中的那一列按了一次哪個按鈕（keep、remove）：再按一次才算
 
     // 5. init
     this.init()
@@ -59,6 +61,7 @@ export class SaveWindow {
   bindEvents() {
     document.querySelector(this.openEl).addEventListener('click', () => this.toggle(true))
     document.querySelector(this.closeEl).addEventListener('click', () => this.toggle(false))
+    this.start.addEventListener('click', () => this._start())
     this.download.addEventListener('click', () => this._download())
     this.import.addEventListener('click', () => this.file.click())
     this.file.addEventListener('change', () => this._import())
@@ -81,12 +84,17 @@ export class SaveWindow {
     this.title.textContent = isKeeping ? '存檔' : '讀取存檔'
     this.download.hidden = isKeeping
     this.import.hidden = isKeeping
+    this.start.hidden = isKeeping
     this._write('')
     this.render()
   }
 
   render() {
-    this.download.disabled = !this.saves.get(this.picked)
+    const save = this.saves.get(this.picked)
+    const isSet = this.isRoom() && !!save && isSame(save, this.getCurrent()) // 房間已經是這一個
+    this.download.disabled = !save
+    this.start.disabled = !this.saves.canPlay(save) || isSet || this.asking === 'remove' // 正在確認刪除：先不能開始
+    this.start.textContent = !this.isRoom() ? '開始遊戲' : isSet ? '已選擇' : '選擇存檔'
     const slots = [...Array(SLOT_COUNT).keys()].map(k => this._row(String(k), `存檔 ${k + 1}`))
     this.list.replaceChildren(...(this.isKeeping ? slots : [this._row(LAST, '上次進度'), ...slots]))
   }
@@ -104,7 +112,7 @@ export class SaveWindow {
     pick.disabled = this.isKeeping || !save
     pick.setAttribute('aria-pressed', isPicked)
     pick.append(create('span', 'index_saves-name', name))
-    if (save) pick.append(create('span', 'index_saves-floor', save.isDone ? '已通關' : `第 ${save.floor} 層`), create('span', 'index_saves-info', `種子碼 ${save.seed}`), create('span', 'index_saves-info', formatTime(save.time)))
+    if (save) pick.append(create('span', 'index_saves-info', formatTime(save.time)), create('span', 'index_saves-floor', save.isDone ? '已通關' : `第 ${save.floor} 層`), create('span', 'index_saves-info', `種子碼 ${save.seed}`))
     else pick.append(create('span', 'index_saves-empty', '空'))
     row.append(pick)
     if (this.isKeeping) {
@@ -112,15 +120,7 @@ export class SaveWindow {
       const keep = createButton('keep', `index_start-sub${asking === 'keep' ? ' is_sure' : ''}`, isKept ? '已存檔' : asking === 'keep' ? '確定覆蓋' : '存檔')
       keep.disabled = isKept
       row.append(keep)
-    } else if (save) {
-      const isRoom = this.isRoom()
-      const isSet = isRoom && isSame(save, this.getCurrent()) // 房間已經是這一個
-      const isSure = asking === 'select'
-      const select = createButton('select', `index_start-sub${isSure ? ' is_sure' : ''}`, isSet ? '已選擇' : !isSure ? '選擇' : isRoom ? '確定選擇' : '繼續遊戲')
-      select.disabled = isSet || !this.saves.canPlay(save)
-      row.append(select)
-      if (key !== LAST) row.append(createButton('remove', 'index_start-sub is_remove', asking === 'remove' ? '確定刪除' : '刪除'))
-    }
+    } else if (save && key !== LAST) row.append(createButton('remove', 'index_start-sub is_remove', asking === 'remove' ? '確定刪除' : '刪除'))
     return row
   }
 
@@ -130,11 +130,14 @@ export class SaveWindow {
     const action = button?.dataset.action ?? 'pick'
     if (action === 'pick' && (this.isKeeping || !save)) return
     const isSure = action !== 'pick' && ((this.picked === key && this.asking === action) || (action === 'keep' && !save)) // 存進空的格子：不用再問
-    if (isSure && action === 'select') return this._select(save, button)
     this.picked = key
     this.asking = isSure || action === 'pick' ? '' : action
-    this._write(this.asking === 'select' && !this.isRoom() && this.saves.willLose(save) ? '繼續之後，「上次進度」會換成這一個' : '')
-    if (isSure && action === 'remove') this.saves.remove(key)
+    if (action === 'pick' && save.isDone) this._write('這個存檔已經通關')
+    else this._write(...(action === 'pick' && !this.isRoom() && this.saves.willLose(save) ? ['即將覆蓋上次進度', true] : ['']))
+    if (isSure && action === 'remove') {
+      this.saves.remove(key)
+      this.picked = ''
+    }
     if (isSure && action === 'keep') {
       this.saves.keep(key)
       this._write(`已存到「存檔 ${Number(key) + 1}」`)
@@ -143,8 +146,11 @@ export class SaveWindow {
     this.list.querySelector(`[data-key="${key}"] [data-action="${action}"]`)?.focus() // 整個清單重畫了
   }
 
-  _select(save, button) {
-    if (!this.isRoom()) return this.onStart(save, button) // 這一頁留著跟著退場，進去之後才關
+  /** 用選中的存檔開始；房間裡 = 選好，回到房間 */
+  _start() {
+    const save = this.saves.get(this.picked)
+    if (!this.saves.canPlay(save)) return
+    if (!this.isRoom()) return this.onStart(save, this.start) // 這一頁留著跟著退場，進去之後才關
     this.onSelect(save)
     this.toggle(false)
   }
@@ -175,8 +181,9 @@ export class SaveWindow {
     this.render()
   }
 
-  _write(text) {
+  _write(text, isWarn = false) {
     this.note.textContent = text
+    this.note.classList.toggle('is_warn', isWarn)
   }
 }
 

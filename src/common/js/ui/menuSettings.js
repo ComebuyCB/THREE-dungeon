@@ -75,7 +75,12 @@ export class MenuSettings {
     // 種子碼：填好（按 Enter、點別的地方）就換；只能填數字（程式改過內容，瀏覽器就不一定發出 change，所以用 blur）
     this.seedInputs.forEach(input => {
       input.addEventListener('input', () => (input.value = input.value.replace(/\D/g, '')))
-      input.addEventListener('click', () => input.select()) // 直接打就換掉原本的
+      // 直接打就換掉原本的；不用 click：已經全選時再點，瀏覽器在 click 之後會取消選取，滿 9 碼就打不進去
+      input.addEventListener('mousedown', e => {
+        e.preventDefault()
+        input.focus()
+        input.select()
+      })
       input.addEventListener('blur', () => this._setSeed(Number(input.value)))
       input.addEventListener('keydown', e => e.key === 'Enter' && input.blur())
     })

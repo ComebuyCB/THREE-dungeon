@@ -4,6 +4,11 @@ let RAPIER = null // Physics.load() 才下載：標題畫面用不到
 
 const STEP = 1 / 60
 const SHIFT = new THREE.Vector3()
+const UP = new THREE.Vector3(0, 1, 0)
+/** 碰撞分組（前 16 位 = 自己是哪一組，後 16 位 = 會碰到哪幾組）：其他玩家只碰得到飛行中的物件，走過地上的東西不會撞開 */
+const GROUPS = { item: 0x0001ffff, flying: 0x0005ffff, person: 0x00020004 }
+const PERSON = { r: 0.27, head: 0.15, lie: 1.5 } // 其他玩家的形狀（圓柱：頭頂是平的，丟到頭才會彈開，不會沿著圓頂滑過去）：半徑、頭頂比眼睛高多少、倒地時多長（公尺）
+const LAND_SPEED = 1 // 飛行中的物件慢到這個速度（公尺 / 秒）以下 = 不算在飛了
 /** 材質名稱（textures.js）→ 打到時的聲音種類（itemSounds.js 的 hit）；沒列出的都是石頭 */
 const SURFACES = { timber: 'wood', bone: 'wood', iron: 'metal', steel: 'metal', gold: 'metal', dirt: 'soft' }
 export const surfaceOf = material => SURFACES[material] ?? 'stone'
@@ -13,12 +18,14 @@ export const surfaceOf = material => SURFACES[material] ?? 'stone'
  * - 地板、牆的每一塊石頭都是獨立的方塊，大石頭、墓碑、木頭擺設是凸包，所以東西真的會卡在石縫、滾到桌腳邊
  * - 固定的形狀很多，只在物件靠近某個圖塊時才建立那個圖塊的（ensure），太久沒用到的會丟掉
  * - 圖塊的形狀丟掉時，上面靜止的物件一起凍結（_freeze），建回來才解除；不然它們會醒來、往下掉、撞到建回來的地板
+ * - 其他玩家（多人）是跟著他們移動的圓柱（movePeople）：丟出去、打飛的東西會撞到人彈開
  * - 摩擦力與滾動阻力都偏大：掉到地上滾一小段就停
  */
 export class Physics {
   constructor(options) {
     const def = {
       dungeon: null, // DungeonBuilder
+      onPerson: null, // (id, speed, { x, z }) → 飛行中的物件打到其他玩家（movePeople 的 id）：speed 同 onImpact，(x, z) = 從物件往那個人的方向
       onImpact: null, // (body, speed, surface) → 物件撞到東西：speed = 這一下速度改變多少（公尺 / 秒），surface = 撞到什麼（stone、wood、metal、soft）
       minImpact: 0.7, // 比這個輕的不算撞到（滾動、慢慢停下來時一直碰地）
       minSpeed: 0.9, // 撞到之前至少要這麼快（公尺 / 秒）：幾乎不動的東西被石板推一下不算
@@ -50,6 +57,7 @@ export class Physics {
     this.world.timestep = STEP
     this.statics = new Map() // 圖塊編號 → 固定形狀（collider[]）
     this.bodies = new Set() // 會動的物件
+    this.people = new Map() // 其他玩家：編號 → { body, collider }
     this.surfaces = new Map() // collider.handle → 不是石頭的種類（surfaceOf）；沒有 = 石頭
     this.building = null // 建到一半的圖塊：{ n, list, steps }
     this.wanted = new Map() // 等著慢慢建的圖塊：編號 → cell
@@ -77,22 +85,6 @@ export class Physics {
     this.statics.forEach(list => this._removeColliders(list))
     this.statics.clear()
     this.usedAt.clear()
-    this.isQueryDirty = true
-  }
-
-  /** 圖塊 n 剛產生好（之前是空的）：如果已經建過空的形狀就丟掉，下次用到再建 */
-  dropTile(n) {
-    this.wanted.delete(n)
-    if (this.building?.n === n) {
-      this._removeColliders(this.building.list)
-      this.building = null
-    }
-    const list = this.statics.get(n)
-    if (!list) return
-    this._freeze(n)
-    this._removeColliders(list)
-    this.statics.delete(n)
-    this.usedAt.delete(n)
     this.isQueryDirty = true
   }
 
@@ -151,7 +143,7 @@ export class Physics {
       .setAngularDamping(this.angularDamping)
       .setCcdEnabled(true) // 小東西掉得快也不會穿過地板
     const body = this.world.createRigidBody(desc)
-    shapes.forEach(shape => this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution), body))
+    shapes.forEach(shape => this.world.createCollider(shape.setFriction(this.friction).setRestitution(this.restitution).setCollisionGroups(GROUPS.item), body))
     this.bodies.add(body)
     this.isQueryDirty = true
     return body
@@ -163,6 +155,44 @@ export class Physics {
     this.isQueryDirty = true
   }
 
+  /** 飛行中（丟出去、打飛的）：撞得到其他玩家；慢下來就自己取消 */
+  setFlying(body, isFlying) {
+    body.isFlying = isFlying
+    for (let k = 0; k < body.numColliders(); k++) body.collider(k).setCollisionGroups(isFlying ? GROUPS.flying : GROUPS.item)
+  }
+
+  /** 每個畫面：其他玩家現在的位置 [{ id, x, y（腳底）, z, yaw, eye, isDown }]；不在裡面的拿掉 */
+  movePeople(list) {
+    this.people.forEach(({ body }, id) => {
+      if (list.some(person => person.id === id)) return
+      this.world.removeRigidBody(body)
+      this.people.delete(id)
+      this.isQueryDirty = true
+    })
+    list.forEach(({ id, x, y, z, yaw, eye, isDown }) => {
+      if (!this.people.has(id)) {
+        const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(x, y, z))
+        const collider = this.world.createCollider(RAPIER.ColliderDesc.cylinder(0.5, PERSON.r).setFriction(0.6).setRestitution(0.2).setCollisionGroups(GROUPS.person), body)
+        this.surfaces.set(collider.handle, 'soft')
+        this.people.set(id, { body, collider })
+      }
+      const person = this.people.get(id)
+      const { body, collider } = person
+      const half = (isDown ? PERSON.lie : eye + PERSON.head) / 2
+      if (person.half !== half) collider.setHalfHeight(half)
+      person.half = half
+      // 站著：直的，腳底在 y；倒地：橫的，頭在 (x, z)，身體往後
+      const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)]
+      const at = isDown ? { x: x + sin * (half - PERSON.r), y: y + PERSON.r, z: z + cos * (half - PERSON.r) } : { x, y: y + half, z }
+      const turn = isDown ? new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(sin, 0, cos)) : new THREE.Quaternion()
+      const from = body.translation()
+      const isJump = !this.isMoving || Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z) > 0.4
+      // 有東西在動時照速度移過去（走過來撞到會推開）；沒在算的時候、一次跳很遠的直接放過去，不然會變成超快的一撞
+      body[isJump ? 'setTranslation' : 'setNextKinematicTranslation'](at, false)
+      body[isJump ? 'setRotation' : 'setNextKinematicRotation'](turn, false)
+    })
+  }
+
   /** 推動、打飛一個物件：凍結中的先解除 */
   push(body, velocity) {
     const p = body.translation()
@@ -171,20 +201,50 @@ export class Physics {
     body.setLinvel(velocity, true)
   }
 
-  /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀的距離；沒碰到 = max */
-  distance(origin, direction, max) {
-    return this.hit(origin, direction, max)?.distance ?? max
+  /** 從 origin 往 direction（單位向量）最遠 max 公尺，碰到固定形狀（isPeople = 其他玩家也算）的距離；沒碰到 = max */
+  distance(origin, direction, max, isPeople = false) {
+    return this.hit(origin, direction, max, isPeople)?.distance ?? max
   }
 
-  /** 同 distance，但回傳 { distance, surface }：surface = 打到什麼（stone、wood、metal、soft）；沒碰到 = null */
-  hit(origin, direction, max) {
+  /** 同 distance，但回傳 { distance, surface, isPerson }：surface = 打到什麼（stone、wood、metal、soft）；沒碰到 = null */
+  hit(origin, direction, max, isPeople = false) {
     this.ensure(origin.x, origin.z)
+    if (isPeople && this.people.size) this.isQueryDirty = true // 他們一直在動，要用到時才更新
     if (this.isQueryDirty) {
       this.world.updateSceneQueries()
       this.isQueryDirty = false
     }
-    const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, RAPIER.QueryFilterFlags.ONLY_FIXED)
-    return hit && { distance: hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone' }
+    const hit = this.world.castRay(new RAPIER.Ray(origin, direction), max, true, isPeople ? RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC : RAPIER.QueryFilterFlags.ONLY_FIXED)
+    return hit && { distance: hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone', isPerson: !!hit.collider.parent()?.isKinematic() }
+  }
+
+  /**
+   * from 到 to 這條線有沒有被固定形狀（牆、擺設）擋住：true = 沒有；地上的物件、其他玩家不算
+   * 沿路有圖塊還沒有形狀 = undefined：排進去慢慢建（prepare），下次再看
+   */
+  isClear(from, to) {
+    const part = 6
+    const direction = { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z }
+    const max = Math.hypot(direction.x, direction.y, direction.z)
+    if (max < 1e-3) return true
+    Object.keys(direction).forEach(k => (direction[k] /= max))
+    for (let at = 0; at < max; at += part) {
+      const start = { x: from.x + direction.x * at, y: from.y + direction.y * at, z: from.z + direction.z * at }
+      const far = Math.min(part, max - at)
+      const cells = new Set([...this._cellsAt(start.x, start.z, 0.1), ...this._cellsAt(start.x + direction.x * far, start.z + direction.z * far, 0.1)])
+      const missing = [...cells].filter(cell => !this.statics.has(cell.n))
+      if (missing.length) {
+        missing.filter(cell => this.dungeon.isBuilt(cell)).forEach(cell => this.wanted.set(cell.n, cell))
+        return undefined
+      }
+      cells.forEach(cell => this.usedAt.set(cell.n, performance.now() / 1000)) // 還在用：不要丟掉
+      if (this.isQueryDirty) {
+        this.world.updateSceneQueries()
+        this.isQueryDirty = false
+      }
+      if (this.world.castRay(new RAPIER.Ray(start, direction), far, true, RAPIER.QueryFilterFlags.ONLY_FIXED)) return false
+    }
+    return true
   }
 
   /**
@@ -206,7 +266,7 @@ export class Physics {
         this.world.updateSceneQueries()
         this.isQueryDirty = false
       }
-      const hit = this.world.castRay(new RAPIER.Ray(start, direction), Math.min(part, max - from), true)
+      const hit = this.world.castRay(new RAPIER.Ray(start, direction), Math.min(part, max - from), true, RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC)
       if (!hit) continue
       const body = hit.collider.parent()
       return { distance: from + hit.timeOfImpact, surface: this.surfaces.get(hit.collider.handle) ?? 'stone', body: this.bodies.has(body) ? body : null }
@@ -218,6 +278,7 @@ export class Physics {
   update(delta, bodies) {
     this._thaw()
     const awake = bodies.filter(body => body.isEnabled() && !body.isSleeping())
+    this.isMoving = awake.length > 0
     if (!this.isKeeping) this._prune(Math.max(this.maxTiles, awake.length * 4))
     if (!awake.length) {
       this.time = 0
@@ -252,7 +313,22 @@ export class Physics {
     if (Math.hypot(before.x, before.y, before.z) < this.minSpeed) return
     const v = body.linvel()
     const speed = Math.hypot(v.x - before.x, v.y - before.y + this.gravity * STEP, v.z - before.z)
+    const person = body.isFlying && speed >= this.minImpact ? this._personAt(body) : null
+    if (person !== null) {
+      const [at, from] = [this.people.get(person).body.translation(), body.translation()]
+      this.onPerson?.(person, speed, { x: at.x - from.x, z: at.z - from.z })
+    }
     if (speed >= this.minImpact) this.onImpact?.(body, speed, this._touching(body))
+  }
+
+  /** 物件正碰到哪一個玩家；沒有 = null */
+  _personAt(body) {
+    for (const [id, { collider }] of this.people) {
+      let isHit = false
+      for (let k = 0; k < body.numColliders(); k++) this.world.contactPair(body.collider(k), collider, manifold => (isHit ||= manifold.numContacts() > 0))
+      if (isHit) return id
+    }
+    return null
   }
 
   /** 物件碰到的固定形狀是什麼（stone、wood、metal、soft）；沒有碰到（撞到別的物件）= stone */
@@ -271,6 +347,7 @@ export class Physics {
     const v = body.linvel()
     body.awakeTime = (body.awakeTime ?? 0) + STEP
     // 超過 4 秒還在滾（少數情況會在斜石板上繞圈）：門檻放寬
+    if (body.isFlying && Math.hypot(v.x, v.y, v.z) < LAND_SPEED) this.setFlying(body, false)
     const isSlow = Math.hypot(v.x, v.y, v.z) < this.restSpeed * (body.awakeTime > 4 ? 4 : 1)
     body.userData = isSlow ? (body.userData ?? 0) + STEP : 0
     if (body.userData < this.restTime) return

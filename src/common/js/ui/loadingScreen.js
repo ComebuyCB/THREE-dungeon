@@ -1,5 +1,5 @@
 /**
- * LoadingScreen：載入畫面。剛開啟頁面（is_opening）= 「地下城」與進度條；之後（按開始、教學、換畫質）= 正中央轉圈、正在載入什麼、幾 %
+ * LoadingScreen：載入畫面。剛開啟頁面（is_opening）= 「地下城」與進度條；之後（按開始、教學、換畫質）= 正中央轉圈、幾 %，下面列出每一項工作做到哪裡（step）
  * HTML 一開始就顯示，所以 three.js 還在下載時也看得到
  */
 export class LoadingScreen {
@@ -8,6 +8,7 @@ export class LoadingScreen {
       el: '#loading',
       barEl: '.js-loading-bar',
       textEl: '.js-loading-text',
+      listEl: '.js-loading-list',
     }
 
     // 1. merge options
@@ -19,16 +20,26 @@ export class LoadingScreen {
     this.el = document.querySelector(def.el)
     this.barEl = this.el.querySelector(def.barEl)
     this.textEl = this.el.querySelector(def.textEl)
+    this.listEl = this.el.querySelector(def.listEl)
 
     // 4. setup runtime state
-    this.from = 0 // 進度從哪裡開始算（分兩段載入：第二段的 0 ~ 1 = from ~ 1）
+    this.tasks = new Map() // 要做的事：名稱 → { weight, ratio, row, noteEl }
   }
 
   // public
 
-  /** 顯示，進度從 0 開始；isOver = 透明的，後面的畫面看得到（走進來的動畫）；回傳的 Promise 在畫面真的出現後完成 */
-  show(text, isOver = false) {
-    this.from = 0
+  /**
+   * 顯示，進度從 0 開始；isOver = 透明的，後面的畫面看得到（停在門前）；回傳的 Promise 在畫面真的出現後完成
+   * tasks = 要做的事 [名稱, [畫面上的字, 佔進度多少]][]：一項一項列出來，用 step 更新；沒有 = 用 set
+   */
+  show(text, isOver = false, tasks = []) {
+    this.tasks = new Map(tasks.map(([id, [name, weight]]) => {
+      const row = document.createElement('li')
+      const noteEl = document.createElement('span')
+      row.append(name, noteEl)
+      return [id, { weight, ratio: 0, row, noteEl }]
+    }))
+    this.listEl.replaceChildren(...[...this.tasks.values()].map(({ row }) => row))
     if (isOver) this.el.classList.remove('is_opening')
     this.el.classList.toggle('is_over', isOver)
     this.el.classList.remove('is_hide')
@@ -41,11 +52,24 @@ export class LoadingScreen {
 
   /** 進度 0 ~ 1；text 不給 = 維持原本的文字 */
   set(ratio, text) {
-    const percent = Math.round(Math.min(1, Math.max(0, this.from + ratio * (1 - this.from))) * 100)
+    const percent = Math.round(Math.min(1, Math.max(0, ratio)) * 100)
     this.barEl.style.transform = `scaleX(${percent / 100})`
     this.el.setAttribute('aria-valuenow', percent)
     if (text) this.text = text
     this.textEl.textContent = `${this.text} ${percent}%`
+  }
+
+  /** 一項工作做了多少（0 ~ 1，只會往前）；note = 顯示什麼（沒有 = 幾 %）；沒有列出來的不理 */
+  step(id, ratio, note) {
+    const task = this.tasks.get(id)
+    if (!task || ratio < task.ratio) return
+    task.ratio = ratio
+    task.noteEl.textContent = ratio >= 1 ? '完成' : ratio > 0 ? note ?? `${Math.round(ratio * 100)}%` : ''
+    task.row.classList.toggle('is_on', ratio > 0)
+    task.row.classList.toggle('is_done', ratio >= 1)
+    const all = [...this.tasks.values()]
+    const sum = pick => all.reduce((total, t) => total + pick(t), 0)
+    this.set(sum(t => t.weight * t.ratio) / sum(t => t.weight))
   }
 
   /** 剛開啟頁面載入完：「地下城」往上移到選單標題（titleEl）的位置，進度條淡掉；移好才完成 */

@@ -4,7 +4,7 @@ import { ItemManager } from '../items/itemManager.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { Track, Clock } from './track.js'
 
-export const PLAYER_COLORS = ['#ffd08a', '#8fc6ff', '#9be08a', '#f0a0c8'] // 每個位置（seat）的顏色：名字、小地圖、長袍
+export const PLAYER_COLORS = ['#ffd08a', '#8fc6ff', '#9be08a', '#f0a0c8'] // 每個位置（seat）的顏色：名字、小地圖
 const DELAY = 0.09 // 晚幾秒播放：網路忽快忽慢時才不會一頓一頓
 const HIDE = 0.55 // 跟自己的眼睛太近（公尺）就不畫，不然會看到身體裡面
 
@@ -20,6 +20,7 @@ export class RemotePlayer {
     this.clock = new Clock(DELAY)
     this.state = null // 最後收到的
     this.isHidden = false // 已經逃出去了
+    this.isArriving = false // 還在跑下樓梯：到平地才顯示
     const { player, itemManager } = game
     this.body = { position: new THREE.Vector3(), velocity: new THREE.Vector3(), yaw: 0, pitch: 0, bobPhase: 0, isAirborne: false, isCrouch: false, isDown: false, isNoclip: false, walkSpeed: player.walkSpeed, runSpeed: player.runSpeed, eyeHeight: player.eyeHeight, crouchEyeHeight: player.crouchEyeHeight }
     this.hands = ItemManager.createHands(itemManager)
@@ -28,8 +29,7 @@ export class RemotePlayer {
     this.avatar.isOn = true
     this.avatar.model.visible = false
     this.hands.avatar = this.avatar
-    const color = new THREE.Color(PLAYER_COLORS[seat])
-    ;[this.avatar.materials.robe, this.avatar.materials.cloak].forEach(material => material.color.multiply(color).multiplyScalar(1.3))
+    this.avatar.setSeat(seat)
     this.label = createLabel(name, PLAYER_COLORS[seat])
     this.label.visible = false
     game.scene.add(this.label)
@@ -42,6 +42,7 @@ export class RemotePlayer {
     this.track.push(message.s, message.v)
     this.state = message
     this.isHidden = !!message.x
+    this.isArriving = !!message.e
     const { hands } = this
     this._hold('held', message.h)
     this._hold('offhand', message.o)
@@ -49,8 +50,10 @@ export class RemotePlayer {
     hands.holding = message.c ? { time: message.c } : null
     hands.drinking = message.d ? { time: message.d } : null
     hands.pourTilt = message.u
+    hands.reading = message.r ? hands.held : null
     hands.castLift = this.castHand.lift = message.l
     hands.followTime = message.f
+    this.body.hurt = message.b ? { time: message.b[0], x: message.b[1], z: message.b[2] } : null
   }
 
   update(delta, now, isVisible) {
@@ -62,15 +65,17 @@ export class RemotePlayer {
     body.velocity.set(vx, 0, vz)
     Object.assign(body, { yaw, pitch, bobPhase: phase, isAirborne: !!state.a, isCrouch: !!state.k, isDown: !!state.z })
     // 兩次訊息之間：動作自己往前走
-    ;[hands.swing, hands.holding, hands.drinking].forEach(action => action && (action.time += delta))
+    ;[hands.swing, hands.holding, hands.drinking, body.hurt].forEach(action => action && (action.time += delta))
     if (hands.swing?.time > hands.swing?.length) hands.swing = null
     hands.followTime = Math.max(0, hands.followTime - delta)
     const { position: eye } = this.game.camera
     const isNear = Math.hypot(eye.x - x, eye.z - z) < HIDE && Math.abs(eye.y - y - body.eyeHeight) < 1.2
-    const isShown = !this.isHidden && !isNear && isVisible(x, z)
+    const isShown = !this.isHidden && !this.isArriving && !isNear && isVisible(x, z)
+    hands._updateReading(delta)
     ;['held', 'offhand'].forEach(key => {
       const item = hands[key]
       if (!item) return
+      hands._updateBook(item)
       if (this.isHidden) item.object.removeFromParent()
       hands._followCamera(item, delta)
       hands._updateFire(item) // 看不到人也要有火光（從牆角照過來）
@@ -88,9 +93,14 @@ export class RemotePlayer {
     return body.isDown ? this.game.player.downEyeHeight : body.isCrouch ? body.crouchEyeHeight : body.eyeHeight
   }
 
-  /** 會擋路、打得到：在場、站著（倒地的可以跨過去） */
+  /** 碰得到：在場，而且開始走動了（還站在出發點的，跟大家重疊在一起） */
+  get isPresent() {
+    return !!this.state?.m && !this.isHidden
+  }
+
+  /** 會擋路、打得到：碰得到、站著（倒地的可以跨過去） */
   get isSolid() {
-    return !!this.state && !this.isHidden && !this.body.isDown
+    return this.isPresent && !this.body.isDown
   }
 
   /** 手上燒著的火（聲音用） */

@@ -33,6 +33,7 @@
     <div class="index_loading-ring"></div>
     <div class="index_loading-track"><div class="index_loading-bar js-loading-bar"></div></div>
     <p class="index_loading-text js-loading-text">載入程式</p>
+    <ul class="index_loading-list js-loading-list"></ul>
   </div>
 
   <!-- 開始畫面：剛開啟頁面 = 標題（is_title：第一個按鈕是「單人遊戲」，按了才產生地下城），遊戲中按 Esc = 選單（「繼續」） -->
@@ -40,20 +41,29 @@
     <div class="index_start-box">
       <h1 class="index_start-title">地下城</h1>
       <button class="index_start-btn is_main js-solo" type="button">單人遊戲</button>
-      <button id="startButton" class="index_start-btn is_main" type="button">繼續</button>
-      <div class="index_settings-row index_settings-seed"><label for="seedInput">種子碼</label><input id="seedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off"><button class="index_start-sub js-seed-random" type="button">隨機</button></div>
-      <button class="index_start-btn js-new-run" type="button">從頭開始</button>
+      <div class="index_start-row">
+        <button id="startButton" class="index_start-btn is_main" type="button">繼續</button>
+        <p class="index_start-side index_start-seed js-seed" aria-live="polite"></p>
+      </div>
+      <div class="index_start-row index_start-new">
+        <p class="index_start-warn js-new-warn" aria-live="polite" hidden></p>
+        <button class="index_start-btn js-new-run" type="button">從頭開始</button>
+        <div class="index_start-side index_start-newSeed js-new-seed" hidden>
+          <label for="seedInput">種子碼</label>
+          <input id="seedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off">
+          <button class="index_start-sub js-seed-random" type="button">隨機</button>
+        </div>
+      </div>
       <button class="index_start-btn js-room-open" type="button">多人遊戲</button>
       <hr class="index_start-line">
       <button class="index_start-btn js-saves-open" type="button">讀取存檔</button>
       <button id="tutorialButton" class="index_start-btn" type="button">遊戲教學</button>
       <div class="index_start-setting">
-        <button class="index_start-btn js-settings-open" type="button">設定</button>
+        <button class="index_start-btn js-settings-open" type="button"><svg class="index_start-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7 7 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54a7 7 0 0 0 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.48.48 0 0 0-.12-.61zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>設定</button>
         <p class="index_start-hint js-qualityHint" hidden></p>
       </div>
       <button class="index_start-btn js-to-title" type="button">回到標題</button>
       <button class="index_start-btn js-solo-back" type="button">返回</button>
-      <p class="index_start-seed js-seed" aria-live="polite"></p>
     </div>
 
     <!-- 過關、逃生成功、死亡的結算（main.js 的 showResult） -->
@@ -80,13 +90,14 @@
     <!-- 存檔（ui/saveWindow.js）：標題 = 讀取，過關的結算 = 存檔 -->
     <div class="index_start-box index_saves" role="dialog" aria-labelledby="savesTitle">
       <h2 id="savesTitle" class="index_settings-title">讀取存檔</h2>
+      <div class="index_saves-tools">
+        <button class="index_start-sub js-saves-download" type="button">下載</button>
+        <button class="index_start-sub js-saves-import" type="button">匯入</button>
+      </div>
       <ul class="index_saves-list js-saves-list"></ul>
       <p class="index_saves-note js-saves-note" aria-live="polite"></p>
-      <div class="index_settings-actions">
-        <button class="index_start-sub js-saves-download" type="button">下載存檔</button>
-        <button class="index_start-sub js-saves-import" type="button">匯入</button>
-        <button class="index_start-sub js-saves-close" type="button">返回</button>
-      </div>
+      <button class="index_start-btn is_main js-saves-start" type="button" disabled>開始遊戲</button>
+      <button class="index_start-btn index_back js-saves-close" type="button">返回</button>
       <input class="js-saves-file" type="file" accept=".json,application/json" aria-label="匯入存檔" hidden>
     </div>
 
@@ -105,30 +116,27 @@
         </form>
       </div>
       <div class="index_room-menu js-room-lobby" hidden>
-        <label class="index_room-head"><span class="index_room-label">名字</span><input class="index_room-input is_name js-room-name" type="text" maxlength="10" autocomplete="off" placeholder="玩家"></label>
         <div class="index_room-head">
           <p class="index_room-label">房號</p>
           <p class="index_room-code js-room-code"></p>
           <button class="index_start-sub js-room-copy" type="button">複製</button>
+          <button class="index_tip" type="button" aria-label="說明" aria-describedby="roomTip">i<span id="roomTip" class="index_tip-text" role="tooltip">把房號給朋友，等他們加入</span></button>
         </div>
+        <label class="index_room-head"><span class="index_room-label">名字</span><input class="index_room-input is_name js-room-name" type="text" maxlength="10" autocomplete="off" placeholder="玩家"></label>
         <ul class="index_room-list js-room-list" aria-label="玩家位置"></ul>
-        <div class="index_room-run js-room-run">
-          <span class="js-room-seed"></span>
-          <div class="index_room-seed js-room-seed-row">
-            <label for="roomSeedInput">種子碼</label>
-            <input id="roomSeedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off">
-            <button class="index_start-sub js-seed-random" type="button">隨機</button>
-          </div>
-          <button class="index_start-sub js-room-new" type="button">從頭開始</button>
-          <span class="index_room-line" aria-hidden="true"></span>
-          <button class="index_start-sub js-room-saves" type="button">讀取存檔</button>
-        </div>
+        <p class="index_room-save js-room-save"><span class="js-room-seed"></span><button class="index_room-clear js-room-new" type="button" aria-label="不用這個存檔，從頭開始" title="不用這個存檔，從頭開始">✕</button></p>
       </div>
       <p class="index_saves-note js-room-note" aria-live="polite"></p>
-      <div class="index_settings-actions">
-        <button class="index_start-sub js-room-start" type="button" hidden>開始遊戲</button>
-        <button class="index_start-sub js-room-close" type="button">返回</button>
+      <div class="index_room-start js-room-start-row" hidden>
+        <button class="index_start-btn index_room-load js-room-saves" type="button">讀取存檔</button>
+        <button class="index_start-btn is_main js-room-start" type="button">開始遊戲</button>
+        <div class="index_start-side index_room-seed js-room-seed-row">
+          <label for="roomSeedInput">種子碼</label>
+          <input id="roomSeedInput" class="js-seed-input" type="text" inputmode="numeric" maxlength="9" autocomplete="off">
+          <button class="index_start-sub js-seed-random" type="button">隨機</button>
+        </div>
       </div>
+      <button class="index_start-btn index_back js-room-close" type="button">返回</button>
     </div>
 
     <!-- 是否教學：剛開啟頁面、按「遊戲教學」時顯示 -->
@@ -155,43 +163,47 @@
       <label class="index_settings-row"><span>音量</span><input type="range" data-key="volume" min="0" max="1" step="0.05"><output></output></label>
       <div class="index_settings-actions">
         <button class="index_start-sub js-settings-reset" type="button">恢復預設</button>
-        <button class="index_start-sub js-settings-close" type="button">返回</button>
       </div>
+      <button class="index_start-btn index_back js-settings-close" type="button">返回</button>
       <button class="index_settings-clear js-data-clear" type="button">刪除本機所有儲存資料</button>
     </div>
   </div>
 
+  <!-- 滑鼠圖示：按哪一鍵，那一塊塗滿（跟準心旁邊的提示同一種畫法，actionPrompt.js） -->
+  <svg hidden>
+    <symbol id="mouse-left" viewBox="0 0 16 22"><path d="M8 1.5a6 6 0 0 0-6 6V10h6z" fill="currentColor"/><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6zM2 10h12M8 1.5V10" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="mouse-right" viewBox="0 0 16 22"><path d="M8 1.5a6 6 0 0 1 6 6V10H8z" fill="currentColor"/><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6zM2 10h12M8 1.5V10" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+    <symbol id="mouse-middle" viewBox="0 0 16 22"><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6z" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="6" y="4" width="4" height="7" rx="2" fill="currentColor"/></symbol>
+    <symbol id="mouse-scroll" viewBox="0 0 16 22"><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3.6 10.4 6.6H5.6zM8 13.4 10.4 10.4H5.6z" fill="currentColor"/><path d="M6 8.5h4" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+  </svg>
   <!-- 左下角：操作說明（按 Esc 打開選單時才顯示） -->
   <ul class="index_keys">
     <li class="index_keys-group">移動</li>
-    <li><kbd>W A S D</kbd>移動</li>
-    <li><kbd>Shift</kbd>奔跑（切換，消耗體力）</li>
-    <li><kbd>空白鍵</kbd>跳躍</li>
-    <li><kbd>C</kbd>蹲下慢行（切換）</li>
-    <li class="index_keys-group">手持物品</li>
-    <li><kbd>1 ～ 5</kbd>切換手上的物品（或滾輪）</li>
-    <li><kbd>左鍵</kbd>攻擊（揮擊）</li>
-    <li><kbd>Q</kbd>丟出手上的物品</li>
-    <li><kbd>Q + 左鍵</kbd>按住蓄力，放開左鍵投擲（越久越遠）</li>
-    <li><kbd>按住右鍵</kbd>使用手上的物品：喝藥水、灑聖水、熄滅手上的火把</li>
-    <li><kbd>中鍵</kbd>左右手交換</li>
-    <li class="index_keys-group">互動</li>
-    <li><kbd>E</kbd>拿取、放置、搬起石頭史萊姆</li>
-    <li><kbd>點右鍵</kbd>點燃、熄滅對準的火（再按取消）</li>
-    <li><kbd>E</kbd>對準目標讀條：裝水、開啟（再按中斷）</li>
-    <li><kbd>F</kbd>在牆上、地上刻記號</li>
-    <li><kbd>X</kbd>念咒語：點亮這一區所有的火把（讀過書台桌上的書之後）</li>
-    <li><kbd>V</kbd>切換第一人稱 / 第三人稱（看得到主角）</li>
+    <li><span class="index_keys-icon is_wasd" role="img" aria-label="W A S D"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span>移動</li>
+    <li><span class="index_keys-icon" role="img" aria-label="Shift"><kbd>Shift</kbd></span>奔跑</li>
+    <li><span class="index_keys-icon" role="img" aria-label="空白鍵"><kbd class="is_space"></kbd></span>跳躍</li>
+    <li><span class="index_keys-icon" role="img" aria-label="C"><kbd>C</kbd></span>蹲下</li>
+    <li class="index_keys-group">物品</li>
+    <li><span class="index_keys-icon" role="img" aria-label="1~6 或滾輪"><kbd>1</kbd>-<kbd>6</kbd><svg><use href="#mouse-scroll"/></svg></span>切換</li>
+    <li><span class="index_keys-icon" role="img" aria-label="Q"><kbd>Q</kbd></span>換手</li>
+    <li><span class="index_keys-icon" role="img" aria-label="左鍵"><svg><use href="#mouse-left"/></svg></span>攻擊</li>
+    <li><span class="index_keys-icon" role="img" aria-label="右鍵"><svg><use href="#mouse-right"/></svg></span>使用 / 使用 (長按)</li>
+    <li><span class="index_keys-icon" role="img" aria-label="中鍵"><svg><use href="#mouse-middle"/></svg></span>丟棄 / 投擲 (長按)</li>
+    <li class="index_keys-group">動作</li>
+    <li><span class="index_keys-icon" role="img" aria-label="E"><kbd>E</kbd></span>互動</li>
+    <li><span class="index_keys-icon" role="img" aria-label="F"><kbd>F</kbd></span>標記</li>
+    <li><span class="index_keys-icon" role="img" aria-label="X"><kbd>X</kbd></span>技能</li>
+    <li><span class="index_keys-icon" role="img" aria-label="V"><kbd>V</kbd></span>視角</li>
     <li class="index_keys-group">其他</li>
-    <li><kbd>Tab</kbd>開啟／關閉地圖與背包</li>
-    <li><kbd>Alt</kbd>切換滑鼠（調整右側設定）</li>
+    <li><span class="index_keys-icon" role="img" aria-label="Tab"><kbd>Tab</kbd></span>背包</li>
+    <li><span class="index_keys-icon" role="img" aria-label="Alt"><kbd>Alt</kbd></span>滑鼠</li>
   </ul>
   <!-- 右下角：除錯用的按鍵（按 Esc 打開選單時才顯示） -->
   <ul class="index_keys index_keys-debug">
     <li class="index_keys-group">除錯</li>
-    <li><kbd>I</kbd>顯示／隱藏碰撞線</li>
-    <li><kbd>O</kbd>小地圖：整張地圖／以玩家為中心</li>
-    <li><kbd>P</kbd>自由視角（飛行）</li>
+    <li><span class="index_keys-icon" role="img" aria-label="I"><kbd>I</kbd></span>碰撞線</li>
+    <li><span class="index_keys-icon" role="img" aria-label="O"><kbd>O</kbd></span>全地圖</li>
+    <li><span class="index_keys-icon" role="img" aria-label="P"><kbd>P</kbd></span>飛行</li>
   </ul>
 
   <!-- 教學的指引清單（tutorial.js） -->

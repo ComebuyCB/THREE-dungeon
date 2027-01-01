@@ -114,18 +114,9 @@ export class TorchLights {
     this.lighting.setTorches(fixed, layout)
   }
 
-  /** 遊戲中才產生好的房間：加上那裡的火，從 0 慢慢變大（遠遠看得到的話不會突然亮起來） */
-  addTorches(all) {
-    const list = all.filter(t => t.isLit !== false && !t.isTaken).map(t => this._fixed(t, 0))
-    if (!list.length) return
-    this.torches.push(...list)
-    this.flames.set(this.torches)
-    list.forEach(torch => this.lighting.addTorch(torch))
-  }
-
   /** 地下城固定的一支火（dungeon.torches 的一筆） */
-  _fixed(t, grow = 1) {
-    return this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, isBlue: !!t.isBlue, wicks: t.wicks, source: t, grow })
+  _fixed(t) {
+    return this._create({ position: t.position, normal: t.normal, size: t.size ?? 1, power: t.power ?? 1, cell: t.cell, isBlue: !!t.isBlue, wicks: t.wicks, source: t })
   }
 
   /** 營火被點燃：加上火焰與燈光，火從 0 慢慢變大（IGNITE 秒）；source = dungeon.torches 的一筆 */

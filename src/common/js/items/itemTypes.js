@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { PropPool } from '../dungeon/propPool.js'
+import { BOOK_SIZE, bookMaterials, buildBook, bookGhost, bookSamples } from './magicBook.js'
 
 const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
 
@@ -20,6 +21,9 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）
  *   surface：被打到時的聲音（wood、metal）；沒有 = 悶悶的一聲
  *   drop：掉到地上的聲音（itemSounds.js 的 drop：bottle、bottleFull、sword、slime）；沒有 = 同 surface
+ *   food：史萊姆會把地上的吞進去，消化後變大多少（0.1 = 大 0.1 倍）；沒有 = 不吞
+ *   isReadable：按右鍵打開來讀，再按一次闔上
+ *   samples(materials)：載入時先編譯 shader 用的其他樣子（打開的書）
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
@@ -28,15 +32,15 @@ const LIFE_SOIL = { color: 0x4a2216, roughness: 1, emissive: 0x060c02, emissiveI
 export const SLIME_CORE = { color: 0x2f9a45, emissive: 0x06200a, roughness: 0.5 } // 史萊姆裡面的核（slimes.js 也用）
 
 export const ITEM_TYPES = {
-  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉，回復 300 生命。', drink: 'emptyBottle', ...bottle(LIQUID) },
+  redPotion: { name: '紅色藥水', note: '拿在手上，按住右鍵喝掉，回復 300 生命；在背包裡按一下右鍵也可以喝。', drink: 'emptyBottle', ...bottle(LIQUID) },
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按 E。', ...bottle(null) },
   holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
   lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去：撒到史萊姆會讓牠變成石頭。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', note: '左鍵揮砍；按住 Q 再按住左鍵蓄力，放開 = 投擲出去。', isWeapon: true, attack: 0, surface: 'metal', drop: 'sword', ...sword() },
+  ironSword: { name: '鐵劍', note: '左鍵揮砍；按住中鍵蓄力，放開 = 投擲出去。', isWeapon: true, attack: 100, knock: 0, surface: 'metal', drop: 'sword', ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按 E 可以插上去，對著熄滅的火把按右鍵可以點燃它；沒對準時按住右鍵熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按右鍵可以點燃。', ...torch(false) },
-  magicBook: { name: '華麗書本', note: '圖書館裡找到的書，封面上的法陣微微發光，好像藏著什麼魔法。', surface: 'wood', ...magicBook() },
-  slimeCore: { name: '史萊姆核心', note: '史萊姆融化之後留下來的核，圓圓的、有點彈性。', drop: 'slime', ...slimeCore() },
+  magicBook: { name: '華麗書本', note: '封面上的法陣微微發光，好像藏著什麼魔法。拿在手上按右鍵打開閱讀，再按一次闔上；也可以放到書台桌上。', isReadable: true, surface: 'wood', food: 0.1, ...magicBook() },
+  slimeCore: { name: '史萊姆核心', note: '史萊姆融化之後留下來的核，圓圓的、有點彈性。', drop: 'slime', food: 0.2, ...slimeCore() },
 }
 
 /**
@@ -80,7 +84,7 @@ export function bottleMouth(object) {
 /** 瓶子；content = 裡面裝的東西的材質（null = 空瓶）；isSoil = 裝的是土：長出小小的嫩芽 */
 function bottle(content, isSoil = false) {
   return {
-    isBottle: true, // 史萊姆會把地上的瓶子吞進去
+    food: 0.1,
     drop: content ? 'bottleFull' : 'bottle',
     radius: 0.12,
     bottom: 0.077,
@@ -213,46 +217,18 @@ function sword() {
   }
 }
 
-/** 華麗書本：深紫色的皮革封面、金色的包角與扣環，中間一顆發光的寶石，外圈一道發光的法陣；原點在中心，平放（封面朝 +y） */
+/** 華麗書本：模型（闔上、打開）在 magicBook.js；原點在中心，平放（封面朝 +y） */
 function magicBook() {
-  const [W, T, D] = [0.24, 0.065, 0.32] // 寬（x）、厚（y）、高（z）
-  const box = (w, h, d, material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material)
+  const { w, t, d } = BOOK_SIZE
   return {
     radius: 0.25,
-    bottom: T / 2,
+    bottom: t / 2,
     aim: 0.25,
-    materials: () => ({
-      leather: new THREE.MeshStandardMaterial({ color: 0x3a1f4a, emissive: 0x0c0414, roughness: 0.7 }),
-      pages: new THREE.MeshStandardMaterial({ color: 0xcdbf9a, roughness: 0.9 }),
-      gold: new THREE.MeshStandardMaterial({ color: 0xc9a24a, emissive: 0x1a1204, roughness: 0.35, metalness: 0.75 }),
-      gem: new THREE.MeshStandardMaterial({ color: 0xb07cff, emissive: 0x7a3cff, emissiveIntensity: 1.4, roughness: 0.15 }),
-      rune: new THREE.MeshBasicMaterial({ color: 0xb98cff, fog: false }),
-    }),
-    build({ leather, pages, gold, gem, rune }) {
-      const group = new THREE.Group()
-      const add = (mesh, x = 0, y = 0, z = 0) => {
-        mesh.position.set(x, y, z)
-        group.add(mesh)
-        return mesh
-      }
-      add(box(W, 0.008, D, leather), 0, T / 2 - 0.004, 0) // 封面
-      add(box(W, 0.008, D, leather), 0, -T / 2 + 0.004, 0) // 封底
-      add(box(0.014, T, D, leather), -W / 2 + 0.007, 0, 0) // 書背
-      add(box(W - 0.02, T - 0.014, D - 0.014, pages), 0.004, 0, 0) // 書頁
-      ;[-1, 1].forEach(sz => [-1, 1].forEach(sx => add(box(0.04, T + 0.004, 0.04, gold), sx * (W / 2 - 0.016), 0, sz * (D / 2 - 0.016)))) // 包角
-      add(box(0.03, T * 0.6, 0.05, gold), W / 2 + 0.006, 0, 0) // 扣環
-      ;[-1, 1].forEach(s => add(box(0.012, 0.004, D - 0.06, gold), s * (W / 2 - 0.04), T / 2 + 0.001, 0)) // 封面兩條金邊
-      add(new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.0035, 6, 40).rotateX(Math.PI / 2), rune), 0, T / 2 + 0.002, 0) // 法陣
-      add(new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.002, 6, 32).rotateX(Math.PI / 2), rune), 0, T / 2 + 0.002, 0)
-      for (let k = 0; k < 6; k++) add(new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.002, 0.05).rotateY((k / 6) * Math.PI * 2).translate(Math.sin((k / 6) * Math.PI * 2) * 0.062, 0, Math.cos((k / 6) * Math.PI * 2) * 0.062), rune), 0, T / 2 + 0.002, 0)
-      add(new THREE.Mesh(new THREE.OctahedronGeometry(0.022).scale(1, 0.55, 1), gem), 0, T / 2 + 0.01, 0) // 寶石
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(W + 0.03, T + 0.02, D + 0.02), new THREE.MeshBasicMaterial({ color: 0xffc46b, side: THREE.BackSide }))
-      frame.name = 'outline'
-      frame.visible = false
-      group.add(frame)
-      return group
-    },
-    shapes: RAPIER => [RAPIER.ColliderDesc.cuboid(W / 2, T / 2, D / 2).setDensity(700)],
+    materials: bookMaterials,
+    build: buildBook,
+    samples: bookSamples,
+    ghost: bookGhost,
+    shapes: RAPIER => [RAPIER.ColliderDesc.cuboid(w / 2, t / 2, d / 2).setDensity(700)],
     hold: { position: [0.24, -0.26, -0.5], rotation: [0.9, -0.3, 0.1], scale: 0.8 },
   }
 }

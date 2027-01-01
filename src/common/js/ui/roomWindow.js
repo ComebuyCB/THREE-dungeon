@@ -1,11 +1,12 @@
 import { PLAYER_COLORS } from '../net/remotePlayer.js'
+import { formatTime } from './saveWindow.js'
 
 const NAME_KEY = 'dungeonMake.playerName'
 
 /**
  * RoomWindow：標題的「多人遊戲」頁
  * - 名字：在房間裡改（開始之前），記在瀏覽器；沒填 = 「玩家 1 ~ 4」
- * - 主持房間：房號（可以複製）、選存檔或從頭開始（種子碼可以改、隨機），等人進來再開始；加入房間：輸入房號
+ * - 主持房間：房號（可以複製）、從頭開始（種子碼可以改、隨機）或讀取存檔（按 ✕ = 變回從頭開始），等人進來再開始；加入房間：輸入房號
  * - 在房間裡：四個位置（顏色），點空的就換過去
  * - 網址有 ?room=房號 = 打開頁面就直接加入；「返回」回上一層，在房間裡 = 離開房間
  */
@@ -27,15 +28,17 @@ export class RoomWindow {
       lobbyEl: '.js-room-lobby', // 在房間裡：房號、名單
       hostEl: '.js-room-host',
       guestEl: '.js-room-guest',
-      runEl: '.js-room-run', // 房主選的存檔
       savesEl: '.js-room-saves',
-      newEl: '.js-room-new',
+      saveEl: '.js-room-save', // 選了哪一個存檔
+      newEl: '.js-room-new', // ✕：不用存檔了
       formEl: '.js-room-form',
       inputEl: '.js-room-input',
       codeEl: '.js-room-code',
       copyEl: '.js-room-copy',
       listEl: '.js-room-list',
       startEl: '.js-room-start',
+      startRowEl: '.js-room-start-row', // 房主才有：讀取存檔、開始、種子碼
+      seedEl: '.js-room-seed-row',
       noteEl: '.js-room-note',
     }
 
@@ -52,7 +55,8 @@ export class RoomWindow {
     this.menu = document.querySelector(def.menuEl)
     this.name = document.querySelector(def.nameEl)
     this.join = document.querySelector(def.joinEl)
-    this.run = document.querySelector(def.runEl)
+    this.save = document.querySelector(def.saveEl)
+    this.saves = document.querySelector(def.savesEl)
     this.newRun = document.querySelector(def.newEl)
     this.lobby = document.querySelector(def.lobbyEl)
     this.host = document.querySelector(def.hostEl)
@@ -60,6 +64,8 @@ export class RoomWindow {
     this.code = document.querySelector(def.codeEl)
     this.list = document.querySelector(def.listEl)
     this.start = document.querySelector(def.startEl)
+    this.startRow = document.querySelector(def.startRowEl)
+    this.seed = document.querySelector(def.seedEl)
     this.note = document.querySelector(def.noteEl)
 
     // 4. setup runtime state
@@ -87,7 +93,7 @@ export class RoomWindow {
       this.render()
       this.input.focus()
     })
-    document.querySelector(this.savesEl).addEventListener('click', () => this.onSaves?.())
+    this.saves.addEventListener('click', () => this.onSaves?.())
     this.newRun.addEventListener('click', () => this.onNew?.())
     this.list.addEventListener('click', e => {
       const button = e.target.closest('button')
@@ -141,17 +147,16 @@ export class RoomWindow {
     this.join.hidden = room.isOn || !this.isJoining
     this.lobby.hidden = !room.isOn
     this.host.disabled = this.isBusy
-    this.start.hidden = !room.isHost
+    this.startRow.hidden = !room.isHost
     this.start.disabled = room.players.length < 2
     this.code.textContent = room.code
-    this.run.hidden = !room.isHost
     const { run, seed } = this.getRun()
-    this.run.querySelector('.js-room-seed').textContent = run ? `第 ${run.floor} 層　種子碼 ${seed}` : ''
-    this.run.querySelector('.js-room-seed').hidden = !run
-    this.run.querySelector('.js-room-seed-row').hidden = !!run // 從頭開始：種子碼可以改（menuSettings.js）
-    this.newRun.hidden = !run
+    this.save.querySelector('.js-room-seed').textContent = run ? `${formatTime(run.time)}　第 ${run.floor} 層　種子碼 ${seed}` : ''
+    this.save.hidden = !run || !room.isHost
+    this.saves.hidden = !!run
+    this.seed.hidden = !!run // 從頭開始：種子碼可以改（menuSettings.js）
     this.list.replaceChildren(...PLAYER_COLORS.slice(0, room.size).map((color, seat) => this._seat(room, color, seat)))
-    if (room.isOn) this.write(!room.isHost ? `等房主開始…${this.getWarning()}` : room.players.length < 2 ? '把房號給朋友，等他們加入' : '人到齊就可以開始')
+    if (room.isOn) this.write(!room.isHost ? `等房主開始…${this.getWarning()}` : room.players.length < 2 ? '' : '人到齊就可以開始')
   }
 
   write(text) {

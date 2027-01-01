@@ -57,14 +57,9 @@ export class DungeonNavigation {
     return !!this.query
   }
 
-  /** 依地下城（dungeonBuilder.js）的碰撞生成導航網格，一次做完；舊的丟掉 */
-  async build(dungeon) {
-    const recast = await prepareRecast()
-    if (recast) for (const _ of this.steps(dungeon, recast));
-  }
-
   /**
-   * 同 build，但一格一格做（12.8 m 一格，每格約 2 ms），每格停一下（yield），可以分好幾個畫面做；全部做完 isReady 才是 true
+   * 依地下城（dungeonBuilder.js）的碰撞生成導航網格，舊的丟掉；recast = prepareRecast() 的結果
+   * 一格一格做（12.8 m 一格，每格約 2 ms），每格停一下（yield 做了多少，0 ~ 1），可以分好幾個畫面做；全部做完 isReady 才是 true
    * 跟 recast-navigation 的 generateTiledNavMesh 做的事一樣
    */
   *steps(dungeon, recast) {
@@ -106,7 +101,7 @@ export class DungeonNavigation {
         console.warn('[Navigation] 導航網格生成失敗')
         return
       }
-      yield
+      yield 0
       for (let y = 0; y < tileHeight; y++) {
         for (let x = 0; x < tileWidth; x++) {
           const tile = { x, y, bmin: [bbMin[0] + x * tcs, bbMin[1], bbMin[2] + y * tcs], bmax: [bbMin[0] + (x + 1) * tcs, bbMax[1], bbMin[2] + (y + 1) * tcs] }
@@ -115,7 +110,7 @@ export class DungeonNavigation {
             const { status } = navMesh.addTile(data, recast.Detour.DT_TILE_FREE_DATA, 0)
             if (recast.statusFailed(status)) data.destroy()
           }
-          yield
+          yield (y * tileWidth + x + 1) / (tileWidth * tileHeight)
         }
       }
       this.navMesh = navMesh

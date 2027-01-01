@@ -28,6 +28,7 @@ export const BODY = {
 const COLORS = {
   robe: 0x4a3828, // 長袍：褪色的深褐（火把很近，顏色要暗一點才不會一片橘）
   cloak: 0x302720, // 兜帽、披肩：更深的褐灰
+  trim: 0x302720, // 帽緣、披肩下緣的布邊：平常跟披肩同色；多人時跟腰繩一起換成每個玩家的顏色（avatar.js 的 setSeat）
   inner: 0x14110e, // 兜帽、袖子裡面
   rope: 0x7a6646,
   leather: 0x4a3322,
@@ -54,6 +55,7 @@ export function createExplorer() {
   }
   cloth(materials.robe, tex.cloth, 3)
   cloth(materials.cloak, tex.cloth, 3.5)
+  cloth(materials.trim, tex.cloth, 2, 0.6)
   cloth(materials.trousers, tex.cloth, 2.5, 0.7)
   cloth(materials.leather, tex.leather, 1.5)
   cloth(materials.strap, tex.leather, 2)
@@ -169,7 +171,7 @@ export function createExplorer() {
   })
 
   // ── 披肩：蓋住肩膀，前面垂成尖角；領口圍著脖子
-  mesh(chest, loft([
+  const cape = [
     { y: -0.03, rx: 0.3, rz: 0.2, dy: th => -0.09 * Math.max(0, Math.cos(th)) ** 6 - 0.04 * Math.max(0, -Math.cos(th)) ** 4 + 0.008 * Math.sin(th * 7) },
     { y: 0.04, rx: 0.292, rz: 0.192 },
     { y: 0.12, rx: 0.272, rz: 0.18 },
@@ -178,7 +180,17 @@ export function createExplorer() {
     { y: 0.27, rx: 0.135, rz: 0.11, z: 0.006 },
     { y: 0.29, rx: 0.105, rz: 0.098, z: 0.008, dy: th => -0.03 * Math.max(0, Math.cos(th)) ** 2 },
     { y: 0.315, rx: 0.1, rz: 0.092, z: 0.006, dy: th => -0.03 * Math.max(0, Math.cos(th)) ** 2 },
-  ], { segments: 36, warp: folds(0.012, 8, 0.5, t => (1 - t) ** 1.5) }), 'cloak')
+  ]
+  const capeWarp = folds(0.012, 8, 0.5, t => (1 - t) ** 1.5)
+  mesh(chest, loft(cape, { segments: 36, warp: capeWarp }), 'cloak')
+  // 披肩下緣的布邊：沿著最下面那一圈
+  const hem = Array.from({ length: 48 }, (_, k) => {
+    const th = (k / 48) * Math.PI * 2
+    const p = hoodPoint(cape[0], th, 0, capeWarp)
+    p.y += cape[0].dy(th)
+    return p
+  })
+  mesh(chest, tube(hem, 0.012, 'round', true), 'trim')
 
   // ── 頭：頭形、下巴、眉骨、鼻子、眼睛、嘴、鬍子（頭頂到 1.75 m）；兜帽（前面開口，裡面很暗）
   mesh(neck, loft([
@@ -199,7 +211,8 @@ export function createExplorer() {
     { y: 0.22, rx: 0.06, rz: 0.072, z: -0.01 },
     { y: 0.238, rx: 0.03, rz: 0.035, z: -0.012 },
     { y: 0.243, rx: 0, rz: 0, z: -0.012 },
-  ], { segments: 32, warp: (v, th) => {
+  ], { segments: 32, warp: (v, angle) => {
+    const th = angle > Math.PI ? angle - Math.PI * 2 : angle // -π ~ π：左右兩邊才會一樣，正面的接縫也才接得起來
     const y = v.y
     const push = 0.008 * (bump(th, y, 0, 0.148, 0.5, 0.01)) - 0.01 * (bump(th, y, 0.36, 0.128, 0.16, 0.012) + bump(th, y, -0.36, 0.128, 0.16, 0.012)) + 0.005 * (bump(th, y, 0.75, 0.105, 0.25, 0.015) + bump(th, y, -0.75, 0.105, 0.25, 0.015))
     v.x += Math.sin(th) * push
@@ -232,6 +245,10 @@ export function createExplorer() {
   } }), 'beard')
   ;[-1, 1].forEach(s => mesh(head, new THREE.CapsuleGeometry(0.007, 0.03, 2, 6).scale(1, 1, 0.6).rotateZ(Math.PI / 2 + s * 0.6).translate(s * 0.019, 0.068, 0.096), 'beard'))
 
+  // 眉毛：貼著眉骨、微微拱起，兩端收圓
+  const taper = t => Math.max(0, Math.min(1, t * 8, (1 - t) * 3)) ** 0.5
+  ;[-1, 1].forEach(s => mesh(head, tube([[s * 0.0155, 0.1445, 0.102], [s * 0.026, 0.1475, 0.0985], [s * 0.038, 0.149, 0.0925], [s * 0.051, 0.1455, 0.0815]], 0.0045, 'round', false, taper), 'beard'))
+
   // 兜帽：開口在前面（θ = 0 是 +z），下面寬、往上收成拱形；帽尖稍微往後；開口附近往前拉，臉陷在帽子裡
   const gap = half => [half, Math.PI * 2 - half]
   const hoodRings = [
@@ -257,7 +274,7 @@ export function createExplorer() {
   const last = hoodRings.length - 2 // 帽尖那一圈不算
   for (let i = 0; i <= last; i++) rim.push(hoodPoint(hoodRings[i], hoodRings[i].arc[0], i / (hoodRings.length - 1), hoodWarp))
   for (let i = last; i >= 0; i--) rim.push(hoodPoint(hoodRings[i], hoodRings[i].arc[1], i / (hoodRings.length - 1), hoodWarp))
-  mesh(head, tube(rim.map(p => [p.x, p.y, p.z]), 0.011), 'cloak') // 帽緣（布反折的厚度）
+  mesh(head, tube(rim.map(p => [p.x, p.y, p.z]), 0.011), 'trim') // 帽緣（布反折的厚度）
 
   // ── 手臂：袖子（上臂合身、前臂越往袖口越寬）、手腕、手
   ;[['left', 1], ['right', -1]].forEach(([side, s]) => {
@@ -497,11 +514,24 @@ function hoodPoint(ring, th, t, warp) {
 }
 
 /**
- * 沿一串點的圓管；shape 'flat' = 扁一點的布邊、'band' = 扁皮帶（寬 r × 2、厚 r × 0.3）
+ * 沿一串點的圓管；shape 'flat' = 扁一點的布邊、'band' = 扁皮帶（寬 r × 2、厚 r × 0.3）；taper(t)：沿路半徑幾倍（t = 0 ~ 1）
  */
-function tube(points, r, shape = 'round', closed = false) {
+function tube(points, r, shape = 'round', closed = false, taper = null) {
   const curve = new THREE.CatmullRomCurve3(points.map(p => (p.isVector3 ? p : new THREE.Vector3(...p))), closed)
   const geometry = new THREE.TubeGeometry(curve, Math.max(16, points.length * 6), r, shape === 'round' ? 8 : 6, closed)
+  if (taper) {
+    const { tubularSegments: rings, radialSegments: sides } = geometry.parameters
+    const at = geometry.attributes.position
+    const center = new THREE.Vector3()
+    const v = new THREE.Vector3()
+    for (let i = 0; i <= rings; i++) {
+      curve.getPointAt(i / rings, center)
+      for (let k = i * (sides + 1); k < (i + 1) * (sides + 1); k++) {
+        v.fromBufferAttribute(at, k).sub(center).multiplyScalar(taper(i / rings)).add(center)
+        at.setXYZ(k, v.x, v.y, v.z)
+      }
+    }
+  }
   if (shape === 'round') return geometry
   // 往曲線的法線方向壓扁：每個截面的點往中心線拉
   const flat = shape === 'band' ? 0.25 : 0.5

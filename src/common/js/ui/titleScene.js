@@ -50,7 +50,7 @@ class TitleBuilder extends TileBuilder {
  * 材質、擺設的樣板、火光都是遊戲那一份，所以標題準備好的，按開始後遊戲不用再載入一次
  * 第一次開啟時 shader 與貼圖要等十秒左右：先用簡單的材質畫同一間房間（草稿，compileDraft），好了再淡入成完整的（upgrade）
  * 中間 = 通往黑暗的洞口，標題與按鈕疊在上面；東西都放在左右兩邊
- * 按下開始（enter）：鏡頭往前走進洞口、走下樓梯，火光跟著變暗；剛踏上樓梯、全黑了（isInside），main.js 換成遊戲的場景接著走
+ * 按下開始（enter）：鏡頭往前走到洞口前面停下來（isAtDoor），等載入完（run）再跑進去、跑下樓梯，火光跟著變暗；剛踏上樓梯、全黑了（isInside），main.js 換成遊戲的場景接著走
  */
 export class TitleScene {
   constructor(options) {
@@ -90,7 +90,7 @@ export class TitleScene {
     this.walk = null // 走進去的動畫（enter）
     this.groups = [] // 房間
     this.torches = []
-    this.uploads = [] // 排隊傳到顯示卡的圖塊（遊戲的房間，先做好的）：一個畫面傳一塊
+    this.uploads = [] // 排隊傳到顯示卡的圖塊（遊戲的房間，先做好的）：走路時一個畫面傳一塊，停在門前時多傳幾塊
     this.isStill = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     // 5. init
@@ -200,9 +200,19 @@ export class TitleScene {
     this.isReady = true
   }
 
-  /** 走進去：speed = 每秒幾公尺、eye / fov = 走路時的眼睛高度與視角、bob = 上下晃多少、rate = 每公尺幾步、onStep = 踩一步 */
+  /** 走到門前停下來（stairs.start）：walk = 每秒幾公尺、speed = 之後跑進去時的、eye / fov = 走路時的眼睛高度與視角、bob = 上下晃多少、rate = 每公尺幾步、onStep = 踩一步 */
   enter(options) {
-    this.walk = { ...options, at: 0, now: 0, phase: 0 }
+    this.walk = { ...options, top: options.walk, goal: this.stairs.length + CAMERA.z - EDGE - this.stairs.start, at: 0, now: 0, phase: 0 }
+  }
+
+  /** 從門前起跑，跑進門、跑下樓梯 */
+  run() {
+    Object.assign(this.walk, { top: this.walk.speed, goal: Infinity })
+  }
+
+  /** 走到門前停好了 */
+  get isAtDoor() {
+    return !!this.walk && this.walk.at >= this.walk.goal
   }
 
   /** 踏上樓梯、全黑了 */
@@ -236,21 +246,20 @@ export class TitleScene {
     this.torchLights.update(delta)
     this.torchLights.bake(this.renderer)
     this.lamps.forEach((lamp, k) => (lamp.intensity = DRAFT.intensity * (this.torchLights.torches[k]?.flicker ?? 1)))
-    const upload = this.isDraft ? null : this.uploads.shift()
-    const parent = upload?.parent
-    if (parent) {
+    const uploads = this.isDraft ? [] : this.uploads.splice(0, this.isAtDoor ? 3 : 1).map(group => ({ group, parent: group.parent })).filter(({ parent }) => parent) // 沒有 parent = 已經換了一座地下城
+    uploads.forEach(({ group }) => {
       // 放在很深的地底下畫一次：幾何就傳到顯示卡了，畫面上看不到
-      this.scene.add(upload)
-      upload.visible = true
-      upload.position.y = -500
-      upload.children.forEach(mesh => (mesh.frustumCulled = false))
-    }
+      this.scene.add(group)
+      group.visible = true
+      group.position.y = -500
+      group.children.forEach(mesh => (mesh.frustumCulled = false))
+    })
     this.renderer.render(this.scene, this.camera)
-    if (parent) {
-      upload.position.y = 0
-      upload.children.forEach(mesh => (mesh.frustumCulled = mesh.name !== 'drops'))
-      parent.add(upload)
-    }
+    uploads.forEach(({ group, parent }) => {
+      group.position.y = 0
+      group.children.forEach(mesh => (mesh.frustumCulled = mesh.name !== 'drops'))
+      parent.add(group)
+    })
   }
 
   dispose() {
@@ -330,15 +339,17 @@ export class TitleScene {
     camera.lookAt(origin.x, CAMERA.look, origin.z)
   }
 
-  /** 走進去：從現在的鏡頭慢慢換成走路的視角，直直往前走下樓梯 */
+  /** 走到門前（從現在的鏡頭慢慢換成走路的視角）、跑下樓梯 */
   _step(delta) {
     const { walk, camera, stairs, origin } = this
     const { smoothstep, lerp } = THREE.MathUtils
-    walk.now = Math.min(walk.speed, walk.now + walk.speed * 1.6 * delta) // 起步
-    if (this.isInside) walk.now = 0 // 遊戲的場景還沒好：停在黑暗裡等
+    const left = Math.max(0, walk.goal - walk.at)
+    walk.now = Math.min(walk.top, walk.now + walk.top * 1.6 * delta, Math.sqrt(6 * left) + 0.1) // 起步；快到門前就慢下來
+    if (this.isInside || !left) walk.now = 0 // 停在門前；遊戲的場景還沒好：停在黑暗裡等
     const before = Math.floor(walk.phase - 0.75)
-    walk.at += walk.now * delta
-    walk.phase += walk.now * delta * walk.rate
+    const moved = Math.min(left, walk.now * delta)
+    walk.at = moved === left ? walk.goal : walk.at + moved
+    walk.phase += moved * walk.rate
     if (Math.floor(walk.phase - 0.75) !== before) walk.onStep?.()
     const d = this.depth
     const blend = smoothstep(walk.at, 0, 4)

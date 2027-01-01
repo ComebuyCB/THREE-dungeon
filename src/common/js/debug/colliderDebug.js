@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { onRect } from '../player/firstPersonController.js'
+import { SIZE as SLIME } from '../monsters/slimes.js'
 import { TRAP_REACH } from '../quests/questManager.js'
 
 /**
@@ -100,7 +101,7 @@ export class ColliderDebug {
       const out = { points: [], colors: [] }
       const { position } = this.player
       this.dungeon.getColliders(position.x, position.z).filter(c => distanceTo(c, position.x, position.z) < this.range).forEach(c => this._collider(out, c))
-      this.slimes?.list.forEach(s => ['live', 'stone'].includes(s.state) && this._cylinder(out, s.x, s.z, 0.48 * s.size, s.mesh.position.y, s.mesh.position.y + 0.62 * s.size, COLORS.slime))
+      this.slimes?.list.forEach(s => ['live', 'stone'].includes(s.state) && this._cylinder(out, s.x, s.z, SLIME.r * s.size, s.mesh.position.y, s.mesh.position.y + SLIME.h * s.size, COLORS.slime))
       this.cache = out
     }
     const out = { points: [...this.cache.points], colors: [...this.cache.colors] }

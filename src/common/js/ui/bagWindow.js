@@ -1,12 +1,14 @@
 import { ITEM_TYPES } from '../items/itemTypes.js'
 import { LEFT } from '../items/inventory.js'
 
+const DRAG = 6 // 按著左鍵移動超過幾像素才算拖曳，不到 = 點一下
+
 /**
  * BagWindow：背包視窗（Tab，跟大地圖一起打開，在畫面右邊）與畫面下方的快捷列
- * - 左鍵拿起物件（跟著鼠標），再按：空格 = 放下、有物件 = 互換、視窗外 = 丟棄；也可以按住拖過去放開
- * - 指著物件按右鍵：拿在手上（選那一格）；按 Q：丟棄
+ * - 左鍵拖曳：放到別格 = 換位置（有物件 = 互換），放到視窗外 = 丟棄；左鍵點一下 = 右手換成那個物件（選那一格）
+ * - 指著物件按右鍵：喝藥水、讀書（關掉背包、打開書；其他的沒有作用）；按中鍵：丟棄；按 Q：跟左手的交換
  * - 六格 = 快捷鍵 1 ~ 6；選中的那格亮起來 = 拿在手上。快捷列也一樣
- * - 最左邊多一格 = 左手（LEFT），一樣可以拿起、放下；對它按右鍵 = 左右手交換
+ * - 最左邊多一格 = 左手（LEFT），一樣可以拿起、放下；點一下 = 左右手交換
  */
 export class BagWindow {
   constructor(options) {
@@ -21,6 +23,7 @@ export class BagWindow {
       inventory: null, // Inventory
       itemManager: null, // ItemManager
       icons: {}, // createItemIcons()
+      onRead: null, // () → 打開書來讀：背包要關掉才看得到
       onAction: null, // (name) → 做了什麼（教學用）：bag、bagMove、bagTake、bagDrop
     }
 
@@ -46,6 +49,7 @@ export class BagWindow {
     this.isOpen = false
     this.hover = -1 // 滑鼠指著第幾格（-1 = 沒有、LEFT = 左手）
     this.from = -1 // 游標上的物件原本在第幾格
+    this.press = null // 按著左鍵：{ k, x, y }（從第幾格、哪裡開始按）
     this.shown = undefined // 上次顯示名稱時手上是什麼（'type' 或 null；undefined = 還沒開始）
 
     // 5. init
@@ -60,21 +64,30 @@ export class BagWindow {
   bindEvents() {
     this.el.addEventListener('pointermove', e => {
       this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY - document.body.offsetTop}px)`
+      const { press } = this
+      if (press && !this.inventory.cursor && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG) this._drag(press.k)
       this._setHover(this._cellAt(e))
     })
     this.el.addEventListener('pointerdown', e => {
-      if (e.button === 2) this._equip(this._cellAt(e))
+      if (e.button === 1) this._discard(this._cellAt(e))
+      if (e.button === 2 && !this.inventory.cursor && this.itemManager.drinkSlot(this._cellAt(e))) this.onRead?.()
       if (e.button !== 0) return
-      this.cursorEl.style.transform = `translate(${e.clientX}px, ${e.clientY - document.body.offsetTop}px)`
       const k = this._cellAt(e)
-      this.isPicking = k !== -1 && !this.inventory.cursor
-      this._click(e, k)
+      if (!this.inventory.get(k)) return
+      this.press = { k, x: e.clientX, y: e.clientY }
+      this.el.setPointerCapture(e.pointerId) // 拖到瀏覽器外面放開也收得到
     })
-    // 按住拖到別格（或視窗外）放開 = 放下；在原本那格放開 = 繼續跟著鼠標
+    this.el.addEventListener('mousedown', e => e.button === 1 && e.preventDefault()) // 中鍵：不要變成瀏覽器的自動捲動
     this.el.addEventListener('pointerup', e => {
-      const k = this._cellAt(e)
-      if (e.button === 0 && this.isPicking && this.inventory.cursor && k !== this.from) this._click(e, k)
-      this.isPicking = false
+      const { press } = this
+      this.press = null
+      if (this.inventory.cursor) this._drop(e)
+      else if (press && this._cellAt(e) === press.k) this._equip(press.k)
+    })
+    this.el.addEventListener('pointercancel', () => {
+      this.press = null
+      this._putBack()
+      this.render()
     })
   }
 
@@ -83,6 +96,7 @@ export class BagWindow {
   toggle(isOpen) {
     if (isOpen === this.isOpen) return
     this.isOpen = isOpen
+    this.press = null
     if (!isOpen) this._putBack()
     this.hover = -1
     this.el.classList.toggle('is_open', isOpen)
@@ -90,13 +104,20 @@ export class BagWindow {
     if (isOpen) this.onAction?.('bag')
   }
 
-  /** Q：丟掉指著的物件（游標上有物件時不理） */
-  discardHover() {
+  /** Q：指著的物件跟左手的交換；沒有指著別格 = 跟平常一樣左右手交換（游標上有物件時不理） */
+  switchHover() {
     const { inventory, itemManager, hover } = this
+    if (inventory.cursor) return
+    if ([-1, LEFT, itemManager.selected].includes(hover)) {
+      itemManager.switchHands()
+      return
+    }
     const item = inventory.get(hover)
-    if (!item || inventory.cursor) return
-    itemManager.discard(item)
-    this.onAction?.('bagDrop')
+    if (!item) return
+    inventory.swap(hover, inventory.swap(LEFT, item))
+    itemManager.syncHand()
+    this.render()
+    this.onAction?.('switchHands')
   }
 
   /** 數字鍵：跟平常一樣選那一格（游標上有物件時不理） */
@@ -148,29 +169,45 @@ export class BagWindow {
     this.render()
   }
 
-  /** 按在第 k 格（-1 = 不在格子上） */
-  _click(e, k) {
-    const { inventory, itemManager } = this
+  /** 開始拖曳第 k 格的物件：跟著鼠標 */
+  _drag(k) {
+    const { inventory } = this
+    inventory.cursor = inventory.swap(k, null)
+    this.from = k
+    this.itemManager.syncHand()
+    this.render()
+  }
+
+  /** 拖曳放開：別格 = 放下（有物件 = 互換）、視窗外 = 丟棄、原本那格或視窗裡的空白處 = 放回去 */
+  _drop(e) {
+    const { inventory, itemManager, from } = this
+    const k = this._cellAt(e)
     const item = inventory.cursor
-    if (k === -1) {
-      if (!item || document.elementFromPoint(e.clientX, e.clientY)?.closest('.index_bag-box')) return // 視窗裡的空白處不算外面
+    if (k === -1 && !document.elementFromPoint(e.clientX, e.clientY)?.closest('.index_bag-box')) {
       inventory.cursor = null
       itemManager.discard(item)
       this.onAction?.('bagMove')
     } else {
-      const other = inventory.swap(k, item)
-      inventory.cursor = item ? null : other
-      if (!item) this.from = k
-      else {
-        if (other) inventory.swap(this.from, other) // 互換：原本在這格的放到拿起來的那一格
+      if (k !== -1 && k !== from) {
+        inventory.cursor = inventory.swap(k, item) // 原本在這格的放到拖出來的那一格
         this.onAction?.('bagMove')
       }
+      this._putBack()
       itemManager.syncHand()
     }
     this.render()
   }
 
-  /** 右鍵：把第 k 格的物件拿在手上 */
+  /** 中鍵：丟掉第 k 格的物件（游標上有物件時不理） */
+  _discard(k) {
+    const { inventory, itemManager } = this
+    const item = inventory.get(k)
+    if (!item || inventory.cursor) return
+    itemManager.discard(item)
+    this.onAction?.('bagDrop')
+  }
+
+  /** 左鍵點一下：把第 k 格的物件拿在右手 */
   _equip(k) {
     if (!this.inventory.get(k) || this.inventory.cursor) return
     if (k === LEFT) this.itemManager.switchHands()
@@ -178,7 +215,7 @@ export class BagWindow {
     this.onAction?.('bagTake')
   }
 
-  /** 關掉視窗時游標上還有物件：放回原本那格，被佔走了就找別的空格 */
+  /** 游標上還有物件：放回原本那格，被佔走了就找別的空格 */
   _putBack() {
     const { inventory, itemManager, from } = this
     const item = inventory.cursor

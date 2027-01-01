@@ -7,7 +7,7 @@ import { nextFrame } from '../ui/loadingScreen.js'
 
 const TILE = 7 // 出口樓梯的做法一共兩塊長：這裡的一塊比遊戲的小，樓梯才不會太長
 const SEED = 11 // 石塊的排法（跟玩家的種子碼無關）
-const GLOW = { from: 10.3, to: 1.5, power: 2.1, intensity: [13, 75], distance: 30 } // 起點房的火光：起跑（離樓梯頂端 from 公尺）時全黑，一路慢慢變亮，快到樓梯底（離下面那道門 to 公尺）才全亮；intensity = 照上樓梯的光 [門口附近, 樓梯頂端以外]
+const GLOW = { from: 4.7, to: 1.5, power: 2.1, intensity: [13, 75], distance: 30 } // 起點房的火光：起跑（門前，離樓梯頂端 from 公尺）時全黑，一路慢慢變亮，快到樓梯底（離下面那道門 to 公尺）才全亮；intensity = 照上樓梯的光 [門口附近, 樓梯頂端以外]
 const DARK = 0.1 // 門後面黑暗的霧多濃（加在平常的霧上面）
 const LOOK = -0.32 // 走在樓梯上往下看多少（弧度）
 
@@ -46,6 +46,7 @@ export class EntryStairs {
     this.group.name = 'entryStairs'
     this.length = TILE * 2
     this.flat = TILE / 3 // 門口的平地多長（tileBuilder.js 的 _exitStairs）
+    this.start = this.length + GLOW.from // 門前：標題走到這裡停下來等載入，從這裡起跑
     this.cut = this.length - 2 // 從標題換到遊戲的地方：剛踏上樓梯，這樣一路往下都看得到起點房的光
     this.cap = new THREE.Mesh(new THREE.PlaneGeometry(9, 12), new THREE.MeshBasicMaterial({ color: 0x000000, fog: false, side: THREE.DoubleSide })) // 黑色的擋板：擋住沒有接東西的那一頭（背景比暗處的牆亮，會看到一塊灰色）
     this.group.add(this.cap)

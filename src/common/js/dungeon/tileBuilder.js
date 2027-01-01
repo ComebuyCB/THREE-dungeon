@@ -1733,7 +1733,7 @@ export class TileBuilder {
       const moved = circles.map(move)
       if (!moved.every(c => isFree(c.x, c.z, c.r, c.isTall))) return false
       const pieces = addProp(prop, matrix)
-      spots.forEach(({ kind, position }) => R.spots.push({ kind, position: position.clone().applyMatrix4(matrix) }))
+      spots.forEach(s => R.spots.push({ kind: s.kind, position: s.position.clone().applyMatrix4(matrix), yaw: s.yaw === undefined ? undefined : s.yaw + yaw }))
       moved.forEach(c => (c.isClear ? placed.push(c) : keep(c.x, c.z, c.r, c.dome, c.top ?? prop.peak)))
       prop.rects?.forEach(rect => keepRect(rect, matrix, yaw, prop.peak))
       slopes.forEach(s => colliders.push({ type: 'slope', ...move(s), dx: s.dx * Math.cos(yaw) + s.dz * Math.sin(yaw), dz: s.dz * Math.cos(yaw) - s.dx * Math.sin(yaw) }))
@@ -1746,8 +1746,8 @@ export class TileBuilder {
     const many = n => Math.round(n * area * 1.4)
 
     const CHEST_LID_ROOM = 0.42 // 靠牆的寶箱離牆多遠：蓋子往後翻開才不會插進牆裡（還是不夠的話 questManager.js 會讓蓋子少翻一點）
-    /** 寶箱：靠牆、正面朝向室內；contents = 裡面放什麼；kind = 'iron'（一般的）、'ornate'（華麗的）、'big'（大寶箱，chest.js 的 CHEST_KINDS） */
-    const placeChest = (x, z, yaw, contents = ['redPotion'], kind = 'iron') => {
+    /** 寶箱：靠牆、正面朝向室內；contents = 裡面放什麼（沒給 = 華麗的一定是鐵劍，其他是紅藥水）；kind = 'iron'（一般的）、'ornate'（華麗的）、'big'（大寶箱，chest.js 的 CHEST_KINDS） */
+    const placeChest = (x, z, yaw, contents = null, kind = 'iron') => {
       const size = chestSize(kind)
       const chest = this.props.pick(`chest_${kind}`, rng)
       const n = kind === 'big' ? 2 : 1 // 沿著長邊幾個圓（-n ~ n）
@@ -1757,7 +1757,7 @@ export class TileBuilder {
       const [hx, hz] = [x - Math.sin(yaw) * size.d / 2, z - Math.cos(yaw) * size.d / 2]
       const [bx, bz] = [-Math.sin(yaw), -Math.cos(yaw)]
       const lidRoom = Math.min(bx > 1e-3 ? (x1 - hx) / bx : 9, bx < -1e-3 ? (hx - x0) / -bx : 9, bz > 1e-3 ? (z1 - hz) / bz : 9, bz < -1e-3 ? (hz - z0) / -bz : 9)
-      R.features.push({ kind: 'chest', chestKind: kind, position: new THREE.Vector3(0, size.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, contents, lidRoom })
+      R.features.push({ kind: 'chest', chestKind: kind, position: new THREE.Vector3(0, size.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, contents: contents ?? [kind === 'ornate' ? 'ironSword' : 'redPotion'], lidRoom })
       R.map.push({ shape: 'chest', x, z, w: size.w, d: size.d, yaw })
       return true
     }

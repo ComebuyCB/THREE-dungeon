@@ -1,7 +1,7 @@
 /**
  * Inventory：背包的資料（畫面見 ui/bagWindow.js，拿在手上見 itemManager.js）
  * - 每一格放一個物件，不會疊加；只有一排，每一格就是快捷鍵 1 ~ 6
- * - 左手另外一格（left，編號 = LEFT）：撿東西不會自動放進去，只有滑鼠中鍵、在背包視窗裡移過去
+ * - 左手另外一格（left，編號 = LEFT）：撿東西不會自動放進去，只有按 Q、在背包視窗裡移過去
  */
 export const LEFT = 'left'
 

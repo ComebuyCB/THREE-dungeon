@@ -13,7 +13,7 @@ const DOOR_HALF = DOOR_MAX + 0.3 // 洞口最寬的範圍（半寬；算看得�
  * DungeonBuilder：依 layout（layout.js）把每個圖塊產生出來、放到世界座標
  * - 每個圖塊的擺設用「地下城種子 + 圖塊編號」的亂數（同一個種子 = 同一個地下城）
  * - 碰撞依圖塊分開存，查詢時只看所在圖塊與周圍 8 塊
- * - 一間一間產生：begin 之後用 buildRooms（載入時，顯示進度）或 work（遊戲中每個畫面做幾毫秒），還沒產生的房間 isBuilt = false
+ * - 一間一間產生：begin 之後用 buildRooms（載入時，顯示進度）或 work（標題畫面每個畫面做幾毫秒），還沒產生的房間 isBuilt = false
  */
 export class DungeonBuilder {
   constructor(options) {
@@ -46,6 +46,7 @@ export class DungeonBuilder {
     this.taken = new Set() // 被拿走的火把（torch.key）：換畫質重建時還是拿走的
     this.lit = new Set() // 玩家點燃的營火（torch.key）：換畫質重建時還是燒著的
     this.waiting = new Map() // 還沒產生的房間 → 要產生的圖塊
+    this.total = 0 // 一共要產生幾間
     this.job = null // 產生到一半的房間：{ room, cells, steps }
     this.wall = this.tileBuilder.wall // 牆厚（產生隔牆的途中 tileBuilder.wall 會暫時變薄）
     this._near = []
@@ -89,6 +90,7 @@ export class DungeonBuilder {
       if (start) cells.unshift(...cells.splice(cells.indexOf(start), 1)) // 起點房：擺設的座標以起點那一塊為原點（崩塌的門在它南邊）
       this.waiting.set(room, cells)
     })
+    this.total = this.waiting.size
   }
 
   /** 全部房間都產生好了 */
@@ -102,12 +104,12 @@ export class DungeonBuilder {
   }
 
   /** 載入時：產生這幾間，每隔一小段時間讓瀏覽器更新畫面 */
-  async buildRooms(rooms, onProgress = () => {}, onRoom) {
+  async buildRooms(rooms, onProgress = () => {}) {
     const list = rooms.filter(room => this.waiting.has(room))
     const { layout } = this
     for (let k = 0; k < list.length; k++) {
       while (this.waiting.has(list[k])) {
-        this.work(80, () => list[k], onRoom)
+        this.work(80, () => list[k])
         onProgress((k + (this.waiting.has(list[k]) ? 0.5 : 1)) / list.length)
         await nextFrame()
         if (this.layout !== layout) return // 途中換了一座
@@ -119,9 +121,8 @@ export class DungeonBuilder {
    * 產生房間，做到 ms 毫秒就停（一間可以分好幾次做）
    * 整間擺設一起規劃（tileBuilder.js 的 roomSteps），結果還是一塊一塊的；先後順序不影響結果（每間有自己的亂數）
    * @param {(waiting: Map) => object} pick 下一間要做哪一間
-   * @param {(cells: object[]) => void} onRoom 做好一間
    */
-  work(ms, pick, onRoom) {
+  work(ms, pick) {
     const end = performance.now() + ms
     while (this.waiting.size && performance.now() < end) {
       if (!this.job) {
@@ -130,16 +131,7 @@ export class DungeonBuilder {
         this._startRoom(room)
       }
       const { done, value } = this.job.steps.next()
-      if (done) this._finishRoom(value, onRoom)
-    }
-  }
-
-  /** 馬上要用：這一間一次做完（做到一半的那一間先做完） */
-  finishRoom(room, onRoom) {
-    while (this.waiting.has(room)) {
-      if (!this.job) this._startRoom(room)
-      const { done, value } = this.job.steps.next()
-      if (done) this._finishRoom(value, onRoom)
+      if (done) this._finishRoom(value)
     }
   }
 
@@ -149,12 +141,11 @@ export class DungeonBuilder {
     this.job = { room, cells, steps: this.tileBuilder.roomSteps(cells, cell => createRandom(mixSeed(seed, cell.n)), createRandom(mixSeed(seed, 70000 + room.id))) }
   }
 
-  _finishRoom(results, onRoom) {
+  _finishRoom(results) {
     const { room, cells } = this.job
     this.job = null
     results.forEach((result, k) => this._addTile(cells[k], result))
     this.waiting.delete(room)
-    onRoom?.(cells)
   }
 
   /** 一塊產生好的圖塊：移到世界座標，碰撞、火把、任務的東西換成世界座標 */

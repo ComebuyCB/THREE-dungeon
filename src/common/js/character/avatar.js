@@ -1,12 +1,14 @@
 import * as THREE from 'three'
 import { createExplorer, BODY } from './explorer.js'
 import { CAST_AT } from '../skills/castHand.js'
+import { flinchOf } from '../player/firstPersonController.js'
 import { bottleRadius } from '../items/itemTypes.js'
 
 /**
  * 主角的身體（第三人稱用；V 切換）：程式做的探險修士（explorer.js），動作也全部用程式算
  * - 走、跑、倒退、蹲走：步伐的相位跟著實際走的距離（腳不會在地上滑），跑步時步子大、身體往前傾、手肘彎起來
  * - 跳：腿縮起來、手張開；待機：呼吸、手微微晃
+ * - 被打到：上半身往被打的方向倒一下、膝蓋一沉、手抬起來，再站穩（_flinch；第一人稱只有手震一下）
  * - 往旁邊走：下半身轉向走的方向（最多 60°），上半身轉回來看前面；抬頭低頭時胸口、頭跟著
  * - 右手：握住手上物件的握點（GRIP：火把柄、瓶身、劍柄、書的邊）：手掌貼在握點外面、手掌的寬沿著柄、手指依粗細包住，不會插進物件裡；兩節手臂 IK
  * - 左手：左手那一格的物件，握法跟右手左右相反；施法（X）：空手就舉高右手、手掌張開，拿著東西就連東西一起舉
@@ -16,6 +18,8 @@ import { bottleRadius } from '../items/itemTypes.js'
  *   身體擺在「頭在鏡頭後面 FIRST.forward、下面 FIRST.up」的地方（身體依眼睛高度等比放大），低頭看得到胸口、手、腳；
  *   手上的物件照原本第一人稱的拿法（縮小放在鏡頭前），右手伸過去握住（搆不到時肩膀往前送）
  */
+/** 每個位置（seat）身上的顏色：跟名字、小地圖同樣的顏色（remotePlayer.js 的 PLAYER_COLORS），深一點、鮮豔一點（火光很橘，太淡的看不出差別） */
+const TEAM_COLORS = [0xe0a020, 0x2468e8, 0x2fa02a, 0xe0308a]
 const VIEW = { back: 2.4, up: 0.3, side: 0.55, margin: 0.25 } // 鏡頭在眼睛後面多遠、高多少、往右多少；碰到牆時離牆多少
 // 手上物件的位置：右肩往前下方 base（鏡頭座標：x 右、y 上、-z 前）；第一人稱拿法的變化（揮、丟、喝）放大 scale 倍加上去
 const HOLD = { base: [0.04, -0.27, -0.33], scale: 1.5 }
@@ -40,6 +44,7 @@ const GRIP = {
   lifeSoil: BOTTLE_GRIP,
   ironSword: { at: [0, -0.02, 0], axis: [0, 1, 0], r: 0.017 },
   magicBook: { at: [0.12, 0, 0.03], axis: [0, 0, -1], r: 0.033, normal: [-1, 0, 0] },
+  openBook: { at: [0.215, 0.005, 0.05], axis: [0, 0, -1], r: 0.02, normal: [-1, 0, 0] }, // 閱讀：抓著打開的書的左右兩邊（左手沒東西就一起扶著）
   slimeCore: { at: [0, 0, 0], axis: [0, 1, 0], r: 0.14, radiusAt: t => Math.sqrt(Math.max(0, 0.14 ** 2 - t * t)) },
 }
 // 空手的右拳（掌心離鏡頭：x 右、y 上、z 前後，公尺）：rest = 平常舉在右下角，punch = 打出去
@@ -96,6 +101,15 @@ export class Avatar {
 
   // public
 
+  /** 多人遊戲：第 seat 個位置的顏色：腰繩、帽緣、披肩下緣（其他都一樣）；null = 單人，原本的顏色 */
+  setSeat(seat) {
+    ;['trim', 'rope'].forEach(key => {
+      const material = this.materials[key]
+      material.userData.plain ??= material.color.clone()
+      material.color.set(TEAM_COLORS[seat] ?? material.userData.plain)
+    })
+  }
+
   /**
    * 第三人稱時，手上物件的位置：offset、euler 是第一人稱（鏡頭座標）的拿法（含揮、丟、喝的動作），hold = 這種物件平常的拿法；isLeft = 左手（offset、euler 已經左右相反）
    * 換成：肩膀 + 往前下方 base + (offset - hold) 放大；轉向只帶一半的抬頭低頭（不然低頭時手會伸到腳邊）
@@ -143,7 +157,8 @@ export class Avatar {
     this.model.updateMatrixWorld(true)
     if (isFirst) this._placeFirst()
     this._grip('right', this.itemManager.held, delta)
-    this._grip('left', this.itemManager.offhand, delta)
+    const { held, offhand } = this.itemManager
+    this._grip('left', offhand ?? (held && isOpenBook(held) ? held : null), delta)
     if (this.itemManager.held) this.fist = 0
     else {
       this._fistArm(delta)
@@ -230,7 +245,8 @@ export class Avatar {
     // 髖：上下起伏、左右扭；蹲下
     const amp = THREE.MathUtils.lerp(0.42, 0.78, run) * (1 - crouch * 0.4) * move
     const bob = move * (0.018 + run * 0.035) * (1 - Math.cos(p * 2)) * 0.5
-    const drop = crouch * this._crouchDrop()
+    const hit = this.isFirst ? 0 : flinchOf(player.hurt) * (1 - this.prone)
+    const drop = crouch * this._crouchDrop() + hit * 0.06 // 被打到：膝蓋一沉
     j.hips.position.y = BODY.hips - bob - drop + air * 0.05
     j.hips.rotation.set(0, Math.sin(p) * 0.1 * move, Math.sin(p) * 0.035 * move)
 
@@ -281,9 +297,28 @@ export class Avatar {
       j[`${name}Leg`].rotation.x = lerp(j[`${name}Leg`].rotation.x, -pull * PRONE.knee * 0.35, this.prone)
       j[`${name}Shin`].rotation.x = lerp(j[`${name}Shin`].rotation.x, pull * PRONE.knee, this.prone)
     })
+    if (hit) this._flinch(hit, forward)
     // 趴著：抬頭看前面
     j.neck.rotation.x -= this.prone * 0.5
     j.head.rotation.x -= this.prone * 0.5
+  }
+
+  /** 被打到（hit 0 ~ 1）：上半身往退的方向倒、頭慢一點跟上，兩手抬起來 */
+  _flinch(hit, forward) {
+    const { joints: j } = this
+    const { x, z } = this.body.hurt
+    const along = (x * forward.x + z * forward.z) * hit // 1 = 往前倒（從背後打）、-1 = 往後仰
+    const side = (x * -forward.z + z * forward.x) * hit
+    j.spine.rotation.x += along * 0.34
+    j.spine.rotation.z += side * 0.3
+    j.chest.rotation.x += along * 0.2
+    j.neck.rotation.x -= along * 0.3
+    j.neck.rotation.z -= side * 0.2
+    ;[['left', 1], ['right', -1]].forEach(([name, s]) => {
+      j[`${name}Arm`].rotation.x -= hit * 0.4
+      j[`${name}Arm`].rotation.z += s * hit * 0.25
+      j[`${name}Fore`].rotation.x -= hit * 0.7
+    })
   }
 
   /** 空手：第一人稱右拳舉在畫面右下角；左鍵 = 往準心打出去、邊打邊轉成掌心朝下（第三人稱只有出拳時舉起來） */
@@ -302,6 +337,7 @@ export class Avatar {
     const axis = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(frame)
     const at = FIST.rest.map((v, n) => lerp(v, FIST.punch[n], out))
     at[1] += Math.sin(this.phase * 2) * 0.008 * this.move // 走路時輕輕晃
+    if (this.isFirst) at[1] -= flinchOf(this.player.hurt) * 0.04 // 被打到：手往下一震
     const palm = this.isFirst ? axis(...at).add(this.camera.position) : joints.rightArm.getWorldPosition(new THREE.Vector3()).add(axis(at[0] - 0.24, at[1] + 0.12, at[2] + 0.1))
     // y = 往手腕（拳頭朝前）；邊打邊轉成掌心朝下
     const roll = lerp(...FIST.turn, out)
@@ -341,7 +377,7 @@ export class Avatar {
       setDigits(hand, 0)
       return
     }
-    const grip = GRIP[held.type] ?? DEFAULT_GRIP
+    const grip = (isOpenBook(held) ? GRIP.openBook : GRIP[held.type]) ?? DEFAULT_GRIP
     const { object } = held
     const raise = side === 'right' ? Math.max(this.itemManager.throwLift, this.itemManager.pourTilt) : 0 // 瓶子往前倒時也一樣，手掌才不會翻轉
     object.updateMatrixWorld()
@@ -452,6 +488,9 @@ export class Avatar {
     view.quaternion.setFromRotationMatrix(new THREE.Matrix4().lookAt(view.position, look, THREE.Object3D.DEFAULT_UP))
   }
 }
+
+/** 正在讀的書（magicBook.js 的 setBook） */
+const isOpenBook = item => item.object.userData.state === 'read'
 
 /** 腿彎起來：腳踝在髖下面 height、前面 foot 公尺時，大腿往前抬（負的）與膝蓋彎幾弧度 */
 function bendLeg(height, foot) {

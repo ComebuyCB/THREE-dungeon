@@ -15,7 +15,7 @@ const AWAY = 'away' // 在別人的背包裡、消失了
  * - 物品：每個物品有編號（item.id，每台一樣）。每次送之前比對狀態（在地上、別人身上、火把台、任務的位置、種類），變了才送；
  *   誰丟的、踢到的，就由誰的電腦算物理，飛的途中一直送位置，停下來送最後的位置；別台照著播放，不自己算
  * - 機關：寶箱、柵欄、陷阱、書台桌、土壤、篝火：狀態變了才送，別台做一樣的事
- * - 玩家之間：會互相擋住（bodies，每台只推自己）；揮擊打得到（strike），由打的人判斷、被打的人自己扣生命
+ * - 玩家之間：會互相擋住（bodies，每台只推自己）；揮擊打得到（strike），由打的人判斷、被打的人自己扣生命、往後退；丟的東西會撞到人彈開（people，由丟的人算）
  * - 兩個人同時拿同一個：編號小的拿到（房主 = 0）
  * - 自己的地下城還沒做完時，收到的先排隊
  * 還沒同步的：史萊姆（多人時不出現）、倒數、刻的記號、腳步聲
@@ -84,6 +84,7 @@ export class Multiplayer {
     ;[...this.players.keys()].forEach(index => this._removePlayer(index, true))
     this.isPlaying = false
     this.queue = []
+    this.game.avatar?.setSeat(null)
     this.room.close()
   }
 
@@ -94,21 +95,31 @@ export class Multiplayer {
 
   /** 小地圖上的點 */
   get dots() {
-    return [...this.players.values()].filter(p => p.state && !p.isHidden).map(({ body, seat }) => ({ x: body.position.x, z: body.position.z, color: PLAYER_COLORS[seat] }))
+    return [...this.players.values()].filter(p => p.state && !p.isHidden && !p.isArriving).map(({ body, seat }) => ({ x: body.position.x, z: body.position.z, color: PLAYER_COLORS[seat] }))
   }
 
   /** 會擋路的其他玩家（自己的碰撞用）：推不動，自己退開；每台都一樣，所以擠在一起會互相讓開 */
   get bodies() {
     const { player } = this.game
+    if (!this.game.hasMoved) return [] // 自己還沒走動：跟大家都不碰撞
     return [...this.players.values()].filter(other => other.isSolid && other.body.position.y < player.position.y + player.eye).map(other => {
       const { x, y, z } = other.body.position
       return { x, z, r: player.radius, top: y + other.eye, push: () => 0 }
     })
   }
 
-  /** 揮擊：打準心前面最近的玩家；回傳 { distance, surface }，沒打到 = null */
-  strike(origin, forward, reach, attack) {
-    if (!this.isOn) return null
+  /** 丟的東西撞得到的其他玩家（physics.js 的 movePeople） */
+  get people() {
+    if (!this.game.hasMoved) return []
+    return [...this.players].filter(([, other]) => other.isPresent).map(([id, { body, eye }]) => {
+      const { x, y, z } = body.position
+      return { id, x, y, z, yaw: body.yaw, eye, isDown: body.isDown }
+    })
+  }
+
+  /** 揮擊：打準心前面最近的玩家，對方往後退 knock 公尺；回傳 { distance, surface }，沒打到 = null */
+  strike(origin, forward, reach, attack, knock) {
+    if (!this.isOn || !this.game.hasMoved) return null
     const flat = Math.hypot(forward.x, forward.z) || 1e-6
     const { slimes, player } = this.game
     const [hit] = [...this.players].filter(([, other]) => other.isSolid).map(([index, other]) => {
@@ -119,11 +130,16 @@ export class Multiplayer {
       const distance = Math.max(0, far - player.radius)
       const aim = origin.y + (forward.y / flat) * distance // 準心那條線到他身上時多高
       const isHit = distance < reach && off < HIT.angle && aim > y - HIT.up && aim < y + other.eye + HIT.up
-      return isHit && (!slimes.canSee || slimes.canSee(origin, other.body.position.clone().setY(y + other.eye * 0.7))) ? { index, distance } : null
+      return isHit && (!slimes.canSee || slimes.canSee(origin, other.body.position.clone().setY(y + other.eye * 0.7))) ? { index, distance, x: round(dx), z: round(dz) } : null
     }).filter(Boolean).sort((a, b) => a.distance - b.distance)
     if (!hit) return null
-    this.room.send({ t: 'hit', to: hit.index, attack })
+    this.room.send({ t: 'hit', to: hit.index, attack, knock, x: hit.x, z: hit.z })
     return { distance: hit.distance, surface: 'soft' }
+  }
+
+  /** 自己丟的東西打到 index 那個人；(x, z) = 往他的方向 */
+  bump(index, { x, z }) {
+    if (this.isOn) this.room.send({ t: 'bump', to: index, x: round(x), z: round(z) })
   }
 
   /** 每個畫面（遊戲中）；isVisible(cell) = 圖塊看不看得到 */
@@ -131,20 +147,15 @@ export class Multiplayer {
     if (!this.isOn) return
     const { game } = this
     const now = performance.now() / 1000
-    const isReady = !game.stream // 整座地下城都做好了，物品才對得起來
-    if (isReady) {
-      this.queue.splice(0).forEach(message => this._apply(message))
-      this._play(now)
-    }
+    this.queue.splice(0).forEach(message => this._apply(message))
+    this._play(now)
     this.time += delta
     if (this.time >= RATE) {
       this.time %= RATE
       this._sendPlayer(now)
-      if (isReady) {
-        this._scanItems()
-        this._scanFlags()
-        this._sendMoves(now)
-      }
+      this._scanItems()
+      this._scanFlags()
+      this._sendMoves(now)
     }
     this.players.forEach(player => player.update(delta, now, (x, z) => {
       const cell = game.dungeon.getCell(x, z)
@@ -162,6 +173,7 @@ export class Multiplayer {
   _begin({ seed, floor }) {
     this.isPlaying = true
     this.members = new Map(this.room.players.map(player => [player.index, { seat: player.seat, name: this.room.nameOf(player) }]))
+    this.game.avatar.setSeat(this.room.seatOf()) // 自己的人物（第三人稱、低頭看得到的腰繩）
     this.known.clear()
     this.flags.clear()
     this.queue = []
@@ -178,7 +190,8 @@ export class Multiplayer {
       if (!this.clocks.has(from)) this.clocks.set(from, new Clock(DELAY))
       this.clocks.get(from).receive(message.s, now)
     }
-    if (message.t === 'hit') return message.to === this.room.index && this.game.hurtByPlayer(message.attack, FRIENDLY) // 跟地下城做好了沒有無關，馬上算
+    if (message.t === 'hit') return message.to === this.room.index && this.game.hurtByPlayer(message, FRIENDLY) // 跟地下城做好了沒有無關，馬上算
+    if (message.t === 'bump') return message.to === this.room.index && this.game.bumpByItem(message)
     if (message.t !== 'player') return this.queue.push(message)
     if (this.game.isLoading || this.game.isTitle) return // 還在載入：之後再顯示
     if (!this.players.has(from)) this.players.set(from, new RemotePlayer({ ...(this.members.get(from) ?? { seat: from, name: this._nameOf(from) }), game: this.game }))
@@ -209,14 +222,18 @@ export class Multiplayer {
       a: +player.isAirborne,
       k: +player.isCrouch,
       z: +(vitals.state !== 'up'), // 倒地
+      b: player.hurt ? [player.hurt.time, player.hurt.x, player.hurt.z].map(round) : 0, // 被打到的反應
       h: hands.held?.type ?? null,
       o: hands.offhand?.type ?? null,
       w: swing ? [round(swing.time), swing.length, +swing.isWeapon] : 0,
       c: holding && !holding.run && !holding.isToss ? round(holding.time) : 0,
       d: drinking ? round(drinking.time) : 0,
       u: round(hands.pourTilt),
+      r: +!!hands.reading, // 正在讀書
       l: round(castHand.lift),
       f: round(hands.followTime),
+      m: +this.game.hasMoved, // 走動過了：開始有碰撞、會受傷
+      e: +this.game.isArriving, // 還在跑下樓梯：先不顯示
       x: +(escapeTime > 0 || !!isResult), // 逃出去了：人物消失
     })
   }
@@ -399,7 +416,7 @@ export class Multiplayer {
   _devices() {
     const { quests, dungeon, itemManager } = this.game
     const list = []
-    quests.chests.forEach(chest => list.push([`chest${keyOf(chest.feature)}`, chest.isOpen, () => chest.open(true)]))
+    quests.chests.forEach(chest => list.push([`chest${keyOf(chest.feature)}`, chest.isOpen && (chest.isEmpty ? 'empty' : true), state => chest.open(true, state === 'empty')]))
     quests.traps.forEach(trap => list.push([`trap${keyOf(trap.feature)}`, trap.isPressed, () => quests.pressTrap(trap)]))
     quests.lecterns.forEach(lectern => list.push([`book${keyOf(lectern.book)}`, lectern.isRead, () => lectern.read()]))
     quests.sources.forEach(source => list.push([`source${keyOf(source)}`, source.isUsed, () => source.finish()]))
@@ -418,10 +435,12 @@ export class Multiplayer {
     })
   }
 
+  /** isOn = true / false；寶箱打開了、裡面是空的 = 'empty' */
   _applyFlag({ key, isOn }) {
     const device = this._devices().find(([name]) => name === key)
+    if (device && !!device[1] === !!isOn) return this.flags.set(key, device[1]) // 已經一樣了（兩個人同時開寶箱：各自照自己的）
     this.flags.set(key, isOn)
-    if (device && device[1] !== isOn) device[2](isOn)
+    device?.[2](isOn)
   }
 }
 
