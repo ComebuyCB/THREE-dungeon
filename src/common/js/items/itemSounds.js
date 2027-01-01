@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { getCaveReverb } from '../audio/caveReverb.js'
 
-const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape', 'rewind', 'backstab', 'page'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
+const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'mark', 'block', 'squish', 'chime', 'escape', 'rewind', 'backstab', 'page'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
@@ -216,9 +216,10 @@ export class ItemSounds {
     this._noise({ type: 'lowpass', from: 700, to: 150, q: 0.7, length: 0.18, gain: 0.6, delay: 0.62 })
   }
 
-  /** 在牆上刻記號：石頭刮兩下 */
-  scratch() {
-    ;[0, 0.16].forEach(delay => this._noise({ type: 'bandpass', from: 2600, to: 1500, q: 1.4, length: 0.13, gain: 0.3, attack: 0.1, delay }))
+  /** 放標記：往上的兩個音；isRemoved = 拿掉：往下 */
+  mark(isRemoved = false) {
+    const notes = isRemoved ? [880, 587] : [587, 880]
+    notes.forEach((hz, n) => this._tone({ from: hz, to: hz, length: 0.16, gain: 0.16, delay: n * 0.08, attack: 0.02 }))
   }
 
   /** 踩到陷阱石塊：完整播放陷阱的音檔（trap.mp3）；音檔還沒載入就用合成的摩擦聲 */
@@ -248,6 +249,13 @@ export class ItemSounds {
   backstab() {
     this._tone({ from: 150, to: 48, length: 0.22, gain: 0.7, attack: 0.01 })
     this._noise({ type: 'bandpass', from: 2400, to: 500, q: 0.8, length: 0.14, gain: 0.5, attack: 0.02 })
+  }
+
+  /** 用劍擋下攻擊：「鏘」，鐵器聲加上高高的餘音 */
+  block() {
+    this._varied('blade', 0.9)
+    ;[2093, 3136, 4410].forEach((hz, n) => this._tone({ from: hz, to: hz * 0.985, length: 0.3 / (n + 1), gain: 0.14 / (n + 1), attack: 0.005 }))
+    this._noise({ type: 'bandpass', from: 4200, to: 1800, q: 1.2, length: 0.08, gain: 0.5, attack: 0.02 })
   }
 
   /** 翻書頁：紙沙沙地滑過去 */

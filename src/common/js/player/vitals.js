@@ -2,7 +2,7 @@
 export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100, knock: 0.4 } // knock = 打到對方時，對方往後退幾公尺（看攻擊的人，跟對方是誰無關）
 export const KNOCK_DECAY = 8 // 擊退：每秒慢下來的快慢（一開始的速度 = 退的距離 × 這個）
 const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）；玩家揮一下的時間（itemManager.js 的 SWING）比這個長一點，連續打隊友每一下都算
-const DOWN = { time: 120, rises: 1, health: 0.3, safe: 5 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷
+export const DOWN = { time: 120, rises: 1, health: 0.3, safe: 5, lives: 3 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷；lives = 虛血幾格（倒地時每受傷一次少一格，不管多痛）
 const REST = { healed: 0.5, down: 0.1 } // 到下一層時：站著的回復幾成；倒著爬過去的只有幾成
 
 /**
@@ -14,7 +14,7 @@ export function damageOf(attack, defense) {
 }
 
 /**
- * Vitals：玩家的生命：站著（up）→ 生命歸零倒地（down，只能爬行）→ 自己念咒語爬起來，或時間到死亡（dead）
+ * Vitals：玩家的生命：站著（up）→ 生命歸零倒地（down，只能爬行）→ 自己念咒語爬起來，或時間到、3 格虛血用完就死亡（dead）
  */
 export class Vitals {
   constructor(options) {
@@ -47,6 +47,7 @@ export class Vitals {
     this.state = 'up'
     this.safeTime = 0 // 還有幾秒不會受傷
     this.downTime = 0 // 倒地：還有幾秒死亡
+    this.lives = DOWN.lives // 倒地：虛血剩幾格
     this.rises = DOWN.rises // 還可以自己爬起來幾次
   }
 
@@ -60,9 +61,13 @@ export class Vitals {
     return Math.min(PLAYER.health, this.health + PLAYER.health * REST.healed)
   }
 
-  /** 被攻擊；scale = 傷害再乘多少（隊友打到的比較輕）；回傳扣了多少（0 = 沒有受傷） */
-  hurt(attack, scale = 1) {
-    if (this.state !== 'up' || this.safeTime > 0) return 0
+  /**
+   * 被攻擊；scale = 傷害再乘多少（隊友打到的比較輕）；isCombo = 連續攻擊的第二下（劍聖的連砍）：不受前一下的無敵影響；回傳扣了多少（0 = 沒有受傷）
+   * 倒地時（隊友、地形；怪物不理倒地的人）：扣一格虛血，連砍也只算一次
+   */
+  hurt(attack, scale = 1, isCombo = false) {
+    if (this.isDown) return this._hurtDown()
+    if (this.state !== 'up' || this.safeTime > (isCombo ? SAFE_TIME : 0)) return 0
     const damage = Math.max(1, Math.round(damageOf(attack, PLAYER.defense) * scale))
     this.health = Math.max(this.isUndying ? 1 : 0, this.health - damage)
     this.safeTime = SAFE_TIME
@@ -109,7 +114,17 @@ export class Vitals {
     if (!this.rises && !this.canBeHelped()) return this._die()
     this.state = 'down'
     this.downTime = DOWN.time
+    this.lives = DOWN.lives
     this.onDown?.()
+  }
+
+  _hurtDown() {
+    if (this.safeTime > 0) return 0
+    this.lives--
+    this.safeTime = SAFE_TIME
+    this.onHurt?.(0)
+    if (!this.lives) this._die()
+    return 1
   }
 
   _die() {

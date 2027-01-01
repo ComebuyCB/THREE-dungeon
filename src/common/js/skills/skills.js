@@ -9,6 +9,7 @@ export const SKILLS = {
   rewind: { name: '時間回溯', key: 'Z', cooldown: 10, bottle: 'holyWater' },
   tireless: { name: '無限精力', bottle: 'lifeSoil' },
   sense: { name: '感知', bottle: 'redPotion' },
+  swordsman: { name: '劍聖', bottle: 'lifeSoil' }, // 拿著劍時的動作、傷害：items/itemManager.js 的 BLADE
 }
 
 /** 放著的兩瓶（種類的清單）是不是這個配方 */

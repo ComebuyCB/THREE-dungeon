@@ -3,16 +3,19 @@ import { drawMapIcon } from './mapIcons.js'
 
 const LEGEND_WIDTH = 168 // 大地圖左邊的圖例多寬（CSS 像素）
 const TERRAIN_ICONS = { square: 'statue', chest: 'chest', tree: 'tree' } // 地形（tileBuilder 的 map）→ 圖示；落石堆照實際大小畫，沒有圖示
+const FRAMES = { chest: 'square', statue: 'none', tree: 'none' } // 外框：可以互動但搬不動的 = 方形、不能互動的 = 沒有；物品 = 圓形
+const FAN = { player: { angle: 90, range: 6 }, slime: { angle: 60, range: 6 } } // 大地圖上人物、史萊姆面向哪裡的扇形：幾度、多遠（公尺）
+const HOVER = 16 // 大地圖：滑鼠離標記多近算指著它（CSS 像素）
 const LEGEND = [
   { icon: 'player', name: '你的位置' },
-  { icon: 'gate', color: '#fff', name: '重要的地方（白框）' },
-  { icon: 'ironSword', name: '重要的道具' },
+  { icon: 'mark', name: '標記' },
+  { icon: 'ironSword', name: '物品（圓框）' },
   { icon: 'redPotion', name: '紅色藥水' },
-  { icon: 'chest', name: '寶箱' },
-  { icon: 'statue', name: '雕像' },
-  { icon: 'fire', name: '火堆' },
-  { icon: 'deadFire', name: '熄滅的火堆' },
-  { icon: 'mark', name: '刻的記號' },
+  { icon: 'gate', color: '#fff', frame: 'square', name: '重要的地方（方框）' },
+  { icon: 'chest', frame: 'square', name: '寶箱' },
+  { icon: 'fire', frame: 'square', name: '火堆' },
+  { icon: 'deadFire', frame: 'square', name: '熄滅的火堆' },
+  { icon: 'statue', frame: 'none', name: '雕像（無外框）' },
   { icon: 'unknown', name: '尚未探索', needsSense: true },
 ]
 
@@ -25,9 +28,9 @@ const LEGEND = [
  *   跟它們相通、還沒進去過的圖塊畫成深色（可以去、尚未探索），其他的一律不畫
  *   房間整間畫成一塊深色的地板，有牆的邊畫一條亮線（洞口留空），所在的那一間亮一點
  *   地形：褐色 = 土（墓碑房、大樹下面）、白灰色方塊 = 雕像、橘褐色小長方形 = 寶箱、灰色半圓 = 起點堵住門的落石堆、綠色圓 = 中央的大樹、橘點 / 灰圈 = 燒著 / 熄滅的火堆
- *   紅點 = 地上的紅藥水、白圈 = 任務的地點、黃點 = 任務的道具（鐵劍、空瓶、聖水瓶、土壤瓶）、白色叉叉 = 玩家自己刻的記號
+ *   紅點 = 地上的紅藥水、白圈 = 任務的地點、黃點 = 任務的道具（鐵劍、空瓶、聖水瓶、土壤瓶）、叉叉 = 放的標記（顏色 = 誰放的）
  * - 除錯（full，按 O 切換）：整張地圖、圖塊編號、全部的點；特殊房的正中間寫房名的第一個字（石、雕、圖、墓、木、寶）
- * - 大地圖（isWhole，按 Tab）：範圍是整座地下城，畫法跟平常的小地圖一樣（只畫走過的），點換成看得懂的圖示，左邊有圖例，正下方寫現在在哪裡
+ * - 大地圖（isWhole，按 Tab）：範圍是整座地下城，畫法跟平常的小地圖一樣（只畫走過的），點換成看得懂的圖示，左邊有圖例，正下方寫現在在哪裡；人物、史萊姆前面有一片扇形 = 面向；滑鼠指著標記（markAt）可以跟隨、刪除（main.js）
  */
 export class Minimap {
   constructor(options) {
@@ -98,7 +101,7 @@ export class Minimap {
    */
   draw(player, current, dots = {}) {
     if (!this.layout) return
-    if (current) this._explore(current)
+    if (current) this.explore(current)
     if (this.isWhole) this._fitCanvas()
     if (!this.canvas.width || !this.canvas.height) return // 大地圖藏起來（正在看見聞）
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
@@ -106,15 +109,21 @@ export class Minimap {
     else this._drawLocal(player, current, dots)
   }
 
-  // internal
+  /** 大地圖：畫面上這一點（CSS 像素，從畫布左上角算）指著哪一個標記（marks 的 ref）；沒有 = null */
+  markAt(x, y) {
+    const near = (this.markSpots ?? []).map(({ ref, at }) => ({ ref, off: Math.hypot(at[0] / this.unit - x, at[1] / this.unit - y) })).filter(({ off }) => off < HOVER)
+    return near.sort((a, b) => a.off - b.off)[0]?.ref ?? null
+  }
 
-  /** 走進房間 = 整間都看過了；隔壁就是出口的樓梯 = 樓梯也一起 */
-  _explore(current) {
+  /** 走進房間 = 整間都看過了；隔壁就是出口的樓梯 = 樓梯也一起（多人：別人走進去的也算，main.js） */
+  explore(current) {
     const { cells, size } = this.layout
     const room = roomOf(current)
     const exits = room.flatMap(c => DIRS.filter(d => c.mask & d.bit).map(d => cells[(c.j + d.dj) * size + c.i + d.di])).filter(c => c?.isExit || c?.isStairsPart)
     ;[...room, ...exits.flatMap(roomOf)].forEach(c => this.explored.add(c))
   }
+
+  // internal
 
   /** 畫布的像素數跟著畫面大小 */
   _fitCanvas() {
@@ -208,10 +217,11 @@ export class Minimap {
       const j = Math.round(p.z / tileSize)
       return [...open].some(c => c.i === i && c.j === j)
     }
-    const isKnown = (p, k) => p.isAlways || (isFog ? k === 'marks' || k === 'players' || (k === 'slimes' ? this.sight.canSee(player, p) : this.sight.hasSeen(p)) : isInExplored(p)) // isAlways：還沒走到也標出來（圖書館的線索）；會跑的史萊姆只畫現在看得到的
+    const isKnown = (p, k) => p.isAlways || k === 'marks' || k === 'players' || (isFog ? (k === 'slimes' ? this.sight.canSee(player, p) : this.sight.hasSeen(p)) : isInExplored(p)) // isAlways：還沒走到也標出來（圖書館的線索）；會跑的史萊姆只畫現在看得到的
     const known = Object.fromEntries(Object.entries(dots).map(([k, list]) => [k, list.filter(p => isKnown(p, k))]))
     if (this.isWhole) {
-      this._drawIcons(known, at, open, isFog)
+      this._drawFan(at(player.x, player.z), player.yaw, FAN.player, this.playerColor, s)
+      this._drawIcons(known, at, open, isFog, s)
       this._drawNames(shown, current, at)
       this._drawLegend()
       this._drawPlayer(...at(player.x, player.z), player.yaw, 1.7 * this.unit)
@@ -231,19 +241,37 @@ export class Minimap {
     return this.layer
   }
 
-  /** 畫上現在看的方向（扇形），再切掉沒看過的地方 */
-  _cut(ctx, at, s, player) {
-    const { sight } = this
-    const [x, y] = at(player.x, player.z)
-    const r = sight.radius * s
-    const facing = Math.atan2(Math.cos(player.yaw), Math.sin(player.yaw))
+  /** 大地圖：人物、史萊姆前面的扇形（面向哪裡） */
+  _drawFan([x, y], yaw, { angle, range }, color, s) {
+    const { ctx } = this
+    const r = Math.max(range * s, 26 * this.unit)
+    const facing = facingOf(yaw)
+    const half = (angle / 360) * Math.PI
     const glow = ctx.createRadialGradient(x, y, 0, x, y, r)
-    glow.addColorStop(0, 'rgba(255, 226, 170, .3)')
-    glow.addColorStop(1, 'rgba(255, 226, 170, .06)')
+    glow.addColorStop(0, `${color}b0`)
+    glow.addColorStop(1, `${color}28`)
     ctx.fillStyle = glow
     ctx.beginPath()
-    ctx.arc(x, y, r, facing - Math.PI / 2, facing + Math.PI / 2)
+    ctx.moveTo(x, y)
+    ctx.arc(x, y, r, facing - half, facing + half)
     ctx.fill()
+  }
+
+  /** 畫上現在看的方向（扇形；大地圖改用 _drawFan），再切掉沒看過的地方 */
+  _cut(ctx, at, s, player) {
+    const { sight } = this
+    if (!this.isWhole) {
+      const [x, y] = at(player.x, player.z)
+      const r = sight.radius * s
+      const facing = facingOf(player.yaw)
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, r)
+      glow.addColorStop(0, 'rgba(255, 226, 170, .3)')
+      glow.addColorStop(1, 'rgba(255, 226, 170, .06)')
+      ctx.fillStyle = glow
+      ctx.beginPath()
+      ctx.arc(x, y, r, facing - Math.PI / 2, facing + Math.PI / 2)
+      ctx.fill()
+    }
     ctx.globalCompositeOperation = 'destination-in'
     ctx.drawImage(sight.canvas, ...at(sight.edge.x, sight.edge.z), sight.length * s, sight.length * s)
     ctx.globalCompositeOperation = 'source-over'
@@ -302,22 +330,24 @@ export class Minimap {
     this._drawPlayer(...at(player.x, player.z), player.yaw)
   }
 
-  /** 大地圖的圖示：地形的在下面，任務的在最上面；任務的地點寫上名稱 */
-  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, open, isFog) {
+  /** 大地圖的圖示：地形的在下面，任務的在最上面；有 label 的（線索說的圖書館）寫上名稱 */
+  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, open, isFog, s) {
     const { ctx, unit, images } = this
-    const icon = (name, p, r, color) => {
+    const icon = (name, p, r, style) => {
       const [x, y] = at(p.x, p.z)
-      drawMapIcon(ctx, name, x, y, r * unit, images, color)
+      drawMapIcon(ctx, name, x, y, r * unit, images, { frame: FRAMES[name], ...style })
     }
     open.forEach(c => this.tiles?.[c.n - 1]?.map?.forEach(m => {
       const p = { x: c.x + m.x, z: c.z + m.z }
       if (TERRAIN_ICONS[m.shape] && (!isFog || this.sight.hasSeen(p))) icon(TERRAIN_ICONS[m.shape], p, m.shape === 'tree' ? 14 : 10)
     }))
-    fires.forEach(p => icon(p.isLit ? 'fire' : 'deadFire', p, 10))
+    fires.forEach(p => icon(p.isLit ? 'fire' : 'deadFire', p, 10, { frame: 'square' }))
     potions.forEach(p => icon('redPotion', p, 11))
     items.forEach(p => icon(p.type, p, 13))
     const spots = quests.filter((p, k) => quests.findIndex(q => q.icon === p.icon && Math.hypot(q.x - p.x, q.z - p.z) < 2) === k) // 書台桌左右兩個位置算一個
-    spots.forEach(p => icon(p.icon, p, 15, '#fff'))
+    spots.forEach(p => icon(p.icon, p, 14, { color: '#fff', frame: 'square' }))
+    slimes.forEach(p => this._drawFan(at(p.x, p.z), p.yaw, FAN.slime, '#5fe36e', s))
+    players.forEach(p => this._drawFan(at(p.x, p.z), p.yaw, FAN.player, p.color, s))
     slimes.forEach(p => icon('slime', p, 11))
     players.forEach(p => {
       const [x, y] = at(p.x, p.z)
@@ -326,10 +356,21 @@ export class Minimap {
       ctx.fillStyle = p.color
       ctx.fill()
     })
-    marks.forEach(p => this._drawCross(...at(p.x, p.z), 7 * unit, 3 * unit))
+    this.markSpots = marks.map(p => ({ ref: p.ref, at: at(p.x, p.z) }))
+    marks.forEach(p => {
+      const [x, y] = at(p.x, p.z)
+      if (p.isFollowed) {
+        ctx.beginPath()
+        ctx.arc(x, y, 13 * unit, 0, Math.PI * 2)
+        ctx.lineWidth = 2 * unit
+        ctx.strokeStyle = p.color
+        ctx.stroke()
+      }
+      this._drawCross(x, y, 7 * unit, 3 * unit, p.color)
+    })
     spots.forEach(p => {
       const [x, y] = at(p.x, p.z)
-      this._write(p.label, x, y + 25 * unit, 13, '#fff')
+      if (p.label) this._write(p.label, x, y + 25 * unit, 13, '#fff')
     })
   }
 
@@ -347,27 +388,27 @@ export class Minimap {
   _drawLegend() {
     const { ctx, unit, images } = this
     const x = 36 * unit
-    LEGEND.filter(({ needsSense }) => this.isSensing || !needsSense).forEach(({ icon, color, name }, k) => {
+    LEGEND.filter(({ needsSense }) => this.isSensing || !needsSense).forEach(({ icon, color, frame, name }, k) => {
       const y = (88 + k * 34) * unit
       if (icon === 'player') this._drawPlayer(x, y, Math.PI, 1.7 * unit)
-      else if (icon === 'mark') this._drawCross(x, y, 7 * unit, 3 * unit)
+      else if (icon === 'mark') this._drawCross(x, y, 7 * unit, 3 * unit, '#7fe9ff')
       else if (icon === 'unknown') {
         ctx.fillStyle = this.unknownColor
         ctx.fillRect(x - 11 * unit, y - 9 * unit, 22 * unit, 18 * unit)
-      } else drawMapIcon(ctx, icon, x, y, 12 * unit, images, color)
+      } else drawMapIcon(ctx, icon, x, y, 12 * unit, images, { color, frame })
       this._write(name, x + 22 * unit, y, 14, '#e9e2d6', 'left')
     })
   }
 
-  _drawCross(x, y, r, width) {
+  _drawCross(x, y, r, width, color) {
     const { ctx } = this
     ctx.beginPath()
     ctx.moveTo(x - r, y - r)
     ctx.lineTo(x + r, y + r)
     ctx.moveTo(x + r, y - r)
     ctx.lineTo(x - r, y + r)
-    ;[['rgba(0, 0, 0, .8)', 2], ['#fff', 1]].forEach(([color, wide]) => {
-      ctx.strokeStyle = color
+    ;[['rgba(0, 0, 0, .8)', 2], [color, 1]].forEach(([tone, wide]) => {
+      ctx.strokeStyle = tone
       ctx.lineWidth = width * wide
       ctx.stroke()
     })
@@ -445,13 +486,15 @@ export class Minimap {
     marks.forEach(p => {
       const [x, y] = at(p.x, p.z)
       const r = 3.5 * scale
-      ctx.strokeStyle = 'rgba(240, 236, 226, .95)'
+      ctx.strokeStyle = p.color
+      ctx.lineWidth = 2
       ctx.beginPath()
       ctx.moveTo(x - r, y - r)
       ctx.lineTo(x + r, y + r)
       ctx.moveTo(x + r, y - r)
       ctx.lineTo(x - r, y + r)
       ctx.stroke()
+      ctx.lineWidth = 1.5
     })
     // 篝火、火盆、燈座：燒著的 = 橘色、熄滅的 = 灰色的圈
     fires.forEach(p => {
@@ -474,7 +517,7 @@ export class Minimap {
     const { ctx } = this
     ctx.save()
     ctx.translate(px, py)
-    ctx.rotate(Math.atan2(Math.cos(yaw), Math.sin(yaw)))
+    ctx.rotate(facingOf(yaw))
     ctx.scale(scale, scale)
     ctx.fillStyle = this.playerColor
     ctx.beginPath()
@@ -490,4 +533,9 @@ export class Minimap {
     ctx.fill()
     ctx.restore()
   }
+}
+
+/** 面向（世界的前方 = (-sin yaw, -cos yaw)）→ 畫布上的角度（右 = 東 = -x、下 = 南 = -z） */
+function facingOf(yaw) {
+  return Math.atan2(Math.cos(yaw), Math.sin(yaw))
 }

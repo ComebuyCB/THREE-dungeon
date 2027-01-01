@@ -4,11 +4,11 @@ import { drawing } from './knowledgeDrawings.js'
  * 見聞：讀華麗書本得到的知識（按 Tab 的「見聞」看）
  *   category：分類；title：名稱（得到時的提示，10 個字以內）；lines：書的左頁（最多 8 行、每行最多 12 個字）；foot：右頁插圖下面一行
  *   fact：見聞頁上的白話說明，只寫習性，不寫數值（幾公尺、幾秒、幾倍）；draw：插圖（knowledgeDrawings.js）
- *   topics：一本寫好幾個主題的（史萊姆、道具、地城，一類一本）：每個主題有自己的 title、lines、foot、fact、draw；打開的書左右各一個，多的翻下一頁（滾輪）
+ *   topics：一本寫好幾個主題的（史萊姆、武器、道具、地城，一類一本）：每個主題有自己的 title、lines、foot、fact、draw；打開的書左右各一個，多的翻下一頁（滾輪）
  * 分類是「技能」的 = 學技能用的書（編號 = skills/skills.js 的 SKILLS），每座地下城每一種都有一本；配方每座不一樣，寫在最前面（skillPage）
  * 「下一層入口」每座地下城不一樣（entryMethods.js），不在這裡
  */
-export const CATEGORIES = ['入口', '技能', '怪物', '道具', '地城']
+export const CATEGORIES = ['入口', '技能', '怪物', '武器', '道具', '地城']
 
 export const KNOWLEDGE = {
   light: {
@@ -34,6 +34,12 @@ export const KNOWLEDGE = {
     lines: ['獻在書台兩側。', '', '將此書置於中央。', '走過的路，', '便能再走回去。'],
     foot: '片刻之前的自己',
     fact: '之後按 Z，沿著走過的路退回一小段。',
+  },
+  swordsman: {
+    category: '技能', title: '劍聖', draw: drawing.swordsman,
+    lines: ['獻在書台兩側。', '', '將此書置於中央。', '手中有劍時，', '一息之間，可斬兩次。'],
+    foot: '舉得越高，落得越重',
+    fact: '之後右手拿著劍：點左鍵連砍兩下；按住左鍵把劍舉高，放開往下重劈，按越久越痛；按住右鍵格擋前方的攻擊。按住中鍵投擲時劍尖朝前，會刺傷打到的對象。',
   },
   slime: {
     category: '怪物', title: '史萊姆',
@@ -67,6 +73,11 @@ export const KNOWLEDGE = {
         foot: '土會慢慢長回來',
         fact: '拿空瓶對著墓地發光的土按 E 裝起來，過一陣子會再長出來。撒在史萊姆身上，牠會變成石頭：按 E 可以搬走，也能踩上去。',
       },
+    ],
+  },
+  weapons: {
+    category: '武器', title: '武器手札',
+    topics: [
       {
         title: '騎士的劍', draw: drawing.sword,
         lines: ['石像握著真正的鐵劍。', '它不會介意你借走。', '', '赤手空拳，', '要打上許久的東西，', '有了劍，便快得多。', '', '大寶箱裡，也有一把。'],

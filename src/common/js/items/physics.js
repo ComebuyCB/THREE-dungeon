@@ -25,7 +25,7 @@ export class Physics {
   constructor(options) {
     const def = {
       dungeon: null, // DungeonBuilder
-      onPerson: null, // (id, speed, { x, z }) → 飛行中的物件打到其他玩家（movePeople 的 id）：speed 同 onImpact，(x, z) = 從物件往那個人的方向
+      onPerson: null, // (body, id, speed, { x, z }) → 飛行中的物件打到其他玩家（movePeople 的 id）：speed 同 onImpact，(x, z) = 從物件往那個人的方向
       onImpact: null, // (body, speed, surface) → 物件撞到東西：speed = 這一下速度改變多少（公尺 / 秒），surface = 撞到什麼（stone、wood、metal、soft）
       minImpact: 0.7, // 比這個輕的不算撞到（滾動、慢慢停下來時一直碰地）
       minSpeed: 0.9, // 撞到之前至少要這麼快（公尺 / 秒）：幾乎不動的東西被石板推一下不算
@@ -316,7 +316,7 @@ export class Physics {
     const person = body.isFlying && speed >= this.minImpact ? this._personAt(body) : null
     if (person !== null) {
       const [at, from] = [this.people.get(person).body.translation(), body.translation()]
-      this.onPerson?.(person, speed, { x: at.x - from.x, z: at.z - from.z })
+      this.onPerson?.(body, person, speed, { x: at.x - from.x, z: at.z - from.z })
     }
     if (speed >= this.minImpact) this.onImpact?.(body, speed, this._touching(body))
   }

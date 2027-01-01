@@ -1,5 +1,5 @@
 /**
- * 大地圖的圖示：深色圓底 + 彩色外框，中間畫簡單的圖案（藥水、瓶子用背包的圖示照片），遠看也認得出來
+ * 大地圖的圖示：深色的底，物品 = 圓形外框、可以互動但搬不動的 = 方形外框、不能互動的擺設 = 沒有外框；中間畫簡單的圖案（藥水、瓶子用背包的圖示照片），遠看也認得出來
  * 圖案都畫在 -1 ~ 1 的範圍裡，由 drawMapIcon 放到指定的位置與大小
  */
 const BONE = '#d9d4c6'
@@ -116,20 +116,21 @@ const ITEM_COLORS = { redPotion: '#e0403a' }
  * @param {string} name SHAPES 的名稱，或物件的種類（images 裡有圖）
  * @param {number} r 圓底的半徑（像素）
  * @param {{ [type: string]: HTMLImageElement }} images 物件的圖示
- * @param {string} [color] 換一種外框顏色（任務的地點）
+ * @param {{ color?: string, frame?: 'circle' | 'square' | 'none' }} [style] color = 換一種外框顏色（任務的地點）
  */
-export function drawMapIcon(ctx, name, x, y, r, images, color) {
+export function drawMapIcon(ctx, name, x, y, r, images, { color, frame = 'circle' } = {}) {
   const shape = SHAPES[name]
   const image = images[name]
   ctx.save()
   ctx.translate(x, y)
   ctx.beginPath()
-  ctx.arc(0, 0, r, 0, Math.PI * 2)
+  if (frame === 'square') ctx.roundRect(-r * 0.94, -r * 0.94, r * 1.88, r * 1.88, r * 0.18)
+  else ctx.arc(0, 0, r, 0, Math.PI * 2)
   ctx.fillStyle = 'rgba(16, 12, 9, .92)'
   ctx.fill()
   ctx.lineWidth = Math.max(1.5, r * 0.13)
   ctx.strokeStyle = color ?? shape?.color ?? ITEM_COLORS[name] ?? '#ffd84a'
-  ctx.stroke()
+  if (frame !== 'none') ctx.stroke()
   if (shape) {
     ctx.scale(r * 0.82, r * 0.82)
     shape.draw(ctx)

@@ -31,9 +31,10 @@ export const SOUND_GROUPS = {
     squish: { name: '史萊姆跳', level: 3, play: s => s.squish(1) },
     cast: { name: '念咒語（點亮）', level: 0.2, play: s => s.cast() },
     rewind: { name: '時間回溯', level: 0.8, play: s => s.rewind() },
+    block: { name: '格擋', level: 0.6, play: s => s.block() },
     backstab: { name: '背刺', level: 0.8, play: s => s.backstab() },
     page: { name: '翻書頁', level: 0.7, play: s => s.page() },
-    scratch: { name: '刻記號', level: 2, play: s => s.scratch() },
+    mark: { name: '放標記', level: 0.8, play: s => s.mark() },
   },
   '瓶子、道具': {
     gulp: { name: '喝藥水', level: 0.6, play: s => s.gulp() },

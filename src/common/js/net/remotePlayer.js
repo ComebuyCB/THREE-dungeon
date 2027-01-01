@@ -46,8 +46,9 @@ export class RemotePlayer {
     const { hands } = this
     this._hold('held', message.h)
     this._hold('offhand', message.o)
-    hands.swing = message.w ? { time: message.w[0], length: message.w[1], isWeapon: !!message.w[2] } : null
-    hands.holding = message.c ? { time: message.c } : null
+    hands.swing = message.w ? { time: message.w[0], length: message.w[1], isWeapon: !!message.w[2], kind: message.w[3] || null, charge: message.w[4] } : null
+    hands.holding = message.c ? { time: message.c, isChop: !!message.j } : null
+    hands.isBlocking = !!message.q
     hands.drinking = message.d ? { time: message.d } : null
     hands.pourTilt = message.u
     hands.reading = message.r ? hands.held : null
@@ -74,6 +75,7 @@ export class RemotePlayer {
     const isNear = Math.hypot(eye.x - x, eye.z - z) < HIDE && Math.abs(eye.y - y - body.eyeHeight) < 1.2
     const isShown = !this.isHidden && !this.isArriving && !isNear && isVisible(x, z)
     hands._updateReading(delta)
+    hands._updateBlock(delta)
     ;['held', 'offhand'].forEach(key => {
       const item = hands[key]
       if (!item) return
@@ -100,7 +102,12 @@ export class RemotePlayer {
     return !!this.state?.m && !this.isHidden
   }
 
-  /** 會擋路、打得到：碰得到、站著（倒地的可以跨過去） */
+  /** 打得到：碰得到、還沒死（倒地的也算：扣他的虛血） */
+  get isAlive() {
+    return this.isPresent && this.state.z !== 2
+  }
+
+  /** 會擋路：碰得到、站著（倒地的可以跨過去） */
   get isSolid() {
     return this.isPresent && !this.body.isDown
   }

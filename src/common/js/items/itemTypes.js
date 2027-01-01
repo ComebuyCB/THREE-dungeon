@@ -18,7 +18,8 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   drink：按住右鍵可以喝；喝完變成哪一種
  *   flame：有火，火焰底部的位置（物件座標）
  *   isTorch：可以插回牆上的火把台
- *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）
+ *   kind：分類（背包裡名稱旁邊的小字）
+ *   isWeapon：武器（左鍵揮擊時揮得比較大、比較有力，打到東西多一聲鐵器的聲音）；isSword：劍類，學會「劍聖」之後有特別的用法
  *   surface：被打到時的聲音（wood、metal）；沒有 = 悶悶的一聲
  *   drop：掉到地上的聲音（itemSounds.js 的 drop：bottle、bottleFull、sword、slime）；沒有 = 同 surface
  *   food：史萊姆會把地上的吞進去，消化後變大多少（0.1 = 大 0.1 倍）；沒有 = 不吞
@@ -37,7 +38,7 @@ export const ITEM_TYPES = {
   emptyBottle: { name: '空瓶', note: '可以裝聖水、有生命氣息的土壤：對準之後按 E。', ...bottle(null) },
   holyWater: { name: '聖水瓶', note: '從有水的祈禱雕像水池裝來的，放到書台桌上。按住右鍵灑出去：噴到史萊姆會讓牠融化。', pour: '灑聖水', ...bottle(HOLY_WATER) },
   lifeSoil: { name: '有生命氣息的土壤', note: '從發光的墓地裝來的，放到書台桌上。按住右鍵倒出去：撒到史萊姆會讓牠變成石頭。', pour: '倒出土壤', ...bottle(LIFE_SOIL, true) },
-  ironSword: { name: '鐵劍', note: '左鍵揮砍；按住中鍵蓄力，放開 = 投擲出去。', isWeapon: true, attack: 100, knock: 0, surface: 'metal', drop: 'sword', ...sword() },
+  ironSword: { name: '鐵劍', kind: '武器', note: '左鍵揮砍；按住中鍵蓄力，放開 = 投擲出去。學會「劍聖」之後，能連砍、蓄力下劈、按住右鍵格擋。', isWeapon: true, isSword: true, attack: 100, knock: 0, surface: 'metal', drop: 'sword', ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按 E 可以插上去，對著熄滅的火把按右鍵可以點燃它；沒對準時按住右鍵熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按右鍵可以點燃。', ...torch(false) },
   magicBook: { name: '華麗書本', note: '封面微微發光，好像藏著什麼魔法。拿在手上按右鍵打開閱讀，再按一次闔上；也可以放到書台桌上。', isReadable: true, surface: 'wood', food: 0.1, ...magicBook() },

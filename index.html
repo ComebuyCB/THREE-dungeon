@@ -191,7 +191,7 @@
     <li><span class="index_keys-icon" role="img" aria-label="中鍵"><svg><use href="#mouse-middle"/></svg></span>丟棄 / 投擲 (長按)</li>
     <li class="index_keys-group">動作</li>
     <li><span class="index_keys-icon" role="img" aria-label="E"><kbd>E</kbd></span>互動</li>
-    <li><span class="index_keys-icon" role="img" aria-label="F"><kbd>F</kbd></span>標記</li>
+    <li><span class="index_keys-icon" role="img" aria-label="T"><kbd>T</kbd></span>標記 / 刪除標記</li>
     <li><span class="index_keys-icon" role="img" aria-label="X、Z"><kbd>X</kbd><kbd>Z</kbd></span>技能</li>
     <li><span class="index_keys-icon" role="img" aria-label="V"><kbd>V</kbd></span>視角</li>
     <li class="index_keys-group">其他</li>
@@ -224,6 +224,7 @@
   <!-- 倒地：還有幾秒死亡、怎麼爬起來 -->
   <div class="index_down js-down" role="status">
     <p class="index_down-title">你倒下了</p>
+    <p class="index_down-lives js-down-lives" aria-label="虛血"></p>
     <p class="index_down-text js-down-rise"><kbd>E</kbd>念咒語爬起來</p>
     <p class="index_down-text js-down-help" hidden>隊友可以過來扶你</p>
     <p class="index_down-text js-down-time" aria-hidden="true"></p>
@@ -234,6 +235,15 @@
     <div class="index_vital is_health"><span>生命</span><i class="js-health"><b></b></i><span class="index_rises js-rises"><svg viewBox="0 0 24 24"><path d="M12 2 21 5v7c0 5-3.6 8.4-9 10-5.4-1.6-9-5-9-10V5z"/></svg><b></b></span></div>
     <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"><b></b></i></div>
   </div>
+
+  <!-- 正上方的羅盤（compass.js）：上 = 現在面向的方向，紅色指針指著北邊 -->
+  <div class="index_compass js-compass" aria-hidden="true">
+    <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="31"/><path d="M32 2v4M32 58v4M2 32h4M58 32h4"/></svg>
+    <svg class="js-compass-needle" viewBox="0 0 64 64"><path class="is_red" d="M32 17 37 32H27z"/><path d="M32 47 27 32h10z"/><circle cx="32" cy="32" r="2"/></svg>
+  </div>
+
+  <!-- 正在跟隨的標記在哪裡（markPointer.js） -->
+  <div class="index_mark-pointer js-mark-pointer" aria-hidden="true" hidden><svg viewBox="0 0 24 24"><path d="M12 2 20 20l-8-4-8 4z"/></svg><span></span></div>
 
   <!-- 得到見聞、柵欄打開：上面一行小字 + 名稱（main.js 的 showNotice） -->
   <div class="index_notice js-notice" aria-live="polite"><span></span><b></b></div>
@@ -265,6 +275,8 @@
         <button type="button" role="tab" class="js-bag-tab" data-tab="know" aria-selected="false">見聞</button>
       </div>
       <canvas id="bigMap"></canvas>
+      <!-- 滑鼠指著標記時能做的事（main.js 的 _updateMapTip） -->
+      <p class="index_map-tip js-map-tip" hidden></p>
       <!-- 見聞（knowledgePanel.js）：讀華麗書本得到的知識 -->
       <div class="index_know js-know" hidden>
         <nav class="index_know-side">

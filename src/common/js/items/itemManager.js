@@ -24,9 +24,15 @@ const DROP_SOUND = 0.85 // 不是投擲的（輕輕丟出、從背包丟掉）�
 const BUMP_SPEED = 3 // 丟出去的東西打到別的玩家：這一下的速度改變超過多少（公尺 / 秒）對方才有受擊的反應（輕輕丟、擦到邊沒有）
 const TOSS_TIME = 0.2 // 中鍵按超過幾秒 = 開始蓄力投擲，不到 = 輕輕丟出
 const THROW = { max: 2, speed: [7.5, 21] } // 投擲：max 秒蓄滿；丟出去的速度（公尺 / 秒）
+// 學會「劍聖」、右手拿著劍類（itemTypes.js 的 isSword）：點左鍵 = X 形連砍兩下（hits = 揮到幾成時砍到，每一下都算一次攻擊）；
+// 按住左鍵 = 蓄力下劈（跟投擲一樣 THROW.max 秒蓄滿），傷害是普通攻擊的 scale 倍（照蓄力多少平均增加），蓄力投擲的傷害也一樣；按住右鍵 = 格擋
+const BLADE = { slash: { length: 0.6, hits: [0.16, 0.5] }, chop: { length: 0.55, hits: [0.3] }, scale: [2, 5], tip: 1.34 } // tip = 劍尖離原點多遠（公尺）
 // 投擲蓄力（像標槍引槍）：手舉到肩膀上方約 0.4 m，越按越往後，東西往後仰 tilt 弧度；丟出後手臂往前甩 follow 秒
 // first = 第一人稱手的位置（鏡頭座標：畫面右上），third = 第三人稱比平常的拿法多移動多少（avatar.holdPose 會再放大）
 const WINDUP = { first: [0.31, 0.14, -0.34], third: [0.04, 0.45, 0.3], tilt: 1.15, up: 1, follow: 0.28 }
+// 劍聖的姿勢（第一人稱，鏡頭座標；第三人稱由 avatar.holdPose 換算）：格擋 = 劍斜橫在面前；下劈 = 蓄力最少（low）、蓄滿（high）、劈到底（end）時手的位置，tilt = 往後仰幾弧度
+const BLOCK_POSE = { move: [0.2, -0.16, -0.46], turn: [-0.1, 0, 1.05] }
+const CHOP_POSE = { low: [0.06, -0.22, -0.5], high: [0.02, 0.06, -0.46], end: [0, -0.3, -0.52], tilt: [-0.1, 0.75], down: -1.5 }
 // 閱讀（右鍵打開書）：舉到面前；first = 第一人稱（鏡頭座標），third = 第三人稱比平常的拿法多移動多少，tilt = 書頁往臉這邊立起來幾弧度，speed = 舉起來多快，open = 舉到幾成時翻開，turn = 翻一頁幾秒
 const READ = { first: [0, 0.006, -0.3], wide: 1.45, third: [-0.16, 0.05, -0.06], tilt: 1.42, tiltThird: 0.75, speed: 9, open: 0.3, turn: 0.28 }
 const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
@@ -42,7 +48,7 @@ const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarre
  * - 任務的東西（quests/questManager.js）：放到雕像手上、書台桌上，用空瓶裝，打開鐵柵欄
  * - 手上 = 背包裡選中的那一格（selected），用 1 ~ 6 或滾輪切換；空格 = 空手
  * - Q：左右手交換（右手空的 = 左手的拿回來）。左手的只是拿著（火把會亮），使用、攻擊、丟出都是右手
- * - 左鍵：揮擊（武器 = 揮砍）
+ * - 左鍵：揮擊（武器 = 揮砍）；學會「劍聖」之後拿著劍：連砍、蓄力下劈，右鍵 = 格擋（BLADE）
  * - 滑鼠中鍵：點一下 = 輕輕丟出；按住 = 蓄力投擲，放開丟出去，越久越遠（2 秒最遠），按右鍵取消
  * - 打開背包（Tab）：讀條、喝到一半的繼續做完（走遠、換了手上的物件才取消）；蓄力投擲會取消
  * - 搬運（變成石頭的史萊姆：target.carry）：E 搬起來、再按 E 放下；搬著的時候、倒地（setDown）時兩手都收起來，不能做別的事
@@ -74,7 +80,8 @@ export class ItemManager {
       onNear: null, // (near) → 附近有沒有可以互動的東西：''、'near'、'seen'（看得到），見 _updateNear
       onAction: null, // (name) → 做了什麼（教學用）：pick、swap、takeTorch、putTorch、toss、throw、drink、hotkey、relight、swing、place、fill
       onHold: null, // (ratio, name, key) → 讀條 0 ~ 1；name = 正在做什麼（喝藥水、點燃、投擲…），空字串 = 沒有在讀條；key = 哪個按鍵
-      onStrike: null, // (origin, forward, reach) → 揮擊有沒有打到生物：{ distance, surface }；沒有 = null
+      onStrike: null, // (origin, forward, reach, { scale, isCombo, isPush }) → 揮擊有沒有打到生物：{ distance, surface }；沒有 = null；scale = 傷害幾倍、isCombo = 連砍的第二下、isPush = 會不會把對方打退
+      onPierce: null, // (from, to, scale, id) → 投擲的劍這一下劃過去，有沒有刺到生物（id = 已經撞到那個玩家）；回傳同 onStrike
       onBlocked: null, // () → 搬著的東西這裡放不下
       onSelfRise: null, // () → 倒地時按 E
       onKnock: null, // () → 揮擊敲到東西，發出聲音（史萊姆聽得到）
@@ -127,7 +134,11 @@ export class ItemManager {
     this.readLift = 0 // 書舉到面前多少 0 ~ 1
     this.carrying = null // 正在搬的：對準的目標（有 carry：{ start(), place(isForced) }）
     this.isDown = false // 倒地
-    this.swing = null // 正在揮砍：{ time, length, power, isHit, item }，item = 揮的東西（null = 出拳）
+    this.swing = null // 正在揮砍：{ time, length, power, hits, count, item, kind }，item = 揮的東西（null = 出拳）；hits = 揮到幾成時打到、count = 打過幾下；kind = 劍聖的 slash（連砍）、chop（下劈）
+    this.isSwordsman = false // 學會「劍聖」（main.js 設定）
+    this.isBlocking = false // 按著右鍵格擋
+    this.blockLift = 0 // 格擋：劍橫到面前多少 0 ~ 1
+    this.blockShake = 0 // 剛擋下攻擊：劍震一下，1 → 0
     this._forward = new THREE.Vector3()
     this._v = new THREE.Vector3()
     this._q = new THREE.Quaternion()
@@ -146,7 +157,7 @@ export class ItemManager {
 
   /** 物理世界：Physics.load() 好了之後、產生地下城之前 */
   startPhysics() {
-    this.physics = new Physics({ dungeon: this.dungeon, onPerson: (id, speed, direction) => speed > BUMP_SPEED && this.onBump?.(id, direction), onImpact: (body, speed, surface) => this._impact(body, speed, surface) })
+    this.physics = new Physics({ dungeon: this.dungeon, onPerson: (body, id, speed, direction) => this._hitPerson(body, id, speed, direction), onImpact: (body, speed, surface) => this._impact(body, speed, surface) })
   }
 
   /** 依 placements 放置全部物件（會先清掉舊的，背包也清空）；同一個地下城種子 = 同樣的位置；bag = 一開始背包裡的 [{ type, count, slot }]（slot = 第幾格或 LEFT，沒有 = 空的第一格）；isPrebuilt = 固定形狀已經建好了（physics.prebuild），不要丟掉 */
@@ -319,7 +330,12 @@ export class ItemManager {
 
   /** 正在做別的事（喝、讀條、蓄力、揮擊、施法）：不能開始新的 */
   get isBusy() {
-    return !!(this.drinking || this.holding || this.swing || this.castLift || this.isHandsFull)
+    return !!(this.drinking || this.holding || this.swing || this.castLift || this.isBlocking || this.isHandsFull)
+  }
+
+  /** 學會「劍聖」、右手拿著劍 */
+  get isBlade() {
+    return this.isSwordsman && !!ITEM_TYPES[this.held?.type]?.isSword
   }
 
   /** 兩手都沒空（搬東西、倒地）：手上的物件收起來，只能按 E */
@@ -442,7 +458,7 @@ export class ItemManager {
   static createHands({ camera, dungeon, torchLights, materials, quests }) {
     return Object.assign(Object.create(ItemManager.prototype), {
       ...{ camera, dungeon, torchLights, materials, quests },
-      ...{ held: null, offhand: null, swing: null, holding: null, drinking: null, avatar: null, throwLift: 0, followTime: 0, castLift: 0, pourTilt: 0, reading: null, readLift: 0 },
+      ...{ held: null, offhand: null, swing: null, holding: null, drinking: null, avatar: null, throwLift: 0, followTime: 0, castLift: 0, pourTilt: 0, isBlocking: false, blockLift: 0, blockShake: 0, reading: null, readLift: 0 },
       ...{ _v: new THREE.Vector3(), _q: new THREE.Quaternion(), _box: new THREE.Vector3(), _box2: new THREE.Vector3() },
     })
   }
@@ -546,6 +562,7 @@ export class ItemManager {
       this.reading = null
       return
     }
+    if (this.isBlade) return void (this.isBlocking = true)
     const { held } = this
     const action = this._actions(this.target).find(action => action.key.endsWith('右鍵'))
     if (action) action.run()
@@ -600,7 +617,7 @@ export class ItemManager {
       // 熄滅對準的火（手上拿著燒著的火把也是：對準的優先）
       actions.push({ key: '右鍵', name: '熄滅', run: () => this._startHold('熄滅', () => this._douse(target), { time: DOUSE_TIME, key: '右鍵' }) })
     }
-    return actions
+    return this.isBlade ? actions.filter(({ key }) => key !== '右鍵') : actions // 劍聖：右鍵是格擋
   }
 
   /** 滾輪：正在讀的書翻頁（step = 1 下一頁、-1 上一頁）；翻的途中、沒有那一頁 = 沒有反應 */
@@ -613,11 +630,20 @@ export class ItemManager {
     this.sounds?.page()
   }
 
-  /** 按下左鍵：揮擊 */
+  /** 按下左鍵：揮擊；劍聖 = 先看按多久：點一下 = 連砍、按住 = 蓄力下劈（endAttack） */
   attack() {
     if (this.isBusy) return
     this.reading = null
-    this._startSwing()
+    if (this.isBlade) this.holding = { isToss: true, isChop: true, time: 0, item: this.held }
+    else this._startSwing()
+  }
+
+  /** 放開左鍵（劍聖）：連砍，或蓄力多久就多重的下劈；取消了 = 沒有動作 */
+  endAttack() {
+    const { holding } = this
+    if (!holding?.isChop) return
+    this.stopHold()
+    if (holding.item === this.held) this._startSwing(holding.isToss ? null : Math.min(1, holding.time / THROW.max))
   }
 
   /** 按著中鍵：準備丟出、蓄力投擲 */
@@ -634,8 +660,8 @@ export class ItemManager {
 
   /** 放開中鍵：點一下 = 輕輕丟出，蓄力中 = 投擲（越久越遠）；取消了 = 沒有動作 */
   endToss() {
-    if (!this.isTossing) return
     const { holding } = this
+    if (!this.isTossing || holding.isChop) return
     this.stopHold()
     if (holding.item !== this.held) return
     if (holding.isToss) {
@@ -643,13 +669,14 @@ export class ItemManager {
       return
     }
     const power = Math.min(1, holding.time / THROW.max)
-    this.discard(this.held, THREE.MathUtils.lerp(...THROW.speed, power))
+    this.discard(this.held, THREE.MathUtils.lerp(...THROW.speed, power), this.isBlade ? THREE.MathUtils.lerp(...BLADE.scale, power) : 0)
     this.followTime = WINDUP.follow
     this.onAction?.('throw')
   }
 
   /** 放開右鍵：使用手上物件的讀條（喝藥水、熄滅）取消；E 的讀條是切換的（再按一下才停），放開不影響 */
   letGo() {
+    this.isBlocking = false
     if (this.holding?.isPress && !this.holding.isKept) this.stopHold()
   }
 
@@ -708,8 +735,8 @@ export class ItemManager {
     if (isToss) this.onAction?.('toss')
   }
 
-  /** 丟掉一個物件（手上的、背包裡的、背包視窗游標上的）；speed = 往前丟的速度（公尺 / 秒，0 = 放開落下） */
-  discard(item, speed = 0) {
+  /** 丟掉一個物件（手上的、背包裡的、背包視窗游標上的）；speed = 往前丟的速度（公尺 / 秒，0 = 放開落下）；cut = 劍聖投擲的劍：劍尖朝前飛，刺到的傷害是普通攻擊的幾倍 */
+  discard(item, speed = 0, cut = 0) {
     if (item === this.held) this.held = null
     if (item === this.offhand) this.offhand = null
     this.flying = this.flying.filter(fly => fly.item !== item)
@@ -735,14 +762,21 @@ export class ItemManager {
     }
     object.quaternion.setFromEuler(new THREE.Euler(0.15 + Math.random() * 0.25, this.player.yaw, Math.random() * 0.4 - 0.2, 'YXZ'))
     object.scale.setScalar(1)
+    if (cut) {
+      // 劍尖朝前：往後移到劍尖不會插進前面的牆
+      const front = this.physics.distance(object.position, aim, 2, true)
+      object.position.addScaledVector(aim, -THREE.MathUtils.clamp(BLADE.tip + 0.15 - front, 0.4, 1.2))
+      object.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, aim)
+    }
     this._addToWorld(item)
+    Object.assign(item, { cut, cutFrom: cut ? camera.position.clone() : null })
     item.isThrown = speed >= THROW.speed[0]
     item.noiseTime = speed ? NOISE_TIME : 0
     const v = this._v.copy(aim).multiplyScalar(speed || 0.35).add(this.player.velocity)
     v.y += speed ? 1 : 0
     item.body.setLinvel(v, true)
     if (speed) this.physics.setFlying(item.body, true) // 丟得到人
-    if (speed) item.body.setAngvel({ x: Math.random() * 4 - 2, y: 0, z: Math.random() * 4 - 2 }, true)
+    if (speed && !cut) item.body.setAngvel({ x: Math.random() * 4 - 2, y: 0, z: Math.random() * 4 - 2 }, true)
     this.onChange?.()
   }
 
@@ -765,6 +799,9 @@ export class ItemManager {
       item.object.position.copy(item.body.translation())
       item.object.quaternion.copy(item.body.rotation())
     })
+    this.items.forEach(item => item.cut && this._pierce(item))
+    if (!isActive || !this.isBlade || this.isHandsFull) this.isBlocking = false
+    this._updateBlock(delta)
     this._updatePour(delta)
     if (isBag) this.reading = null
     this._updateReading(delta)
@@ -820,6 +857,7 @@ export class ItemManager {
   /** 物件撞到東西：發出掉落的聲音；彈跳、滾動時一直碰到，所以隔 0.15 秒才再響（更用力的一下除外） */
   _impact(body, speed, surface) {
     const item = this.items.find(item => item.body === body)
+    if (item?.cut) item.isStopped = true
     if (!item || item.quietTime > 0) return
     if (item.noiseTime > 0) this.onNoise?.(item, item.isThrown)
     if (item.dropTime > 0 && speed < item.dropSpeed * 1.5) return
@@ -832,8 +870,36 @@ export class ItemManager {
     this.onDrop?.(item, sound)
   }
 
+  /** 丟出去、打飛的東西打到其他玩家：劍聖投擲的劍 = 刺傷，其他的只有受擊的反應 */
+  _hitPerson(body, id, speed, direction) {
+    const item = this.items.find(item => item.body === body)
+    if (item?.cut) this._pierce(item, id)
+    else if (speed > BUMP_SPEED) this.onBump?.(id, direction)
+  }
+
+  /** 劍聖投擲的劍：飛的時候劍尖一直朝前；劍尖劃過去的這一段刺到生物 = 傷害一次，掉到地上；撞到牆、地板 = 變成普通的掉落 */
+  _pierce(item, id = null) {
+    const { body, object } = item
+    if (!body) return void (item.cut = 0)
+    const forward = new THREE.Vector3().copy(body.linvel())
+    const speed = forward.length()
+    if (speed > 1) forward.divideScalar(speed)
+    else forward.set(0, 1, 0).applyQuaternion(object.quaternion)
+    const tip = new THREE.Vector3().copy(body.translation()).addScaledVector(forward, BLADE.tip)
+    const hit = this.onPierce?.(item.cutFrom, tip, item.cut, id)
+    if (hit) {
+      body.setLinvel({ x: forward.x * -1.2, y: 1, z: forward.z * -1.2 }, true)
+      body.setAngvel({ x: forward.z * 5, y: 0, z: forward.x * -5 }, true)
+      this.sounds?.hit(hit.surface, 1, true)
+    }
+    if (hit || item.isStopped) return void Object.assign(item, { cut: 0, isStopped: false })
+    item.cutFrom.copy(tip)
+    body.setRotation(object.quaternion.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, forward), true)
+    body.setAngvel({ x: 0, y: 0, z: 0 }, true)
+  }
+
   _addToWorld(item) {
-    item.isThrown = false
+    Object.assign(item, { isThrown: false, cut: 0, isStopped: false })
     this.scene.add(item.object)
     item.body = this.physics.addBody(ITEM_TYPES[item.type].shapes(RAPIER), item.object.position, item.object.quaternion)
   }
@@ -1020,7 +1086,8 @@ export class ItemManager {
     }
     holding.time += delta
     if (holding.isToss) {
-      if (holding.time >= TOSS_TIME) this.holding = { name: '投擲', key: '長按中鍵', time: 0, item: holding.item }
+      const { isChop, item } = holding
+      if (holding.time >= TOSS_TIME) this.holding = { ...(isChop ? { name: '下劈', key: '長按左鍵' } : { name: '投擲', key: '長按中鍵' }), isChop, time: 0, item }
       return
     }
     if (!holding.run) {
@@ -1136,13 +1203,14 @@ export class ItemManager {
     }
   }
 
-  /** 左鍵：揮擊（每種物件都可以；武器揮得比較大、比較有力），空手 = 出拳 */
-  _startSwing() {
+  /** 左鍵：揮擊（每種物件都可以；武器揮得比較大、比較有力），空手 = 出拳；劍聖 = 連砍，charge 0 ~ 1 = 蓄力的下劈 */
+  _startSwing(charge = null) {
     const item = this.held ?? null
     const isWeapon = !!ITEM_TYPES[item?.type]?.isWeapon
     const { length, power, reach } = !item ? SWING.fist : isWeapon ? SWING.weapon : SWING.other
-    this.swing = { time: 0, length, power, reach, isWeapon, item, isHit: false }
-    this.sounds?.swing(power)
+    this.swing = { time: 0, length, power, reach, isWeapon, item, hits: [0.35], count: 0, scale: 1 }
+    if (this.isBlade) Object.assign(this.swing, charge === null ? { kind: 'slash', ...BLADE.slash } : { kind: 'chop', ...BLADE.chop, charge, power: 0.7 + charge * 0.3, scale: THREE.MathUtils.lerp(...BLADE.scale, charge) })
+    this.sounds?.swing(this.swing.power)
     this.onAction?.('swing')
   }
 
@@ -1154,8 +1222,13 @@ export class ItemManager {
       this.swing = null
       return
     }
-    if (swing.isHit || swing.time < swing.length * 0.35) return
-    swing.isHit = true
+    const t = swing.time / swing.length
+    if (swing.kind === 'slash' && !swing.isSecond && t > 0.36) {
+      swing.isSecond = true
+      this.sounds?.swing(swing.power)
+    }
+    if (!(t >= swing.hits[swing.count])) return
+    const isCombo = swing.count++ > 0
     const forward = this._forward.set(0, 0, -1).applyQuaternion(camera.quaternion)
     let touched = null // 打到的物件裡最近的 { distance, surface }
     this.items.forEach(item => {
@@ -1169,7 +1242,7 @@ export class ItemManager {
       this.physics.setFlying(item.body, true)
       item.body.setAngvel({ x: Math.random() * 8 - 4, y: Math.random() * 8 - 4, z: Math.random() * 8 - 4 }, true)
     })
-    const creature = this.onStrike?.(camera.position, forward, swing.reach)
+    const creature = this.onStrike?.(camera.position, forward, swing.reach, { scale: swing.scale, isCombo, isPush: swing.count === swing.hits.length })
     if (creature && !(touched?.distance < creature.distance)) touched = creature
     const hit = touched ?? this._hitSurface(camera.position, forward, swing.reach)
     if (!hit) return
@@ -1195,7 +1268,43 @@ export class ItemManager {
     offset.x -= 0.06 * this.castLift
     offset.y += 0.26 * this.castLift
     this.throwLift = 0
-    if (swing) {
+    const { blockLift, blockShake = 0 } = this
+    if (blockLift > 0) {
+      // 格擋：劍斜斜橫在面前；擋下攻擊時震一下
+      offset.lerp(this._box.set(...BLOCK_POSE.move), blockLift)
+      const shake = Math.sin(blockShake * 30) * blockShake
+      offset.z += blockShake * 0.07
+      offset.y += shake * 0.012
+      euler.set(lerp(euler.x, BLOCK_POSE.turn[0], blockLift), lerp(euler.y, BLOCK_POSE.turn[1], blockLift), lerp(euler.z, BLOCK_POSE.turn[2] + shake * 0.08, blockLift))
+    }
+    if (swing?.kind === 'slash') {
+      // X 形連砍：右上 → 左下，再左上 → 右下
+      const t = swing.time / swing.length
+      const [s, k] = t < 0.34 ? [1, t / 0.34] : [-1, (t - 0.34) / 0.34]
+      const cut = smoothstep(Math.min(1, k), 0, 0.9)
+      const back = smoothstep(t, 0.7, 1)
+      const raise = s > 0 ? smoothstep(k, 0, 0.15) : 1
+      const mix = (from, to) => lerp(lerp(from, to, cut), 0, back) * raise
+      offset.x += s > 0 ? mix(0.08, -0.5) : mix(-0.56, 0.06)
+      offset.y += mix(0.3, -0.06)
+      offset.z += mix(0.04, -0.14)
+      euler.x += mix(0.7, -0.75)
+      euler.y += s * mix(-0.2, 0.3)
+      euler.z += s > 0 ? mix(-0.7, 1.45) : mix(0.9, -1.35)
+    } else if (swing?.kind === 'chop' || (holding?.isChop && !holding.isToss)) {
+      // 下劈：劍舉到正中間，蓄力越久舉得越高、越往後仰；放開從那裡直直劈下來
+      const t = swing ? swing.time / swing.length : 0
+      const power = swing ? swing.charge ?? 1 : Math.min(1, holding.time / THROW.max)
+      const up = swing ? 1 : smoothstep(holding.time, 0, 0.3)
+      const cut = smoothstep(t, 0, 0.36)
+      const back = smoothstep(t, 0.6, 1)
+      const shake = !swing && holding.time > THROW.max ? Math.sin(holding.time * 45) * 0.0025 : 0
+      const pose = (from, to, rest) => lerp(rest, lerp(from, to, cut), up * (1 - back))
+      const [x, y, z] = this._box.set(...CHOP_POSE.high).sub(this._box2.set(...CHOP_POSE.low)).multiplyScalar(power).add(this._box2).toArray()
+      offset.set(pose(x, CHOP_POSE.end[0], offset.x) + shake, pose(y, CHOP_POSE.end[1], offset.y), pose(z, CHOP_POSE.end[2], offset.z))
+      euler.set(pose(lerp(...CHOP_POSE.tilt, power), CHOP_POSE.down, euler.x), pose(0, 0, euler.y), pose(0, 0, euler.z))
+      this.throwLift = 0
+    } else if (swing) {
       const t = swing.time / swing.length
       const cut = smoothstep(t, 0.05, 0.5) // 揮下去
       const back = smoothstep(t, 0.6, 1) // 收回來
@@ -1219,6 +1328,21 @@ export class ItemManager {
       euler.y *= 1 - up
       this.throwLift = up
     }
+  }
+
+  /** 格擋的動作：劍舉到面前、收回來 */
+  _updateBlock(delta) {
+    this.blockLift = THREE.MathUtils.damp(this.blockLift ?? 0, this.isBlocking ? 1 : 0, 22, delta)
+    if (!this.isBlocking && this.blockLift < 0.002) this.blockLift = 0
+    this.blockShake = Math.max(0, (this.blockShake ?? 0) - delta * 4)
+  }
+
+  /** 有沒有擋下來：正在格擋，而且攻擊從自己前方 180 度來；(x, z) = 被往哪個方向打退 */
+  block({ x, z }) {
+    if (!this.isBlocking || x * Math.sin(this.player.yaw) + z * Math.cos(this.player.yaw) < 0) return false
+    this.blockShake = 1
+    this.sounds?.block()
+    return true
   }
 
   /** 閱讀：書慢慢舉到面前、放下；換了手上的東西、兩手沒空 = 直接闔上 */

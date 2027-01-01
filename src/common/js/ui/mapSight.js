@@ -4,6 +4,7 @@ const MOVE = 0.25 // 走多遠才重新看一次地形（公尺）
 /**
  * MapSight：地圖記得的東西（還沒學會「感知」時；小地圖、大地圖共用）
  * - 地形：以玩家為中心、radius 公尺的圓形裡，沒有被牆擋住的地方；看過就一直留著
+ * - 多人：大家看過的都算（look 的 id = 誰看的；別人的也由每一台自己算）
  * - 物品：要在圓形裡、玩家面向的那一邊 180 度（扇形）、沒有被牆擋住，看到過才會畫；看過就記得
  */
 export class MapSight {
@@ -14,7 +15,7 @@ export class MapSight {
     this.cells = new Set() // 看過一部分的圖塊
     this.seen = new Set() // 看過的物品（keyOf）
     this.shown = null // 每一格看過了沒
-    this.at = null // 上次看地形的位置
+    this.at = new Map() // 誰 → 上次看地形的位置
   }
 
   /** 新的地下城：忘掉；dungeon：getCell、isLineOpen */
@@ -29,12 +30,16 @@ export class MapSight {
     this.shown = new Uint8Array(side * side)
     this.cells.clear()
     this.seen.clear()
-    this.at = null
+    this.at.clear()
   }
 
-  /** 每個畫面：player = { x, z, yaw }；things = 附近可能看得到的物品 [{ x, z, ref }] */
-  update(player, things) {
-    if (!this.at || Math.hypot(player.x - this.at.x, player.z - this.at.z) > MOVE) this._look(player)
+  /** 每個畫面：player = { x, z, yaw }；things = 附近可能看得到的物品 [{ x, z, ref }]；id = 誰（不填 = 自己） */
+  update(player, things, id = 'me') {
+    const at = this.at.get(id)
+    if (!at || Math.hypot(player.x - at.x, player.z - at.z) > MOVE) {
+      this.at.set(id, { x: player.x, z: player.z })
+      this._look(player)
+    }
     things.forEach(thing => {
       const key = keyOf(thing)
       if (!this.seen.has(key) && this.canSee(player, thing)) this.seen.add(key)
@@ -51,23 +56,44 @@ export class MapSight {
     return this.seen.has(keyOf(thing))
   }
 
+  /** 看過的地方、物品，傳給晚一點進來的人：{ shown: 一格一個位元（base64）, seen: [編號] } */
+  pack() {
+    const bytes = new Uint8Array(Math.ceil(this.shown.length / 8))
+    this.shown.forEach((isShown, k) => isShown && (bytes[k >> 3] |= 1 << (k & 7)))
+    return { shown: btoa(bytes.reduce((text, byte) => text + String.fromCharCode(byte), '')), seen: [...this.seen].map(key => (typeof key === 'string' ? key : key.id && `#${key.id}`)).filter(Boolean) }
+  }
+
+  /** 加上別人看過的；findItem(id) = 物品的編號 → 物件 */
+  unpack({ shown, seen }, findItem) {
+    const bytes = atob(shown)
+    const { width } = this.canvas
+    for (let k = 0; k < this.shown.length; k++) if (bytes.charCodeAt(k >> 3) & (1 << (k & 7))) this._show(k % width, Math.floor(k / width))
+    seen.map(key => (key[0] === '#' ? findItem(key.slice(1)) : key)).forEach(key => key && this.seen.add(key))
+  }
+
   // internal
 
+  /** 這一格看過了（已經看過、沒有地板的不理） */
+  _show(u, v, canSee = null) {
+    const { canvas: { width }, edge, shown } = this
+    const k = v * width + u
+    if (shown[k]) return
+    const point = { x: edge.x - (u + 0.5) * STEP, z: edge.z - (v + 0.5) * STEP }
+    const cell = this.dungeon.getCell(point.x, point.z)
+    if (!cell || cell.isVoid || (canSee && !canSee(point))) return
+    shown[k] = 1
+    this.ctx.fillRect(u, v, 1, 1)
+    this.cells.add(cell)
+  }
+
   _look({ x, z }) {
-    this.at = { x, z }
-    const { canvas: { width }, ctx, edge, radius, shown, dungeon } = this
+    const at = { x, z }
+    const { canvas: { width }, edge, radius, dungeon } = this
     const [u0, v0] = [(edge.x - x) / STEP, (edge.z - z) / STEP]
     const r = radius / STEP
     for (let v = Math.max(0, Math.floor(v0 - r)); v < Math.min(width, v0 + r); v++) {
       for (let u = Math.max(0, Math.floor(u0 - r)); u < Math.min(width, u0 + r); u++) {
-        const k = v * width + u
-        if (shown[k] || Math.hypot(u + 0.5 - u0, v + 0.5 - v0) > r) continue
-        const point = { x: edge.x - (u + 0.5) * STEP, z: edge.z - (v + 0.5) * STEP }
-        const cell = dungeon.getCell(point.x, point.z)
-        if (!cell || cell.isVoid || !dungeon.isLineOpen(this.at, point)) continue
-        shown[k] = 1
-        ctx.fillRect(u, v, 1, 1)
-        this.cells.add(cell)
+        if (Math.hypot(u + 0.5 - u0, v + 0.5 - v0) <= r) this._show(u, v, point => dungeon.isLineOpen(at, point))
       }
     }
   }

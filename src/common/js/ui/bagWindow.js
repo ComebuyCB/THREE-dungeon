@@ -131,6 +131,8 @@ export class BagWindow {
     this.cursorEl.innerHTML = cursor ? `<img src="${this.icons[this._iconOf(cursor)]}" alt="">` : ''
     const item = cursor ?? this.inventory.get(this.hover)
     this.nameEl.textContent = item ? this.itemManager.nameOf(item) : ''
+    const { kind } = ITEM_TYPES[item?.type] ?? {}
+    if (kind) this.nameEl.append(Object.assign(document.createElement('small'), { textContent: kind }))
     this.noteEl.textContent = item ? ITEM_TYPES[item.type].note : ''
     this._showHeldName(slots[this.itemManager.selected])
   }

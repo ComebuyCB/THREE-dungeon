@@ -15,6 +15,8 @@ import { Footsteps } from './player/footsteps.js'
 import { FirstPersonController, onSlope, onRect } from './player/firstPersonController.js'
 import { Minimap } from './ui/minimap.js'
 import { MapSight } from './ui/mapSight.js'
+import { Compass } from './ui/compass.js'
+import { MarkPointer } from './ui/markPointer.js'
 import { ActionPrompt, mouseIcon } from './ui/actionPrompt.js'
 import { SoundMeter } from './ui/soundMeter.js'
 import { SettingsPanel } from './ui/settingsPanel.js'
@@ -42,12 +44,12 @@ import { Physics } from './items/physics.js'
 import { QuestManager, GATE_RISE } from './quests/questManager.js'
 import { COMMON, pagesOf } from './quests/knowledge.js'
 import { KnowledgePanel } from './ui/knowledgePanel.js'
-import { WallMarks } from './dungeon/wallMarks.js'
+import { Marks } from './dungeon/marks.js'
 import { DungeonNavigation, prepareRecast } from './dungeon/navigation.js'
 import { QUALITY, QUALITY_NAMES, ADAPT } from './quality.js'
 import { findDeviceQuality } from './deviceQuality.js'
 import { Saves, isSame } from './saves.js'
-import { Vitals, PLAYER } from './player/vitals.js'
+import { Vitals, PLAYER, DOWN } from './player/vitals.js'
 
 const ESCAPE_TIME = 5
 // 開場：站在起點倒下的鐵柵欄正中間、沿著柵欄往前低頭看（眼睛 eye 公尺高），按下開始就花 rise 秒抬頭站起來；
@@ -56,6 +58,7 @@ const AIM_RANGE = 60 // 左下角的準心距離最遠量幾公尺
 const SURFACE_NAMES = { stone: '石頭', wood: '木頭', metal: '金屬', soft: '泥土' } // 準心對到場景的什麼
 const POTION_HEAL = 300 // 紅色藥水回復多少生命
 const RISE_TIME = 3 // 倒地：念咒語幾秒爬起來
+const MARK_COLOR = '#7fe9ff' // 一個人玩時標記的顏色（多人 = 每個人自己的顏色）
 const WORK = { title: 6, props: 6, enter: 8, wait: 32 } // 分好幾個畫面做的工作，每個畫面最多花幾毫秒：看標題時的房間、擺設的樣板、按下開始走到門前時的房間、在門前等的時候
 const MOON = { color: 0x9db4ff, distance: 12 } // 出口洞口的月光
 // 柵欄打開：鏡頭切到柵欄前面，看到柵欄的聲音播完前 early 秒切回來，前後各黑 fade 秒；safe = 切回來之後幾秒不會受傷（看的時候也不會）；views = 鏡頭放哪裡（柵欄的座標，z = 往房間裡；前面的被擋住就用下一個）、看向多高
@@ -348,8 +351,7 @@ class DungeonGame {
     Object.assign(this.materials, water)
     this.torchSounds = new TorchSounds({ scene: this.scene, camera: this.camera, url: this.fireSoundUrl })
     this.campfireSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.campfireSoundUrl, range: 9, refDistance: 1.5, maxCount: 3, volume: 0.35 }) // 共用聽者：音量設定一起調
-    this.wallMarks = new WallMarks({ scene: this.scene, dungeon: this.dungeon }) // 按 F 在牆上、地上刻記號
-    this.torchLights.applyTo({ mark: this.wallMarks.material })
+    this.marks = new Marks({ scene: this.scene }) // 按 T 在腳下放標記
     // 雨聲：樹根周圍、樹冠周圍好幾個地方一起發聲（不是一個點很大聲）；出口外面的聲音：上半段的樓梯都聽得到，越靠近洞口越大聲
     this.hallSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.hallSoundUrl, range: 24, refDistance: 2.5, maxCount: 8, volume: 1 }) // 音檔本身很小聲
     this.exitSounds = new TorchSounds({ scene: this.scene, camera: this.camera, listener: this.torchSounds.listener, url: this.exitSoundUrl, range: 15, refDistance: 2.5, maxCount: 1, volume: 1.8 })
@@ -422,15 +424,14 @@ class DungeonGame {
         this.vitals.heal(POTION_HEAL)
         if (this.stats) this.stats.drinks++ // 結算：喝了幾瓶
       },
-      onStrike: (origin, forward, reach) => {
-        const weapon = ITEM_TYPES[this.itemManager.held?.type] // 手上的武器會加攻擊力、擊退
-        const power = [PLAYER.attack + (weapon?.attack ?? 0), PLAYER.knock + (weapon?.knock ?? 0)]
-        const hit = this.slimes.strike(origin, forward, reach, ...power) ?? this.multiplayer.strike(origin, forward, reach, ...power)
-        if (hit?.isBack) {
-          this.itemSounds.backstab()
-          this.showToast('背刺！', 0.8)
-        }
-        return hit
+      onStrike: (origin, forward, reach, { scale, isCombo, isPush }) => {
+        const [attack, knock] = this._powerOf(this.itemManager.held?.type, scale)
+        const power = [attack, isPush ? knock : 0]
+        return this._showBackstab(this.slimes.strike(origin, forward, reach, ...power) ?? this.multiplayer.strike(origin, forward, reach, ...power, isCombo))
+      },
+      onPierce: (from, to, scale, id) => {
+        const power = this._powerOf('ironSword', scale)
+        return this._showBackstab((id === null ? this.slimes.pierce(from, to, ...power) : null) ?? this.multiplayer.pierce(from, to, ...power, id))
       },
       onBlocked: () => this.showToast('這裡放不下', 1.5),
       onSelfRise: () => this.vitals.rises && this.itemManager.chant('念咒語', RISE_TIME, () => this.vitals.rise(), () => this.itemSounds.cast()),
@@ -462,7 +463,7 @@ class DungeonGame {
       isClear: (from, to) => !this._isWallBetween(from, to) && (this.itemManager.physics?.isClear(from, to) ?? true), // 擺設的形狀還沒建好：先只看牆
       getLight: point => this._lightInfo(point).total,
       onCleanse: () => this.tutorial.complete('cleanse'),
-      onBite: hit => this._takeHit(hit),
+      onBite: hit => this.vitals.state === 'up' && this._takeHit(hit), // 怪物不攻擊倒地的人
     })
     // 第三人稱的人物（V 切換）：程式做的探險修士
     this.avatar = new Avatar({ scene: this.scene, camera: this.camera, player: this.player, itemManager: this.itemManager, castHand: this.castHand, applyLight: materials => this.torchLights.applyTo(materials), rayDistance: (from, direction, max) => this.itemManager.physics.distance(from, direction, max) })
@@ -517,6 +518,13 @@ class DungeonGame {
     this.mapSight = new MapSight()
     this.minimap = new Minimap({ canvas: this.minimapCanvas, sight: this.mapSight })
     this.bigMap = new Minimap({ canvas: document.querySelector(this.bigMapEl), isWhole: true, explored: this.minimap.explored, sight: this.mapSight, images: this.iconImages })
+    // 大地圖：滑鼠指著標記時能做的事
+    this.mapMouse = null // 滑鼠在大地圖的哪裡（CSS 像素）
+    this.mapTipEl = document.querySelector('.js-map-tip')
+    this.bigMap.canvas.addEventListener('pointermove', e => (this.mapMouse = { x: e.offsetX, y: e.offsetY }))
+    this.bigMap.canvas.addEventListener('pointerleave', () => (this.mapMouse = null))
+    this.compass = new Compass()
+    this.markPointer = new MarkPointer()
 
     this.applySettings()
     this._applyQuality()
@@ -622,6 +630,7 @@ class DungeonGame {
     })
     document.addEventListener('mouseup', e => {
       if (e.button === 0 || e.button === 1) this._showAim(false)
+      if (e.button === 0) this.itemManager.endAttack()
       if (e.button === 1) this.itemManager.endToss()
       if (e.button === 2) this.itemManager.letGo()
     })
@@ -654,7 +663,7 @@ class DungeonGame {
         return
       }
       if (!this.isPlaying || this.escapeTime || this.intro || this.watch) return
-      if (this.itemManager.isHandsFull && ['Tab', 'KeyF'].includes(e.code)) return // 搬東西、倒地：只能走動、按 E
+      if (this.itemManager.isHandsFull && e.code === 'Tab') return // 搬東西、倒地：不能開背包
       if (e.code === 'Tab') {
         this.toggleBag(!this.isBagOpen)
         return
@@ -675,6 +684,9 @@ class DungeonGame {
       const hotkey = /^(?:Digit|Numpad)([1-6])$/.exec(e.code)?.[1] - 1
       if (this.isBagOpen) {
         if (e.code === 'KeyQ') this.bagWindow.switchHover()
+        const mark = this._hoverMark
+        if (mark && e.code === 'KeyE') this.marks.follow(this.marks.followed === mark ? null : mark)
+        if (mark && e.code === 'KeyT') this._removeMark(mark)
         if (hotkey >= 0) this.bagWindow.select(hotkey)
         return
       }
@@ -683,7 +695,7 @@ class DungeonGame {
       this.player.lock()
       if (e.code === 'KeyQ') this.itemManager.switchHands()
       if (e.code === 'KeyE') this.itemManager.interact()
-      if (e.code === 'KeyF' && this.wallMarks.carve(this.camera)) this.itemSounds.scratch()
+      if (e.code === 'KeyT') this._toggleMark()
       const skill = Object.keys(this.skills).find(id => SKILLS[id].key && e.code === `Key${SKILLS[id].key}`)
       if (skill && !e.repeat) this._useSkill(skill)
       if (e.code === 'KeyV' && !e.repeat) this.toggleView()
@@ -1033,7 +1045,7 @@ class DungeonGame {
       this.slimes.reset()
       this._forgetSkills()
       this.itemManager.spawn([])
-      this.wallMarks.clear()
+      this.marks.clear()
       this._endEscape() // 還在看四周（逃生成功的字）就回標題
       this._showSolo(false)
       this.showTitle(this.run?.seed ?? (this.isTutorialMap ? this.titleSeed : isRoom ? randomSeed() : this.currentSeed))
@@ -1305,6 +1317,7 @@ class DungeonGame {
     this.skills[id] = { key, name, cooldown, time: 0 }
     if (id === 'tireless') this.player.isTireless = true
     if (id === 'sense') this.isSensing = true
+    if (id === 'swordsman') this.itemManager.isSwordsman = true
     this._renderSkills()
     this.itemSounds.chime()
     this.showNotice('學會技能', key ? `${name}（${key}）` : name)
@@ -1323,6 +1336,7 @@ class DungeonGame {
     this.rewind.stop()
     this.skills = {} // 學會的技能：編號 → { key, name, cooldown, time = 剩下的冷卻秒數 }
     this.player.isTireless = false
+    this.itemManager.isSwordsman = false
     this.isSensing = false
     this._renderSkills()
   }
@@ -1517,6 +1531,20 @@ class DungeonGame {
     return !!this.intro?.isWalk && this.stairs.heightAt(this.intro.d) > 0.02
   }
 
+  /** 拿著 type 攻擊的 [攻擊力, 擊退]：武器會加；scale = 傷害幾倍（劍聖的下劈、投擲） */
+  _powerOf(type, scale = 1) {
+    const weapon = ITEM_TYPES[type]
+    return [(PLAYER.attack + (weapon?.attack ?? 0)) * scale, PLAYER.knock + (weapon?.knock ?? 0)]
+  }
+
+  _showBackstab(hit) {
+    if (hit?.isBack) {
+      this.itemSounds.backstab()
+      this.showToast('背刺！', 0.8)
+    }
+    return hit
+  }
+
   /** 被其他玩家打到（scale = 傷害剩幾成）；進場動畫、過關、結算中不算 */
   hurtByPlayer(hit, scale) {
     if (this._isHittable) this._takeHit(hit, scale)
@@ -1524,6 +1552,7 @@ class DungeonGame {
 
   /** 被其他玩家丟的東西打到：只有受擊的反應（人物的動作、鏡頭搖一下），不扣生命、沒有紅色、不擊退 */
   bumpByItem({ x, z }) {
+    if (this.itemManager.block({ x, z })) return
     if (this._isHittable && this.hasMoved && this.vitals.state === 'up') this.player.hit(0, x, z)
   }
 
@@ -1531,9 +1560,89 @@ class DungeonGame {
     return !(this.isLoading || this.isTitle || this.intro || this.escapeTime || this.isResult)
   }
 
-  /** 被打到：扣生命，真的受傷（不在無敵時間、已經走動過）才會往後退、搖一下；knock = 攻擊的人給的擊退（公尺），(x, z) = 往哪個方向 */
-  _takeHit({ attack, knock, x, z }, scale = 1) {
-    if (this.hasMoved && this.vitals.hurt(attack, scale)) this.player.hit(knock, x, z)
+  /** T：在腳下放一個標記；對著標記（或站在上面）= 拿掉。多人時大家都看得到、都能拿掉 */
+  _toggleMark() {
+    const { player, multiplayer, marks } = this
+    if (player.isNoclip) return
+    const aimed = this._aimedMark()
+    if (aimed) return this._removeMark(aimed)
+    const { x, y, z } = player.position
+    const drop = player.isAirborne ? this.itemManager.physics.distance(new THREE.Vector3(x, y + 0.1, z), new THREE.Vector3(0, -1, 0), 8) - 0.1 : 0 // 跳起來的時候放：放到下面的地上
+    const id = `${multiplayer.isOn ? multiplayer.room.index : 0}-${(this.markCount = (this.markCount ?? 0) + 1)}`
+    const oldest = marks.add({ id, x, y: y - Math.max(0, drop), z, color: multiplayer.color ?? MARK_COLOR })
+    multiplayer.sendMark(marks.find(id))
+    if (oldest) this._removeMark(oldest, true)
+    this.itemSounds.mark()
+  }
+
+  _removeMark(mark, isQuiet = false) {
+    this.marks.remove(mark)
+    this.multiplayer.sendUnmark(mark)
+    if (!isQuiet) this.itemSounds.mark(true)
+  }
+
+  /** 別人放的標記 */
+  addMark({ id, x, y, z, color }) {
+    this.marks.add({ id, x, y, z, color })
+  }
+
+  _aimedMark() {
+    return this.marks.aimed(this.camera, this.player.position, (from, to) => !this._isWallBetween(from, to))
+  }
+
+  /** 對著標記（沒有對準別的東西）：提示按 T 拿掉 */
+  _updateMarkHint(canAct) {
+    const isFree = canAct && !this.isBagOpen && !this.itemManager.targetState && !this.itemManager.reading
+    const mark = isFree ? this._aimedMark() : null
+    if (!mark === !this.isMarkHint) return
+    this.isMarkHint = !!mark
+    if (mark) this.prompt.setTarget('標記', [{ key: 'T', name: '刪除標記' }])
+    else if (!this.itemManager.targetState) this.prompt.setTarget('', [])
+  }
+
+  /** 大地圖：滑鼠指著標記時，旁邊寫能做的事（跟隨、刪除） */
+  _updateMapTip() {
+    const { mapMouse, mapTipEl: el } = this
+    const mark = this.isBagOpen && mapMouse ? this.bigMap.markAt(mapMouse.x, mapMouse.y) : null
+    this._hoverMark = mark
+    el.hidden = !mark
+    if (!mark) return
+    const text = this.marks.followed === mark ? '取消跟隨' : '跟隨標記'
+    if (el.dataset.text !== text) el.innerHTML = `<span><kbd>E</kbd>${text}</span><span><kbd>T</kbd>刪除標記</span>`
+    el.dataset.text = text
+    // 靠右、靠下就換到另一邊，不會超出地圖
+    const { clientWidth, clientHeight } = this.bigMap.canvas
+    const isRight = mapMouse.x + 18 + el.offsetWidth > clientWidth - 8
+    const isLow = mapMouse.y + 12 + el.offsetHeight > clientHeight - 8
+    el.style.left = `${isRight ? mapMouse.x - 18 - el.offsetWidth : mapMouse.x + 18}px`
+    el.style.top = `${isLow ? mapMouse.y - 12 - el.offsetHeight : mapMouse.y + 12}px`
+  }
+
+  /** 多人：地圖共用，別人看到的、走進去的也算（大家的位置本來就知道，自己算，不用傳） */
+  _shareMap(dots, things) {
+    dots.forEach(({ id, x, z, yaw }) => {
+      const cell = this.dungeon.getCell(x, z)
+      if (!cell) return
+      this.mapSight.update({ x, z, yaw }, things, id)
+      this.minimap.explore(cell)
+    })
+  }
+
+  /** 給晚一點載入好的人：已經看過的地圖 */
+  packMap() {
+    return { ...this.mapSight.pack(), explored: [...this.minimap.explored].map(cell => cell.n) }
+  }
+
+  unpackMap({ explored, ...sight }) {
+    this.mapSight.unpack(sight, id => this.itemManager.items.find(item => item.id === id))
+    explored.forEach(n => this.dungeon.tiles[n - 1] && this.minimap.explored.add(this.dungeon.tiles[n - 1].cell))
+  }
+
+  /** 被打到：劍聖格擋住就沒事；扣生命（倒地時 = 一格虛血），真的受傷（不在無敵時間、已經走動過）才會往後退、搖一下；knock = 攻擊的人給的擊退（公尺），(x, z) = 往哪個方向 */
+  _takeHit({ attack, knock, x, z, isCombo }, scale = 1) {
+    if (!this.hasMoved || this.itemManager.block({ x, z })) return
+    const { isDown } = this.vitals
+    if (this.vitals.hurt(attack, scale, isCombo)) this.player.hit(isDown ? 0 : knock, x, z)
   }
 
   /** 受傷：四周閃一下紅色（先不加聲音） */
@@ -1795,7 +1904,8 @@ class DungeonGame {
     this.camera.fov = s.fov
     this.camera.updateProjectionMatrix()
     this.minimapCanvas.parentElement.classList.toggle('is_hide', !s.showMinimap)
-    Object.assign(this.mapSight, { radius: s.mapSight, at: null })
+    this.mapSight.radius = s.mapSight
+    this.mapSight.at.clear() // 重新看一次
     if (this.avatar) this.avatar.isFirstBody = s.showBody
     this.ambientLight.intensity = s.ambientIntensity * b ** 0.25
     this._placeMoon()
@@ -2050,7 +2160,7 @@ class DungeonGame {
 
   async _startGame() {
     const samples = new THREE.Group()
-    samples.add(...this.dungeon.tileBuilder.createSamples(), ...this.itemManager.createSamples(), ...this.slimes.createSamples(), ...this.quests.createSamples(), new THREE.Mesh(this.wallMarks.geometry, this.wallMarks.material), new THREE.Sprite(this.castHand.glow.material), ...this.torchLights.createSamples())
+    samples.add(...this.dungeon.tileBuilder.createSamples(), ...this.itemManager.createSamples(), ...this.slimes.createSamples(), ...this.quests.createSamples(), ...this.marks.createSamples(), new THREE.Sprite(this.castHand.glow.material), ...this.torchLights.createSamples())
     const used = new Map()
     ;[this.scene, samples].forEach(root => root.traverse(obj => obj.material && !used.has(obj.material) && used.set(obj.material, obj)))
     await Promise.all([this._prepareMaterials(used, ratio => this.loading.step('stone', ratio * 0.95)), this._loadLight().then(() => this.propsLoad)])
@@ -2242,7 +2352,7 @@ class DungeonGame {
     this.isGateWatched = false
     this.quests.begin({ floor: this.floor, isMultiplayer: this.multiplayer.isOn, isTutorial, known: run?.known })
     this.knowledgePanel.reset()
-    this.wallMarks.clear()
+    this.marks.clear()
     loading.step('items', 0.6)
     await nextFrame()
     if (!isTutorial) {
@@ -2371,26 +2481,25 @@ class DungeonGame {
     this._updateTimer(0)
   }
 
-  /** 小地圖上的點（世界座標）：紅藥水（地上的）、任務的地點、任務的道具、自己刻的記號 */
+  /** 小地圖上的點（世界座標）：紅藥水（地上的）、任務的地點、任務的道具、標記 */
   _mapDots() {
     const QUEST_ITEMS = ['ironSword', 'emptyBottle', 'holyWater', 'lifeSoil']
-    const ITEM_NAMES = { holyWater: '聖水', lifeSoil: '生命土壤' }
-    const spot = ({ x, z }, icon, label) => ({ x, z, icon, label }) // icon、label：大地圖的圖示與名稱
-    const onGround = this.itemManager.items.filter(item => item.object?.parent === this.scene || item.slot)
+    const spot = ({ x, z }, icon, label) => ({ x, z, icon, label }) // icon、label：大地圖的圖示、要寫名稱的才有名稱
+    const onGround = this.itemManager.items.filter(item => item.body || item.isLoose || item.slot) // 人物拿在手上、背包裡的不畫
     const at = item => ({ ...item.object.getWorldPosition(new THREE.Vector3()), ref: item }) // ref：地圖記得看過哪一個（mapSight.js）
     const { slots, sources, gate, libraryHint } = this.quests
     return {
       potions: onGround.filter(item => item.type === 'redPotion').map(at),
       items: onGround.filter(item => QUEST_ITEMS.includes(item.type)).map(item => ({ ...at(item), type: item.type })),
       quests: [
-        ...slots.filter(s => !s.item && !['scholarBook', 'pad'].includes(s.kind)).map(s => spot(s.position, ...(s.kind === 'scholar' ? ['book', '書台桌'] : ['statue', '騎士雕像']))),
-        ...sources.filter(s => !s.isUsed).map(s => spot(s.position, s.type, ITEM_NAMES[s.type])),
-        ...(gate && !gate.isOpen ? [spot(gate.feature.position, 'gate', '鐵柵欄')] : []),
+        ...slots.filter(s => !s.item && !['scholarBook', 'pad'].includes(s.kind)).map(s => spot(s.position, s.kind === 'scholar' ? 'book' : 'statue')),
+        ...sources.filter(s => !s.isUsed).map(s => spot(s.position, s.type)),
+        ...(gate && !gate.isOpen ? [spot(gate.feature.position, 'gate')] : []),
         ...(libraryHint ? [{ ...spot(libraryHint, 'book', '圖書館'), isAlways: true }] : []),
       ],
-      marks: this.wallMarks.marks.map(m => m.position),
+      marks: this.marks.list.map(mark => ({ x: mark.position.x, z: mark.position.z, color: mark.color, isFollowed: mark === this.marks.followed, ref: mark })),
       fires: this.dungeon.torches.filter(t => ['篝火', '火盆', '燈座'].includes(t.name) && !t.isTaken).map(t => ({ x: t.position.x, z: t.position.z, isLit: t.isLit !== false })),
-      slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z })) : [],
+      slimes: this.slimes.isShownOnMap ? this.slimes.list.filter(s => s.state !== 'melt').map(s => ({ x: s.x, z: s.z, yaw: s.yaw + Math.PI })) : [], // 史萊姆的面向跟玩家差半圈
       players: this.multiplayer.dots,
     }
   }
@@ -2485,8 +2594,14 @@ class DungeonGame {
     const map = this.isBagOpen ? this.bigMap : this.minimap // 開著大地圖時小地圖藏起來
     const eye = { x: this.player.position.x, z: this.player.position.z, yaw: this.player.yaw }
     const dots = this._mapDots()
-    if (cell && !this.intro) this.mapSight.update(eye, [...dots.potions, ...dots.items, ...dots.quests, ...dots.fires, ...this._mapThings()])
+    const things = [...dots.potions, ...dots.items, ...dots.quests, ...dots.fires, ...this._mapThings()]
+    if (cell && !this.intro) this.mapSight.update(eye, things)
+    this._shareMap(dots.players, things)
     map.draw(eye, cell, dots)
+    this._updateMapTip()
+    this.compass.update(this.player.yaw)
+    this._updateMarkHint(canAct)
+    this.marks.update(delta, this.camera.position)
     if (cell !== this.currentCell) {
       this.currentCell = cell
       this.infoEl.textContent = isFlying ? '自由視角：WASD 飛、空白鍵上、C 下\nShift 加速、P 結束' : !cell?.room ? '' : this.minimap.isFull ? `${roomName(cell)}（C${cell.n}）` : roomTitle(cell)
@@ -2501,6 +2616,7 @@ class DungeonGame {
       this.camera.updateMatrixWorld()
     }
     this.renderer.render(this.scene, this.camera)
+    this.markPointer.update(this.marks.followed, this.camera, this.player.position)
     if (view) {
       this.camera.position.copy(this._eye.position)
       this.camera.quaternion.copy(this._eye.quaternion)
@@ -2539,7 +2655,10 @@ class DungeonGame {
       el.style.setProperty('--ratio', (value / max).toFixed(3))
       if (el.firstElementChild.textContent !== text) el.firstElementChild.textContent = text
     }
-    show(this.healthEl, this.vitals.health, PLAYER.health)
+    const { isDown, lives } = this.vitals
+    this.healthEl.classList.toggle('is_ghost', isDown) // 倒地：換成 3 格虛血
+    if (isDown) show(this.healthEl, lives, DOWN.lives)
+    else show(this.healthEl, this.vitals.health, PLAYER.health)
     show(this.staminaEl, energy * PLAYER.stamina, PLAYER.stamina)
     // 盾牌：倒地後還能爬起來幾次；教學不會倒地，不顯示
     const { rises, isUndying } = this.vitals
@@ -2553,6 +2672,9 @@ class DungeonGame {
     const { vitals } = this
     vitals.update(delta)
     if (!vitals.isDown) return
+    const livesEl = (this.downLivesEl ??= document.querySelector('.js-down-lives'))
+    if (livesEl.children.length !== DOWN.lives) livesEl.innerHTML = '<i></i>'.repeat(DOWN.lives)
+    ;[...livesEl.children].forEach((el, k) => el.classList.toggle('is_lost', k >= vitals.lives))
     this.downTimeEl.textContent = `還有 ${Math.ceil(vitals.downTime)} 秒`
     document.querySelector('.js-down-rise').hidden = !vitals.rises
     document.querySelector('.js-down-help').hidden = !this._hasHelper

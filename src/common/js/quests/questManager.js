@@ -378,7 +378,7 @@ export class QuestManager {
     return [...new Set([...room, ...room.flatMap(around).filter(cell => cell?.room?.kind === 'corridor')])]
   }
 
-  /** 每一本書寫什麼：圖書館的先寫入口（2 本）、兩種技能，外面的書堆先寫另外兩種技能（不夠就放圖書館），其他寫一般的、盡量不重複；每一層從不同的地方開始 */
+  /** 每一本書寫什麼：圖書館的先寫入口（2 本）、兩種技能，外面的書堆先寫另外兩種技能，剩下的技能再從圖書館開始排，其他寫一般的、盡量不重複；每一層從不同的地方開始 */
   _writeBooks(rng, floor) {
     const books = this.itemManager.items.filter(item => item.type === 'magicBook' && item.id).sort((a, b) => (a.id < b.id ? -1 : 1))
     const isIn = item => this.dungeon.getCell(item.object.position.x, item.object.position.z)?.isLibrary
@@ -386,6 +386,7 @@ export class QuestManager {
     const list = [...inside.slice(0, 4), ...outside.slice(0, 2), ...inside.slice(4), ...outside.slice(2)]
     const common = createRandom(mixSeed(this.dungeon.layout.seed, 8203)).shuffle([...COMMON])
     const first = [...(this.method ? Array(ENTRY_BOOKS).fill('entry') : []), ...(this.isTutorial ? ['light'] : rng.shuffle(Object.keys(SKILLS)))]
+    if (list.length < first.length && this.method) first.shift() // 書不夠多：入口少寫一本，每種技能都要有
     list.forEach((item, k) => this.pages.set(item.id, first[k] ?? common[((floor - 1) * 5 + k - first.length) % common.length]))
   }
 

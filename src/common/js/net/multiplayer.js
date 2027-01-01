@@ -8,6 +8,7 @@ const RATE = 1 / 30 // 每隔幾秒送一次位置
 const DELAY = 0.09 // 別人丟的東西晚幾秒播放（跟人物一樣，才會從手上飛出去）
 const FRIENDLY = 0.2 // 玩家打到玩家：傷害只剩幾成
 const HIT = { angle: 0.5, up: 0.25 } // 揮擊打得到隊友：左右偏多少以內（弧度）、準心比頭頂高 / 比腳底低多少以內（公尺）
+const BODY = { r: 0.32, head: 0.15, lie: 1.4 } // 投擲的劍、打倒地的人用的身體：多粗、眼睛上面還有多高、趴著時從頭到腳多長（公尺）
 const HELP = { time: 5, range: 2.4 } // 扶倒地的隊友：按 E 讀條幾秒、多近（公尺）
 const DROP = { r: 0.35, up: 0.5 } // 斷線的人身上的東西：掉在他腳邊多遠一圈、多高（公尺）
 const AWAY = 'away' // 在別人的背包裡、消失了
@@ -18,6 +19,8 @@ const AWAY = 'away' // 在別人的背包裡、消失了
  * - 物品：每個物品有編號（item.id，每台一樣）。每次送之前比對狀態（在地上、別人身上、火把台、任務的位置、種類），變了才送；
  *   誰丟的、踢到的，就由誰的電腦算物理，飛的途中一直送位置，停下來送最後的位置；別台照著播放，不自己算
  * - 機關：寶箱、柵欄、陷阱、土壤、篝火、見聞：狀態變了才送，別台做一樣的事
+ * - 地圖共用：大家的位置本來就知道，每台自己算「那個人看過哪裡」（main.js 的 _shareMap）；晚一點載入好的人再跟大家要一次（map?）
+ * - 標記（dungeon/marks.js）：放的、拿掉的都送（mark、unmark）
  * - 技能：誰學的就只有他會；別台只看到書燒掉（learn）
  * - 倒地的隊友：對著他按 E 扶起來（getTargets、rescue）
  * - 有人斷線：身上的東西掉在原地（bag = 每個人身上有什麼，變了才送；由房主放，房主斷線 = 每台各自放）
@@ -25,7 +28,7 @@ const AWAY = 'away' // 在別人的背包裡、消失了
  * - 玩家之間：會互相擋住（bodies，每台只推自己）；揮擊打得到（strike），由打的人判斷、被打的人自己扣生命、往後退；丟的東西會撞到人彈開（people，由丟的人算）
  * - 兩個人同時拿同一個：編號小的拿到（房主 = 0）
  * - 自己的地下城還沒做完時，收到的先排隊
- * 還沒同步的：史萊姆（多人時不出現）、倒數、刻的記號、腳步聲
+ * 還沒同步的：史萊姆（多人時不出現）、倒數、腳步聲
  */
 export class Multiplayer {
   constructor(options) {
@@ -130,7 +133,20 @@ export class Multiplayer {
 
   /** 小地圖上的點 */
   get dots() {
-    return [...this.players.values()].filter(p => p.state && !p.isHidden && !p.isArriving).map(({ body, seat }) => ({ x: body.position.x, z: body.position.z, color: PLAYER_COLORS[seat] }))
+    return [...this.players].filter(([, p]) => p.state && !p.isHidden && !p.isArriving).map(([id, { body, seat }]) => ({ id, x: body.position.x, z: body.position.z, yaw: body.yaw, color: PLAYER_COLORS[seat] }))
+  }
+
+  /** 自己的顏色（標記用）；一個人玩 = null */
+  get color() {
+    return this.isOn ? PLAYER_COLORS[this.room.seatOf()] : null
+  }
+
+  sendMark({ id, color, position: { x, y, z } }) {
+    if (this.isOn) this._send({ t: 'mark', id, x: round(x), y: round(y), z: round(z), color })
+  }
+
+  sendUnmark({ id }) {
+    if (this.isOn) this._send({ t: 'unmark', id })
   }
 
   /** 會擋路的其他玩家（自己的碰撞用）：推不動，自己退開；每台都一樣，所以擠在一起會互相讓開 */
@@ -152,23 +168,38 @@ export class Multiplayer {
     })
   }
 
-  /** 揮擊：打準心前面最近的玩家，對方往後退 knock 公尺；回傳 { distance, surface }，沒打到 = null */
-  strike(origin, forward, reach, attack, knock) {
+  /** 揮擊：打準心前面最近的玩家，對方往後退 knock 公尺；isCombo = 連砍的第二下；倒地的也打得到（死亡的打不到）；回傳 { distance, surface }，沒打到 = null */
+  strike(origin, forward, reach, attack, knock, isCombo = false) {
     if (!this.isOn || !this.game.hasMoved) return null
     const flat = Math.hypot(forward.x, forward.z) || 1e-6
     const { slimes, player } = this.game
-    const [hit] = [...this.players].filter(([, other]) => other.isSolid).map(([index, other]) => {
+    const isOpen = (point, to) => !slimes.canSee || slimes.canSee(point, to)
+    const [hit] = [...this.players].filter(([, other]) => other.isAlive).map(([index, other]) => {
       const { x, y, z } = other.body.position
+      if (other.body.isDown) {
+        // 趴在地上：準心那條線碰到身體
+        const far = touchAt(other, origin, origin.clone().addScaledVector(forward, reach + 0.3), 0.12)
+        return far !== null && isOpen(origin, other.body.position.clone().setY(y + 0.3)) ? { index, distance: far, x: round(forward.x), z: round(forward.z) } : null
+      }
       const [dx, dz] = [x - origin.x, z - origin.z]
       const far = Math.hypot(dx, dz)
       const off = Math.acos(Math.min(1, Math.max(-1, (dx * forward.x + dz * forward.z) / (Math.max(far, 1e-6) * flat))))
       const distance = Math.max(0, far - player.radius)
       const aim = origin.y + (forward.y / flat) * distance // 準心那條線到他身上時多高
       const isHit = distance < reach && off < HIT.angle && aim > y - HIT.up && aim < y + other.eye + HIT.up
-      return isHit && (!slimes.canSee || slimes.canSee(origin, other.body.position.clone().setY(y + other.eye * 0.7))) ? { index, distance, x: round(dx), z: round(dz) } : null
+      return isHit && isOpen(origin, other.body.position.clone().setY(y + other.eye * 0.7)) ? { index, distance, x: round(dx), z: round(dz) } : null
     }).filter(Boolean).sort((a, b) => a.distance - b.distance)
     if (!hit) return null
-    this._send({ t: 'hit', to: hit.index, attack, knock, x: hit.x, z: hit.z })
+    this._send({ t: 'hit', to: hit.index, attack, knock, x: hit.x, z: hit.z, isCombo })
+    return { distance: hit.distance, surface: 'soft' }
+  }
+
+  /** 投擲的劍：劍尖從 from 劃到 to 有沒有刺到玩家；id = 已經撞到他了；回傳同 strike */
+  pierce(from, to, attack, knock, id = null) {
+    if (!this.isOn || !this.game.hasMoved) return null
+    const [hit] = [...this.players].filter(([index, other]) => other.isAlive && (id === null || id === index)).map(([index, other]) => ({ index, distance: id === null ? touchAt(other, from, to, 0.1) : 0 })).filter(({ distance }) => distance !== null).sort((a, b) => a.distance - b.distance)
+    if (!hit) return null
+    this._send({ t: 'hit', to: hit.index, attack, knock, x: round(to.x - from.x), z: round(to.z - from.z) })
     return { distance: hit.distance, surface: 'soft' }
   }
 
@@ -183,6 +214,8 @@ export class Multiplayer {
     const { game } = this
     const now = performance.now() / 1000
     this.queue.splice(0).forEach(message => this._apply(message))
+    if (!this.isMapAsked) this._send({ t: 'map?' }) // 自己剛載入好：問大家已經看過哪裡
+    this.isMapAsked = true
     this._play(now)
     this.time += delta
     if (this.time >= RATE) {
@@ -216,6 +249,7 @@ export class Multiplayer {
     this.round = n
     this.bags.clear()
     this.bagText = ''
+    this.isMapAsked = false
     this.members = new Map(this.room.players.map(player => [player.index, { seat: player.seat, name: this.room.nameOf(player) }]))
     this.game.avatar.setSeat(this.room.seatOf()) // 自己的人物（第三人稱、低頭看得到的腰繩）
     this.known.clear()
@@ -234,10 +268,11 @@ export class Multiplayer {
       if (!this.clocks.has(from)) this.clocks.set(from, new Clock(DELAY))
       this.clocks.get(from).receive(message.s, now)
     }
-    if (message.t === 'hit') return message.to === this.room.index && this.game.hurtByPlayer(message, FRIENDLY) // 跟地下城做好了沒有無關，馬上算
-    if (message.t === 'rescue') return message.to === this.room.index && this.game.helpUp(this._nameOf(from))
+    if (message.to !== undefined && message.to !== this.room.index) return
+    if (message.t === 'hit') return this.game.hurtByPlayer(message, FRIENDLY) // 跟地下城做好了沒有無關，馬上算
+    if (message.t === 'rescue') return this.game.helpUp(this._nameOf(from))
     if (message.t === 'bag') return this.bags.set(from, message.list)
-    if (message.t === 'bump') return message.to === this.room.index && this.game.bumpByItem(message)
+    if (message.t === 'bump') return this.game.bumpByItem(message)
     if (message.t !== 'player') return this.queue.push(message)
     if (this.game.isLoading || this.game.isTitle) return // 還在載入：之後再顯示
     if (!this.players.has(from)) this.players.set(from, new RemotePlayer({ ...(this.members.get(from) ?? { seat: from, name: this._nameOf(from) }), game: this.game }))
@@ -298,8 +333,10 @@ export class Multiplayer {
       b: player.hurt ? [player.hurt.time, player.hurt.x, player.hurt.z].map(round) : 0, // 被打到的反應
       h: hands.held?.type ?? null,
       o: hands.offhand?.type ?? null,
-      w: swing ? [round(swing.time), swing.length, +swing.isWeapon] : 0,
-      c: holding && !holding.run && !holding.isToss ? round(holding.time) : 0,
+      w: swing ? [round(swing.time), swing.length, +swing.isWeapon, swing.kind ?? 0, round(swing.charge ?? 0)] : 0,
+      c: holding && !holding.run && !holding.isToss ? round(holding.time) : 0, // 蓄力：投擲，或下劈（j）
+      j: +!!holding?.isChop,
+      q: +hands.isBlocking, // 格擋
       d: drinking ? round(drinking.time) : 0,
       u: round(hands.pourTilt),
       r: hands.reading ? (hands.reading.pageTo ?? 0) + 1 : 0, // 正在讀書：第幾頁 + 1
@@ -425,6 +462,10 @@ export class Multiplayer {
     else if (message.t === 'flag') this._applyFlag(message)
     else if (message.t === 'drop') this._applyDrop(message)
     else if (message.t === 'learn') this._applyLearn(message)
+    else if (message.t === 'mark') this.game.addMark(message)
+    else if (message.t === 'unmark') this.game.marks.remove(this.game.marks.find(message.id))
+    else if (message.t === 'map?') this._send({ t: 'map', to: message.from, map: this.game.packMap() })
+    else if (message.t === 'map') this.game.unpackMap(message.map)
     else if (message.t === 'move') {
       const { s, from } = message
       message.moves.forEach(([id, ...values]) => this._applyMove(id, from, s, values, false))
@@ -543,6 +584,24 @@ function round(value) {
 
 function poseOf({ object }) {
   return [...object.position.toArray(), ...object.quaternion.toArray()].map(round)
+}
+
+/** 線段 from → to 碰到這個玩家的身體時，離 from 多遠（r = 線多粗）；站著 = 直的圓柱、倒地 = 趴著往身後伸；沒碰到 = null */
+function touchAt({ body, eye }, from, to, r) {
+  const { x, y, z } = body.position
+  const length = from.distanceTo(to)
+  const point = from.clone()
+  for (let d = 0; d <= length; d += 0.08) {
+    point.lerpVectors(from, to, d / Math.max(length, 1e-6))
+    const [dx, dz] = [point.x - x, point.z - z]
+    if (!body.isDown) {
+      if (Math.hypot(dx, dz) < BODY.r + r && point.y > y - r && point.y < y + eye + BODY.head) return d
+      continue
+    }
+    const along = Math.min(BODY.lie, Math.max(0, dx * Math.sin(body.yaw) + dz * Math.cos(body.yaw)))
+    if (Math.hypot(dx - along * Math.sin(body.yaw), point.y - y - BODY.r * 0.7, dz - along * Math.cos(body.yaw)) < BODY.r + r) return d
+  }
+  return null
 }
 
 function isResting(body) {

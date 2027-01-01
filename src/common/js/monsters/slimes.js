@@ -289,7 +289,23 @@ export class Slimes {
     }).filter(({ slime, distance, off }) => distance < reach && off < STRIKE.angle && forward.y < STRIKE.up && Math.abs(slime.mesh.position.y + SIZE.h * 0.5 - origin.y) < reach + 0.5 && (!this.canSee || this.canSee(origin, new THREE.Vector3(slime.x, 0.4, slime.z))))
     const [hit] = near.sort((a, b) => a.distance - b.distance)
     if (!hit) return null
-    const { slime, distance } = hit
+    return { ...this._land(hit.slime, origin, attack, knock), distance: hit.distance }
+  }
+
+  /** 投擲的劍：劍尖從 from 劃到 to，刺到最近的一隻；回傳同 strike */
+  pierce(from, to, attack, knock) {
+    const line = new THREE.Line3(from, to)
+    const at = new THREE.Vector3()
+    const hits = this.list.filter(canHit).filter(slime => {
+      const center = new THREE.Vector3(slime.x, slime.mesh.position.y + SIZE.h * slime.size * 0.5, slime.z)
+      return line.closestPointToPoint(center, true, at).distanceTo(center) < SIZE.r * slime.size + 0.12
+    })
+    const [slime] = hits.sort((a, b) => Math.hypot(a.x - from.x, a.z - from.z) - Math.hypot(b.x - from.x, b.z - from.z))
+    return slime ? { ...this._land(slime, from, attack, knock), distance: 0 } : null
+  }
+
+  /** 打中這一隻：從 origin 來的；回傳 { surface, isBack } */
+  _land(slime, origin, attack, knock) {
     const surface = slime.state === 'stone' ? 'stone' : 'soft'
     const isBack = slime.state === 'live' && !slime.isChasing && Math.cos(Math.atan2(origin.x - slime.x, origin.z - slime.z) - slime.yaw) < 0 // 背刺：人在牠的後半邊
     this._hurt(slime, attack, isBack ? BACKSTAB : 1)
@@ -298,7 +314,7 @@ export class Slimes {
       const d = Math.hypot(slime.x - origin.x, slime.z - origin.z) || 1
       slime.knock = { x: (slime.x - origin.x) / d, z: (slime.z - origin.z) / d, speed: knock * KNOCK_DECAY }
     }
-    return { distance, surface, isBack }
+    return { surface, isBack }
   }
 
   /** 把瓶子裡的東西灑出去（聖水、土壤）：從瓶口 from（世界座標）往前拋 */
