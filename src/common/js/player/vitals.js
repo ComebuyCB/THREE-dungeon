@@ -2,7 +2,7 @@
 export const PLAYER = { health: 1000, stamina: 1000, attack: 100, defense: 100, knock: 0.4 } // knock = 打到對方時，對方往後退幾公尺（看攻擊的人，跟對方是誰無關）
 export const KNOCK_DECAY = 8 // 擊退：每秒慢下來的快慢（一開始的速度 = 退的距離 × 這個）
 const SAFE_TIME = 0.5 // 受傷後幾秒內不會再受傷（好幾隻同時攻擊也只算一次）；玩家揮一下的時間（itemManager.js 的 SWING）比這個長一點，連續打隊友每一下都算
-const DOWN = { time: 60, rises: 1, health: 0.3, safe: 5 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷
+const DOWN = { time: 120, rises: 1, health: 0.3, safe: 5 } // 倒地：幾秒後死亡、每一層可以自己爬起來幾次、爬起來有幾成生命、幾秒內不會受傷
 const REST = { healed: 0.5, down: 0.1 } // 到下一層時：站著的回復幾成；倒著爬過去的只有幾成
 
 /**
@@ -23,6 +23,7 @@ export class Vitals {
       onDown: null, // () → 倒地
       onRise: null, // () → 爬起來
       onDie: null, // () → 死亡
+      canBeHelped: () => false, // 多人：有沒有站著的隊友可以來扶（沒有的話，自己爬起來的次數用完就直接死亡）
     }
 
     // 1. merge options
@@ -84,10 +85,10 @@ export class Vitals {
     } else if (!this.isDown && !this.health) this._fall()
   }
 
-  /** 倒地時自己爬起來 */
-  rise() {
-    if (!this.isDown) return
-    this.rises--
+  /** 倒地時爬起來：自己念咒語（用掉一次）、isHelped = 隊友扶起來的（不用掉） */
+  rise(isHelped = false) {
+    if (!this.isDown || (!isHelped && !this.rises)) return
+    if (!isHelped) this.rises--
     this.state = 'up'
     this.health = PLAYER.health * DOWN.health
     this.safeTime = DOWN.safe
@@ -103,9 +104,9 @@ export class Vitals {
 
   // internal
 
-  /** 生命歸零：還能自己爬起來 = 倒地；不能（單人就是全部的人都倒了）= 結束 */
+  /** 生命歸零：還能自己爬起來、隊友能來扶 = 倒地；都不行 = 結束 */
   _fall() {
-    if (!this.rises) return this._die()
+    if (!this.rises && !this.canBeHelped()) return this._die()
     this.state = 'down'
     this.downTime = DOWN.time
     this.onDown?.()

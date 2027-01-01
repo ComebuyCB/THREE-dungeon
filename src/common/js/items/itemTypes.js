@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { PropPool } from '../dungeon/propPool.js'
-import { BOOK_SIZE, bookMaterials, buildBook, bookGhost, bookSamples } from './magicBook.js'
+import { BOOK_SIZE, BOOK_LOOKS, bookMaterials, buildBook, bookGhost, bookSamples, setLook } from './magicBook.js'
 
 const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
 
@@ -24,6 +24,7 @@ const TORCH_CENTER = 0.33 // 火把的原點離木柄底部多遠
  *   food：史萊姆會把地上的吞進去，消化後變大多少（0.1 = 大 0.1 倍）；沒有 = 不吞
  *   isReadable：按右鍵打開來讀，再按一次闔上
  *   samples(materials)：載入時先編譯 shader 用的其他樣子（打開的書）
+ *   looks、setLook(object, look)：同一種物件的其他外觀 { 編號: 名稱 }（技能的書…）；背包圖示的編號 = `種類_外觀`
  *   ghost()：半透明的形狀，表示可以放在這裡（questManager.js 的 slots）
  */
 const LIQUID = { color: 0xb00d12, roughness: 0.25, emissive: 0x5a0204, emissiveIntensity: 0.06 } // 幾乎不發光：暗處要靠火把才看得到
@@ -39,7 +40,7 @@ export const ITEM_TYPES = {
   ironSword: { name: '鐵劍', note: '左鍵揮砍；按住中鍵蓄力，放開 = 投擲出去。', isWeapon: true, attack: 100, knock: 0, surface: 'metal', drop: 'sword', ...sword() },
   torch: { name: '火把', note: '照亮四周。對著空的火把台按 E 可以插上去，對著熄滅的火把按右鍵可以點燃它；沒對準時按住右鍵熄滅。', flame: new THREE.Vector3(0, 0.23, 0), ...torch(true) },
   deadTorch: { name: '火把（熄滅）', note: '對著燒著的火把、篝火或火盆按右鍵可以點燃。', ...torch(false) },
-  magicBook: { name: '華麗書本', note: '封面上的法陣微微發光，好像藏著什麼魔法。拿在手上按右鍵打開閱讀，再按一次闔上；也可以放到書台桌上。', isReadable: true, surface: 'wood', food: 0.1, ...magicBook() },
+  magicBook: { name: '華麗書本', note: '封面微微發光，好像藏著什麼魔法。拿在手上按右鍵打開閱讀，再按一次闔上；也可以放到書台桌上。', isReadable: true, surface: 'wood', food: 0.1, ...magicBook() },
   slimeCore: { name: '史萊姆核心', note: '史萊姆融化之後留下來的核，圓圓的、有點彈性。', drop: 'slime', food: 0.2, ...slimeCore() },
 }
 
@@ -226,6 +227,8 @@ function magicBook() {
     aim: 0.25,
     materials: bookMaterials,
     build: buildBook,
+    looks: BOOK_LOOKS,
+    setLook,
     samples: bookSamples,
     ghost: bookGhost,
     shapes: RAPIER => [RAPIER.ColliderDesc.cuboid(w / 2, t / 2, d / 2).setDensity(700)],
@@ -236,6 +239,7 @@ function magicBook() {
 /** 史萊姆的核：圓球，原點在中心 */
 function slimeCore() {
   const R = 0.14
+  const edge = Array.from({ length: 13 }, (_, k) => [Math.sin((k / 12) * Math.PI) * R, -Math.cos((k / 12) * Math.PI) * R])
   return {
     radius: R + 0.05,
     bottom: R,
@@ -244,9 +248,10 @@ function slimeCore() {
     build({ core }) {
       const group = new THREE.Group()
       group.add(new THREE.Mesh(new THREE.SphereGeometry(R, 28, 20), core))
-      group.add(outline(Array.from({ length: 13 }, (_, k) => [Math.sin((k / 12) * Math.PI) * R, -Math.cos((k / 12) * Math.PI) * R])))
+      group.add(outline(edge))
       return group
     },
+    ghost: () => ghost(outline(edge)),
     shapes: RAPIER => [RAPIER.ColliderDesc.ball(R).setDensity(300)],
     hold: { position: [0.2, -0.17, -0.4], rotation: [0, 0, 0], scale: 0.36 },
   }

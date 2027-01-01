@@ -238,17 +238,18 @@ const SCENE = [
 const itemMaterials = new Map()
 
 /** 遊戲物件（itemTypes.js）；materials = 地下城的材質 */
-function itemEntry(type, materials) {
-  const { name, materials: own, build } = ITEM_TYPES[type]
+function itemEntry(type, materials, look) {
+  const { name, materials: own, build, looks, setLook } = ITEM_TYPES[type]
   return {
-    id: `item_${type}`,
-    name: PROP_KINDS[type] ? `${name}・手上` : name, // 火把：牆上也有一種
+    id: look ? `item_${type}_${look}` : `item_${type}`,
+    name: look ? `${name}・${looks[look]}` : PROP_KINDS[type] ? `${name}・手上` : name, // 火把：牆上也有一種
     group: '可以拿的東西',
     count: 1,
     lift: 1, // 原點在重心：擺到地上
     build() {
       if (!itemMaterials.has(type)) itemMaterials.set(type, own ? own(materials) : materials)
       const object = build(itemMaterials.get(type))
+      if (look) setLook(object, look)
       object.userData.materials = itemMaterials.get(type)
       return object
     },
@@ -274,7 +275,7 @@ export function createModelList(materials) {
   return [
     ...Object.entries({ ...PROPS, ...(Object.keys(rest).length ? { 其他擺設: rest } : {}) }).flatMap(([group, kinds]) => Object.entries(kinds).filter(([kind]) => PROP_KINDS[kind]).map(([kind, name]) => propEntry(kind, name, group))),
     ...SCENE.map(entry => ({ group: '房間', ...entry })),
-    ...Object.keys(ITEM_TYPES).map(type => itemEntry(type, materials)),
+    ...Object.keys(ITEM_TYPES).flatMap(type => [undefined, ...Object.keys(ITEM_TYPES[type].looks ?? {})].map(look => itemEntry(type, materials, look))),
     {
       id: 'explorer',
       name: '主角（探險修士）',

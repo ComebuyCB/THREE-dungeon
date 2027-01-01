@@ -1,6 +1,6 @@
 # dungeonMake
 
-第一人稱的中世紀地下城（12 × 12 的 10 m 圖塊拼成房間與走廊）：完成右邊的任務，找到出口逃出去。規格見 [SPEC.md](SPEC.md)，之後要做的見 [TODO.md](TODO.md)。
+第一人稱的中世紀地下城（12 × 12 的 10 m 圖塊拼成房間與走廊）：讀華麗書本得到見聞，找出通往下一層的方法。規格見 [SPEC.md](SPEC.md)，之後要做的見 [TODO.md](TODO.md)。
 
 ## 執行
 
@@ -54,8 +54,8 @@ npx serve .
 | `src/common/js/quality.js` | 畫質（低 / 中 / 高）各自的解析度與細緻程度 |
 | `src/common/js/viewer/` | 物件檢視（`viewer.html`）：`modelViewer.js` = 畫面與面板、`modelList.js` = 有哪些物件、`mapUsage.js` = 算整張地圖的用量 |
 | `src/common/js/deviceQuality.js` | 第一次開啟時量顯示卡的速度，挑跑得動的畫質當預設 |
-| `src/common/js/saves.js` | 存檔（localStorage）：上次進度 + 5 格手動存檔（種子碼、第幾層、生命、背包）；匯入、清除全部資料 |
-| `src/common/js/net/multiplayer.js` | 多人連線（試做）：玩家、物品、機關的同步 |
+| `src/common/js/saves.js` | 存檔（localStorage）：上次進度（單人、多人各一個）+ 5 格手動存檔（種子碼、第幾層、生命、背包）；匯入、清除全部資料 |
+| `src/common/js/net/multiplayer.js` | 多人連線（試做）：玩家、物品、機關的同步，扶隊友、斷線掉東西、一起換層 |
 | `src/common/js/net/room.js` | 開房間、加入（PeerJS）；`track.js` = 播放別人傳來的位置、`remotePlayer.js` = 別的玩家的人物 |
 | `src/common/js/ui/roomWindow.js` | 標題的「多人遊戲」頁：房號、名單、開始 |
 | `src/common/js/ui/saveWindow.js` | 存檔視窗：標題的「讀取存檔」（開始、刪除、下載、匯入）、過關結算的「存檔」 |
@@ -77,9 +77,12 @@ npx serve .
 | `src/common/js/ui/actionPrompt.js` | 準心周圍的提示：圓圈讀條、能做的事（按鍵 + 行為）、名稱 |
 | `src/common/js/ui/soundMeter.js` | 右下角的音量計（除錯）：目前的音量、最近 3 秒最大的音量（設定面板「聲音 → 顯示音量計」） |
 | `src/common/js/dungeon/nightSky.js` | 外面的夜空（three.js 的 Sky，壓暗成夜晚）：中央大廳的破洞、出口樓梯頂看得到 |
-| `src/common/js/dungeon/questPlan.js` | 任務的東西放在哪些圖塊（整張地圖各幾處） |
-| `src/common/js/quests/questManager.js`、`motes.js` | 任務：進度、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
-| `src/common/js/ui/questPanel.js` | 左邊的任務清單 |
+| `src/common/js/dungeon/questPlan.js` | 特殊雕像、墓地、陷阱等放在哪些圖塊（整張地圖各幾處） |
+| `src/common/js/quests/questManager.js`、`motes.js` | 目標與提示、每本書寫什麼、放東西的位置、裝聖水與土、鐵柵欄、逃生；往上飄的光點 |
+| `src/common/js/quests/entryMethods.js` | 打開下一層入口的方法（要加新的方法在這裡加一筆） |
+| `src/common/js/quests/knowledge.js`、`knowledgeDrawings.js` | 見聞的內容（書裡的字、說明）；插圖 |
+| `src/common/js/ui/knowledgePanel.js` | Tab 的分頁「地圖」「見聞」、見聞頁 |
+| `src/common/js/ui/questPanel.js` | 右邊的目標與提示 |
 | `src/common/js/dungeon/soil.js` | 墓地的土：取代石板的整片泥土 |
 | `src/common/js/dungeon/fires.js`、`flames.js` | 火把、火盆、營火的模型；火焰與火星（shader） |
 | `src/common/js/dungeon/furniture.js` | 破木桌、木板堆、靠牆木板、木桶、木箱 |
@@ -99,6 +102,8 @@ npx serve .
 | `src/common/js/dungeon/stoneBlocks.js` | 牆、地板、天花板的立體大石塊（大小、凸出、歪斜、缺角都不同） |
 | `src/common/js/dungeon/torchLights.js` | 火把的閃動、光暈、火焰動畫（GLB） |
 | `src/common/js/dungeon/torchLighting.js` | 火把的燈光：全部同時亮，依圖塊分組計算、只從洞口透光；`lightLevelAt` 算某一點有多亮（生怪、左下角除錯用） |
+| `src/common/js/skills/skills.js` | 技能清單：名稱、按鍵、冷卻、書台桌的配方 |
+| `src/common/js/skills/rewind.js`、`bookBurn.js` | 時間回溯（Z）；學會技能後書燒掉的特效 |
 | `src/common/js/skills/castHand.js` | 施法（X 點亮）：舉高右手的時間軸、手上的光 |
 | `src/common/js/monsters/slimes.js` | 史萊姆：一開始大廳四角、出口各一隻，之後定時從大廳潮濕的地方竄出來；跳向玩家、碰到就攻擊；打得死、推得動；聖水灑到會融化，土壤撒到變成可以搬的石頭 |
 | `src/common/js/ui/loadingScreen.js` | 載入進度條 |
@@ -107,7 +112,8 @@ npx serve .
 | `src/common/js/ui/mapIcons.js` | 大地圖（Tab）的圖示：雕像、寶箱、火堆、柵欄、書台桌、物件… |
 | `src/common/js/ui/titleScene.js` | 標題畫面後面的房間：用遊戲的 TileBuilder 蓋 |
 | `src/common/js/ui/titleThemes.js` | 標題畫面的樣子，地下城每一層一組：火把、左右兩邊的擺設、藤蔓、史萊姆的位置 |
-| `src/common/js/ui/minimap.js` | 右上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 任務地點 / 任務道具 / 記號；O 切換整張地圖；大地圖（Tab）也是它畫的 |
+| `src/common/js/ui/mapSight.js` | 地圖記得哪些地方、物品看過了（圓形視野、面向的 180 度） |
+| `src/common/js/ui/minimap.js` | 右上角小地圖：以玩家為中心、只畫走過的地方、紅藥水 / 重要的地方 / 道具 / 記號；O 切換整張地圖；大地圖（Tab）也是它畫的 |
 | `src/common/js/dungeon/torchSounds.js` | 火的燃燒聲（離玩家最近的火源才播放） |
 | `src/common/js/dungeon/vines.js` | 藤蔓（常春藤） |
 | `src/common/js/player/footsteps.js` | 腳步聲：預設程式合成；在 `main.js` 的 `stepSoundUrls` 填音檔就改用音檔 |

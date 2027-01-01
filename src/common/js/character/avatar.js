@@ -79,6 +79,7 @@ export class Avatar {
     this.scene.add(root)
 
     this.isOn = false // 第三人稱
+    this.isWatched = false // 鏡頭在別的地方（看柵欄打開）：看得到整個人
     this.isFistUp = false // 空手時右拳舉在畫面右下角（遊戲中才舉，main.js）
     this.fist = 0 // 右拳舉起來多少
     this.isFirstBody = true // 第一人稱也畫身體（設定）
@@ -131,7 +132,7 @@ export class Avatar {
 
   /** 畫得到人物：第三人稱，或自由視角（P）時留在原地給自己看 */
   get isShown() {
-    return this.isOn || !!this.frozen
+    return this.isOn || !!this.frozen || this.isWatched
   }
 
   /** 自由視角（P）：人物停在原地（腳底位置、面向、抬頭角度），鏡頭飛走也看得到自己；null = 回來 */

@@ -5,20 +5,22 @@ const LEGEND_WIDTH = 168 // 大地圖左邊的圖例多寬（CSS 像素）
 const TERRAIN_ICONS = { square: 'statue', chest: 'chest', tree: 'tree' } // 地形（tileBuilder 的 map）→ 圖示；落石堆照實際大小畫，沒有圖示
 const LEGEND = [
   { icon: 'player', name: '你的位置' },
-  { icon: 'gate', color: '#fff', name: '任務地點（白框）' },
-  { icon: 'ironSword', name: '任務道具' },
+  { icon: 'gate', color: '#fff', name: '重要的地方（白框）' },
+  { icon: 'ironSword', name: '重要的道具' },
   { icon: 'redPotion', name: '紅色藥水' },
   { icon: 'chest', name: '寶箱' },
   { icon: 'statue', name: '雕像' },
   { icon: 'fire', name: '火堆' },
   { icon: 'deadFire', name: '熄滅的火堆' },
   { icon: 'mark', name: '刻的記號' },
-  { icon: 'unknown', name: '尚未探索' },
+  { icon: 'unknown', name: '尚未探索', needsSense: true },
 ]
 
 /**
  * Minimap：右上角的小地圖（北在上、東在右）
- * - 平常（local）：以玩家為中心，只畫進去過的圖塊（走進一個圖塊就整塊點亮，一直留著）；
+ * - 一開始：只畫人物四周的圓形裡看過的地方（牆後面看不到），物品要面向它、看到過才會出現（mapSight.js）；玩家身上有一片淡淡的扇形 = 現在看的方向
+ * - 學會「感知」（isSensing）之後：
+ *   以玩家為中心，只畫進去過的圖塊（走進一個圖塊就整塊點亮，一直留著）；
  *   走進出口前面的房間：出口的樓梯也一起點亮
  *   跟它們相通、還沒進去過的圖塊畫成深色（可以去、尚未探索），其他的一律不畫
  *   房間整間畫成一塊深色的地板，有牆的邊畫一條亮線（洞口留空），所在的那一間亮一點
@@ -33,6 +35,7 @@ export class Minimap {
       canvas: null, // <canvas>
       isWhole: false, // 大地圖：放得下整座地下城，跟著畫面大小
       explored: null, // 進去過的圖塊（Set）：大地圖跟小地圖共用
+      sight: null, // MapSight：看過的地方、物品（兩張地圖共用）
       images: {}, // 大地圖的物件圖示：{ 種類: Image }
       padding: 6,
       roomColor: 'rgba(214, 176, 120, .28)', // 整張地圖（除錯）的房間
@@ -68,6 +71,7 @@ export class Minimap {
     // 4. setup runtime state
     this.layout = null
     this.isFull = false // 除錯用：整張地圖
+    this.isSensing = false // 學會「感知」：走進房間就看到整間
     this.explored ??= new Set()
     this.unit = 1 // 一個 CSS 像素是畫布的幾像素（大地圖依螢幕的倍率畫，才不會糊）
   }
@@ -96,6 +100,7 @@ export class Minimap {
     if (!this.layout) return
     if (current) this._explore(current)
     if (this.isWhole) this._fitCanvas()
+    if (!this.canvas.width || !this.canvas.height) return // 大地圖藏起來（正在看見聞）
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
     if (this.isFull) this._drawFull(player, current, dots)
     else this._drawLocal(player, current, dots)
@@ -132,7 +137,7 @@ export class Minimap {
 
   /** 以玩家為中心（大地圖 = 整座地下城）：進去過的圖塊照實際大小畫（牆的厚度留空，洞口打開）；點只畫在進去過的圖塊裡 */
   _drawLocal(player, current, dots) {
-    const { ctx, canvas, layout } = this
+    const { canvas, layout } = this
     const { tileSize } = layout
     const W = canvas.width
     const H = canvas.height
@@ -142,19 +147,23 @@ export class Minimap {
     const inner = half - this.wall
     const reach = this.isWhole ? Infinity : tileSize * (this.view / 2 + 1)
     const { size } = layout
+    const isFog = !this.isSensing && !!this.sight
+    const open = isFog ? this.sight.cells : this.explored // 畫得出來的圖塊（沒有感知 = 看過一部分的，最後再切掉沒看過的地方）
     const next = new Set() // 跟進去過的圖塊相通、還沒進去過的
-    this.explored.forEach(c => DIRS.forEach(d => {
+    if (!isFog) open.forEach(c => DIRS.forEach(d => {
       const other = c.mask & d.bit ? layout.cells[(c.j + d.dj) * size + c.i + d.di] : null
-      if (other && !this.explored.has(other)) next.add(other)
+      if (other && !open.has(other)) next.add(other)
     }))
-    const shown = layout.cells.filter(c => !c.isVoid && (this.explored.has(c) || next.has(c)) && Math.abs(c.x - player.x) <= reach && Math.abs(c.z - player.z) <= reach)
+    const shown = layout.cells.filter(c => !c.isVoid && (open.has(c) || next.has(c)) && Math.abs(c.x - player.x) <= reach && Math.abs(c.z - player.z) <= reach)
     const room = current ? roomOf(current) : []
     // 同一間房間：沒有牆的那幾邊一直畫到圖塊的邊，接成一整間
     const reachOf = (c, key) => (c.gone?.has(key) ? half : inner)
     const point = (c, d, dist, u) => at(c.x + d.x * dist + d.z * u, c.z + d.z * dist - d.x * u)
+    const main = this.ctx
+    const ctx = isFog ? (this.ctx = this._layer()) : main // 沒有感知：地形先畫在另一張
     // 1. 地板：整間一塊（進去過的 = 石頭色、所在的房間亮一點；相通尚未探索的 = 暗）；洞口的通道畫到圖塊的邊（鄰居畫另一半）
     shown.forEach(c => {
-      const isKnown = this.explored.has(c)
+      const isKnown = open.has(c)
       const isExit = c.isExit || c.isStairsPart
       ctx.fillStyle = isExit ? (isKnown ? this.exitColor : this.exitUnknownColor) : !isKnown ? this.unknownColor : room.includes(c) ? this.currentColor : this.floorColor
       const [x0, y0] = at(c.x + reachOf(c, 'W'), c.z + reachOf(c, 'N'))
@@ -173,7 +182,7 @@ export class Minimap {
     ctx.lineWidth = 2 * this.unit
     ctx.lineCap = 'square'
     ctx.beginPath()
-    shown.filter(c => this.explored.has(c)).forEach(c => DIRS.forEach(d => {
+    shown.filter(c => open.has(c)).forEach(c => DIRS.forEach(d => {
       if (c.gone?.has(d.key)) return
       const plus = DIRS.find(o => o.x === d.z && o.z === -d.x) // 沿著牆 u 變大的方向
       const minus = DIRS.find(o => o.x === -d.z && o.z === d.x)
@@ -188,24 +197,56 @@ export class Minimap {
     }))
     ctx.stroke()
     ctx.lineWidth = 1
-    this.explored.forEach(c => this._drawTerrain(c, at, s))
+    open.forEach(c => this._drawTerrain(c, at, s, isFog))
+    if (isFog) {
+      this.ctx = main
+      this._cut(ctx, at, s, player)
+      main.drawImage(ctx.canvas, 0, 0)
+    }
     const isInExplored = p => {
       const i = Math.round(-p.x / tileSize)
       const j = Math.round(p.z / tileSize)
-      return [...this.explored].some(c => c.i === i && c.j === j)
+      return [...open].some(c => c.i === i && c.j === j)
     }
-    const known = Object.fromEntries(Object.entries(dots).map(([k, list]) => [k, list.filter(isInExplored)]))
+    const isKnown = (p, k) => p.isAlways || (isFog ? k === 'marks' || k === 'players' || (k === 'slimes' ? this.sight.canSee(player, p) : this.sight.hasSeen(p)) : isInExplored(p)) // isAlways：還沒走到也標出來（圖書館的線索）；會跑的史萊姆只畫現在看得到的
+    const known = Object.fromEntries(Object.entries(dots).map(([k, list]) => [k, list.filter(p => isKnown(p, k))]))
     if (this.isWhole) {
-      this._drawIcons(known, at, s)
+      this._drawIcons(known, at, open, isFog)
       this._drawNames(shown, current, at)
       this._drawLegend()
       this._drawPlayer(...at(player.x, player.z), player.yaw, 1.7 * this.unit)
       return
     }
     this._drawDots(known, at, 1)
-    ctx.strokeStyle = this.wallColor
-    ctx.strokeRect(0.5, 0.5, W - 1, H - 1)
+    main.strokeStyle = this.wallColor
+    main.strokeRect(0.5, 0.5, W - 1, H - 1)
     this._drawPlayer(W / 2, H / 2, player.yaw)
+  }
+
+  /** 沒有感知時畫地形的那一張（跟畫布一樣大、清空的） */
+  _layer() {
+    const { width, height } = this.canvas
+    this.layer ??= document.createElement('canvas').getContext('2d')
+    Object.assign(this.layer.canvas, { width, height })
+    return this.layer
+  }
+
+  /** 畫上現在看的方向（扇形），再切掉沒看過的地方 */
+  _cut(ctx, at, s, player) {
+    const { sight } = this
+    const [x, y] = at(player.x, player.z)
+    const r = sight.radius * s
+    const facing = Math.atan2(Math.cos(player.yaw), Math.sin(player.yaw))
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, r)
+    glow.addColorStop(0, 'rgba(255, 226, 170, .3)')
+    glow.addColorStop(1, 'rgba(255, 226, 170, .06)')
+    ctx.fillStyle = glow
+    ctx.beginPath()
+    ctx.arc(x, y, r, facing - Math.PI / 2, facing + Math.PI / 2)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'destination-in'
+    ctx.drawImage(sight.canvas, ...at(sight.edge.x, sight.edge.z), sight.length * s, sight.length * s)
+    ctx.globalCompositeOperation = 'source-over'
   }
 
   /** 整張地圖（除錯）：每個圖塊一個房間、有開口的邊畫出通道；標上圖塊編號；全部的點 */
@@ -262,14 +303,15 @@ export class Minimap {
   }
 
   /** 大地圖的圖示：地形的在下面，任務的在最上面；任務的地點寫上名稱 */
-  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, s) {
+  _drawIcons({ potions = [], quests = [], items = [], marks = [], slimes = [], fires = [], players = [] }, at, open, isFog) {
     const { ctx, unit, images } = this
     const icon = (name, p, r, color) => {
       const [x, y] = at(p.x, p.z)
       drawMapIcon(ctx, name, x, y, r * unit, images, color)
     }
-    this.explored.forEach(c => this.tiles?.[c.n - 1]?.map?.forEach(m => {
-      if (TERRAIN_ICONS[m.shape]) icon(TERRAIN_ICONS[m.shape], { x: c.x + m.x, z: c.z + m.z }, m.shape === 'tree' ? 14 : 10)
+    open.forEach(c => this.tiles?.[c.n - 1]?.map?.forEach(m => {
+      const p = { x: c.x + m.x, z: c.z + m.z }
+      if (TERRAIN_ICONS[m.shape] && (!isFog || this.sight.hasSeen(p))) icon(TERRAIN_ICONS[m.shape], p, m.shape === 'tree' ? 14 : 10)
     }))
     fires.forEach(p => icon(p.isLit ? 'fire' : 'deadFire', p, 10))
     potions.forEach(p => icon('redPotion', p, 11))
@@ -305,7 +347,7 @@ export class Minimap {
   _drawLegend() {
     const { ctx, unit, images } = this
     const x = 36 * unit
-    LEGEND.forEach(({ icon, color, name }, k) => {
+    LEGEND.filter(({ needsSense }) => this.isSensing || !needsSense).forEach(({ icon, color, name }, k) => {
       const y = (88 + k * 34) * unit
       if (icon === 'player') this._drawPlayer(x, y, Math.PI, 1.7 * unit)
       else if (icon === 'mark') this._drawCross(x, y, 7 * unit, 3 * unit)
@@ -346,7 +388,7 @@ export class Minimap {
   }
 
   /** 圖塊裡的地形：土、雕像、落石堆、大樹（圖塊座標 → 世界座標：x + c.x、z + c.z） */
-  _drawTerrain(c, at, s) {
+  _drawTerrain(c, at, s, isFog) {
     const tile = this.tiles?.[c.n - 1]
     if (!tile) return
     const { ctx } = this
@@ -357,6 +399,7 @@ export class Minimap {
     })
     tile.map?.forEach(m => {
       if (this.isWhole && TERRAIN_ICONS[m.shape]) return // 大地圖畫成圖示（_drawIcons）
+      if (isFog && ['square', 'chest'].includes(m.shape) && !this.sight.hasSeen({ x: c.x + m.x, z: c.z + m.z })) return // 雕像、寶箱：看到過才畫
       const [x, y] = at(c.x + m.x, c.z + m.z)
       const r = m.shape === 'square' ? Math.max(3, m.r * s) : m.r * s // 雕像至少 6 像素寬，看得清楚
       if (m.shape === 'chest') {

@@ -21,7 +21,7 @@ const MOSS = { amount: 0.6, color: 0x4f5f2c, grime: 1 }
 const SIZES = [[0.01, 0xff2a2a], [0.05, 0xffc02a], [0.25, 0x46d070], [1, 0x3a7dff]].map(([size, color]) => [Math.log(size), new THREE.Color(color)]) // 面的大小 → 顏色（viewer.html 的圖例）
 const MATERIAL_NAMES = {
   wall: '牆石', floor: '地板石', trap: '陷阱石', mortar: '石縫', rock: '石頭', tomb: '墓碑石', statue: '石像', pillar: '石柱', dirt: '土', iron: '鐵', steel: '鐵甲', gold: '黃銅', water: '水', ember: '炭火', timber: '木頭', bone: '骨頭', vine: '藤蔓',
-  canopy: '樹葉', canopyWood: '上面的樹枝', puddle: '水窪', glass: '玻璃', liquid: '液體', sprout: '嫩芽', cork: '瓶塞', cord: '細繩', blade: '劍身', guard: '護手', grip: '握柄', leather: '皮革', pages: '書頁', gem: '寶石', rune: '法陣',
+  canopy: '樹葉', canopyWood: '上面的樹枝', puddle: '水窪', glass: '玻璃', liquid: '液體', sprout: '嫩芽', cork: '瓶塞', cord: '細繩', blade: '劍身', guard: '護手', grip: '握柄', leather: '皮革', pages: '書頁', gem: '寶石', silver: '銀', leatherSkill: '皮革', leatherEntry: '皮革', gemSkill: '寶石', gemEntry: '寶石', runeSkill: '發光的圖案', runeEntry: '發光的圖案', rune: '法陣',
   core: '核', robe: '長袍', cloak: '兜帽、披肩', inner: '內裡', rope: '繩子', trousers: '褲子', boots: '靴子', sole: '鞋底', skin: '皮膚', lip: '嘴唇', nail: '指甲', beard: '鬍子', eye: '眼睛', eyeWhite: '眼白', metal: '金屬', strap: '皮帶', body: '身體', shine: '眼睛反光', blush: '腮紅',
 }
 

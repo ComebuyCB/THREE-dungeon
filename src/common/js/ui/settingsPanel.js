@@ -1,5 +1,7 @@
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { ITEM_TYPES } from '../items/itemTypes.js'
+import { SKILLS } from '../skills/skills.js'
+import { ENTRY_METHODS } from '../quests/entryMethods.js'
 import { PLAYER } from '../player/vitals.js'
 import { STATS as SLIME, SPAWN } from '../monsters/slimes.js'
 import { SOUND_GROUPS, levelKey } from '../audio/soundLevels.js'
@@ -69,6 +71,7 @@ export class SettingsPanel {
     add(view, 'moonIntensity', 0, 120, 1).name('出口的月光')
     add(view, 'fov', 50, 100, 1).name('視野角度')
     add(view, 'showMinimap').name('顯示小地圖')
+    add(view, 'mapSight', 4, 25, 1).name('地圖看得到多遠（公尺）')
     add(view, 'showBody').name('第一人稱看得到身體')
 
     const torch = gui.addFolder('火把')
@@ -211,15 +214,23 @@ export class SettingsPanel {
     zoneFolder.add(game.colliderDebug, 'isZonesShown').name('聲音、逃生口、陷阱')
     zoneFolder.add(game.colliderDebug, 'zoneRange', 3, 40, 1).name('畫多遠（m）')
 
+    // 下一層入口（測試）：換開啟的方法（柵欄關回去、重新開始）、看見聞、直接開
+    const entryFolder = debug.addFolder('下一層入口（測試）')
+    entryFolder.add(game, 'entryMethod', Object.fromEntries(Object.entries(ENTRY_METHODS).map(([id, { name }]) => [name, id]))).name('開啟方法').listen()
+    entryFolder.add({ goto: () => game.gotoGate() }, 'goto').name('瞬間移動到柵欄前面')
+    entryFolder.add({ open: () => game.quests.openGate() }, 'open').name('▶ 直接打開（看打開的鏡頭）')
+    entryFolder.add({ entry: () => game.quests.learn('entry') }, 'entry').name('得到「下一層入口」的見聞')
+    entryFolder.add({ all: () => game.quests.pageIds.forEach(id => game.quests.learn(id, true)) }, 'all').name('得到全部的見聞')
+
     // 道具（測試）：每一種都可以直接拿（放進背包；背包滿了就放在面前的地上）
     const itemFolder = debug.addFolder('道具（測試）')
     Object.entries(ITEM_TYPES).forEach(([type, { name }]) => itemFolder.add({ give: () => game.itemManager.giveItem(type) }, 'give').name(`＋ ${name}`))
 
-    // 技能（測試）：不用讀書台桌上的書，任務不算完成；重新生成地下城就要重新學
+    // 技能（測試）：不用書與配方，直接學會；重新生成地下城就要重新學
     const skillFolder = debug.addFolder('技能（測試）')
-    skillFolder.add({ light: () => game.learnLight(true) }, 'light').name('▶ 點亮 X（點亮這一區的火把）') // 馬上用一次，之後按 X 也能用
+    Object.entries(SKILLS).forEach(([id, { name, key }]) => skillFolder.add({ learn: () => game.testSkill(id) }, 'learn').name(key ? `▶ ${name} ${key}（學會並用一次）` : `＋ ${name}`))
     skillFolder.add(game.player, 'isTireless').name('無限精力（跑步不耗體力）').listen()
-    skillFolder.add({ learn: () => game.learn() }, 'learn').name('全部學會（跟讀書台桌的書一樣）')
+    skillFolder.add(game, 'isSensing').name('感知（地圖顯示整間）').listen()
 
     const tools = gui.addFolder('儲存 / 重設')
     this.tools = tools

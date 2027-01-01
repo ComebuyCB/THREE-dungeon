@@ -51,6 +51,8 @@ export class RemotePlayer {
     hands.drinking = message.d ? { time: message.d } : null
     hands.pourTilt = message.u
     hands.reading = message.r ? hands.held : null
+    if (message.g && hands.held) hands.held.page = message.g // 拿著的書是哪一本
+    if (message.r && hands.held) hands.held.pageTo = message.r - 1 // 翻到第幾頁
     hands.castLift = this.castHand.lift = message.l
     hands.followTime = message.f
     this.body.hurt = message.b ? { time: message.b[0], x: message.b[1], z: message.b[2] } : null

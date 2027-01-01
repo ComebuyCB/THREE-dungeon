@@ -192,7 +192,7 @@
     <li class="index_keys-group">動作</li>
     <li><span class="index_keys-icon" role="img" aria-label="E"><kbd>E</kbd></span>互動</li>
     <li><span class="index_keys-icon" role="img" aria-label="F"><kbd>F</kbd></span>標記</li>
-    <li><span class="index_keys-icon" role="img" aria-label="X"><kbd>X</kbd></span>技能</li>
+    <li><span class="index_keys-icon" role="img" aria-label="X、Z"><kbd>X</kbd><kbd>Z</kbd></span>技能</li>
     <li><span class="index_keys-icon" role="img" aria-label="V"><kbd>V</kbd></span>視角</li>
     <li class="index_keys-group">其他</li>
     <li><span class="index_keys-icon" role="img" aria-label="Tab"><kbd>Tab</kbd></span>背包</li>
@@ -212,10 +212,11 @@
     <ul class="index_tutorial-list js-tutorial-list"></ul>
   </div>
 
-  <!-- 任務清單（questPanel.js）：教學以外的地圖才有 -->
+  <!-- 目標與提示（questPanel.js）：教學以外的地圖才有 -->
   <div class="index_tutorial index_quest js-quest">
-    <h2 class="index_tutorial-title">任務</h2>
-    <ul class="index_tutorial-list js-quest-list"></ul>
+    <h2 class="index_tutorial-title">目標</h2>
+    <p class="index_quest-text js-quest-text"></p>
+    <p class="index_quest-hint js-quest-hint"></p>
   </div>
 
   <!-- 受傷：畫面四周閃一下紅色 -->
@@ -223,7 +224,8 @@
   <!-- 倒地：還有幾秒死亡、怎麼爬起來 -->
   <div class="index_down js-down" role="status">
     <p class="index_down-title">你倒下了</p>
-    <p class="index_down-text"><kbd>E</kbd>念咒語爬起來</p>
+    <p class="index_down-text js-down-rise"><kbd>E</kbd>念咒語爬起來</p>
+    <p class="index_down-text js-down-help" hidden>隊友可以過來扶你</p>
     <p class="index_down-text js-down-time" aria-hidden="true"></p>
   </div>
 
@@ -232,6 +234,14 @@
     <div class="index_vital is_health"><span>生命</span><i class="js-health"><b></b></i><span class="index_rises js-rises"><svg viewBox="0 0 24 24"><path d="M12 2 21 5v7c0 5-3.6 8.4-9 10-5.4-1.6-9-5-9-10V5z"/></svg><b></b></span></div>
     <div class="index_vital is_stamina"><span>體力</span><i class="js-stamina"><b></b></i></div>
   </div>
+
+  <!-- 得到見聞、柵欄打開：上面一行小字 + 名稱（main.js 的 showNotice） -->
+  <div class="index_notice js-notice" aria-live="polite"><span></span><b></b></div>
+  <!-- 看柵欄打開：換鏡頭時黑一下 -->
+  <div class="index_fade js-fade" aria-hidden="true"></div>
+
+  <!-- 時間回溯：畫面四周的光、倒轉的圓圈（skills/rewind.js） -->
+  <div class="index_rewind js-rewind" aria-hidden="true"></div>
 
   <!-- 逃生成功 -->
   <div class="index_escape" aria-live="polite">
@@ -243,13 +253,26 @@
   <div class="index_hotbar js-hotbar"></div>
   <!-- 換物品時：手上物件的名稱（快捷列上面，2 秒後淡出） -->
   <div class="index_held-name js-held-name"></div>
+  <!-- 正在讀書：翻頁、闔上的按鍵（在物品名稱的位置） -->
+  <div class="index_prompt-actions index_read-hint js-read-hint"></div>
   <!-- 學會的技能（快捷列左邊）：按鍵、名稱；用過之後冷卻（變暗、由上往下退去、倒數秒數） -->
   <div class="index_skills js-skills"></div>
-  <!-- 按 Tab：左邊 2/3 = 大地圖（minimap.js 的 isWhole），右邊 1/3 = 背包 -->
+  <!-- 按 Tab：左邊 2/3 = 大地圖（minimap.js 的 isWhole）、見聞兩個分頁，右邊 1/3 = 背包 -->
   <div class="index_bag js-bag">
-    <section class="index_bag-map" aria-labelledby="bigMapTitle">
-      <h2 id="bigMapTitle" class="index_bag-title">地圖</h2>
+    <section class="index_bag-map" aria-label="地圖與見聞">
+      <div class="index_bag-tabs" role="tablist">
+        <button type="button" role="tab" class="js-bag-tab" data-tab="map" aria-selected="true">地圖</button>
+        <button type="button" role="tab" class="js-bag-tab" data-tab="know" aria-selected="false">見聞</button>
+      </div>
       <canvas id="bigMap"></canvas>
+      <!-- 見聞（knowledgePanel.js）：讀華麗書本得到的知識 -->
+      <div class="index_know js-know" hidden>
+        <nav class="index_know-side">
+          <div class="index_know-list js-know-list"></div>
+          <p class="index_know-count js-know-count"></p>
+        </nav>
+        <article class="index_know-page js-know-page"></article>
+      </div>
     </section>
     <div class="index_bag-box" role="dialog" aria-label="背包">
       <h2 class="index_bag-title">背包</h2>
@@ -272,7 +295,7 @@
   <!-- 右上角、小地圖上面：倒數計時（最後 3 分鐘變色、最後 1 分鐘閃爍；main.js） -->
   <p class="index_timer is_hide js-timer" role="timer" aria-label="剩餘時間">10:00</p>
 
-  <!-- 右上角：小地圖（北在上、東在右）、正下方是現在在哪裡，再下面是任務清單；設定面板（settingsPanel.js）按 Alt、Esc 才出現在它們上面 -->
+  <!-- 右上角：小地圖（北在上、東在右）、正下方是現在在哪裡，再下面是目標；設定面板（settingsPanel.js）按 Alt、Esc 才出現在它們上面 -->
   <div class="index_hud">
     <canvas id="minimap" class="index_hud-map" width="270" height="270"></canvas>
     <p class="index_hud-info js-hud-info"></p>

@@ -15,9 +15,11 @@ export class RoomWindow {
     const def = {
       multiplayer: null, // Multiplayer
       onStart: null, // () → 房主按了開始
+      onHost: null, // () → 按了主持房間：先選好上次的多人進度
+      onLeave: null, // () → 離開這一頁：選的存檔換回單人的
       onNew: null, // () → 房主要從頭開始（換新的種子碼）
       onSaves: null, // () → 房主要選存檔
-      getWarning: () => '', // () → 加入別人的房間，開始之後會不會弄丟自己的上次進度
+      getWarning: () => '', // () → 開始之後會不會弄丟自己的上次多人進度（提醒的文字）
       getRun: null, // () → { run, seed }：房主選的存檔（沒有 = null）與種子碼
       screenEl: '#startScreen', // 整個選單
       openEl: '.js-room-open',
@@ -86,7 +88,10 @@ export class RoomWindow {
     document.querySelector(this.closeEl).addEventListener('click', () => this.back())
     this.name.addEventListener('change', () => this._rename())
     this.name.addEventListener('keydown', e => e.key === 'Enter' && !e.isComposing && this.name.blur())
-    this.host.addEventListener('click', () => this._connect('正在建立房間…', room => room.host()))
+    this.host.addEventListener('click', () => {
+      this.onHost?.()
+      this._connect('正在建立房間…', room => room.host())
+    })
     document.querySelector(this.guestEl).addEventListener('click', () => {
       this.isJoining = true
       this.write('')
@@ -114,6 +119,7 @@ export class RoomWindow {
     this._leave()
     this.isJoining = false
     this._show(isOpen)
+    if (!isOpen) this.onLeave?.()
   }
 
   /** 返回上一層：房間 → 主持／加入 → 標題 */
@@ -156,7 +162,7 @@ export class RoomWindow {
     this.saves.hidden = !!run
     this.seed.hidden = !!run // 從頭開始：種子碼可以改（menuSettings.js）
     this.list.replaceChildren(...PLAYER_COLORS.slice(0, room.size).map((color, seat) => this._seat(room, color, seat)))
-    if (room.isOn) this.write(!room.isHost ? `等房主開始…${this.getWarning()}` : room.players.length < 2 ? '' : '人到齊就可以開始')
+    if (room.isOn) this.write(!room.isHost ? `等房主開始…${this.getWarning()}` : `${room.players.length < 2 ? '' : '人到齊就可以開始。'}${run ? '' : this.getWarning()}`)
   }
 
   write(text) {

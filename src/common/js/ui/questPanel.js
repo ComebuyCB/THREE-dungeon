@@ -1,19 +1,19 @@
-/** QuestPanel：畫面右邊、小地圖下面的任務清單（教學以外的地圖），完成的打勾、變綠色 */
+/** QuestPanel：畫面右邊、小地圖下面的目標（教學以外的地圖）：要做什麼、下面一行提示（知道方法之後有數量），達成變綠色 */
 export class QuestPanel {
-  constructor({ el = '.js-quest', listEl = '.js-quest-list' } = {}) {
+  constructor({ el = '.js-quest', textEl = '.js-quest-text', hintEl = '.js-quest-hint' } = {}) {
     this.el = document.querySelector(el)
-    this.listEl = document.querySelector(listEl)
+    this.textEl = document.querySelector(textEl)
+    this.hintEl = document.querySelector(hintEl)
   }
 
-  /** list = [{ id, text, total, count }]；空陣列 = 不顯示 */
-  render(list) {
-    document.body.classList.toggle('has_quest', list.length > 0)
-    this.listEl.replaceChildren(...list.map(({ text, total, count }) => {
-      const row = document.createElement('li')
-      row.innerHTML = `<i aria-hidden="true"></i><span>${text}</span><b>${count}/${total}</b>`
-      row.classList.toggle('is_done', count >= total)
-      return row
-    }))
-    this.el.classList.toggle('is_complete', list.every(q => q.count >= q.total))
+  /** goal = { text, hint, progress, isDone }；null = 不顯示 */
+  render(goal) {
+    document.body.classList.toggle('has_quest', !!goal)
+    if (!goal) return
+    const { text, hint, progress, isDone } = goal
+    this.textEl.textContent = text
+    this.hintEl.textContent = hint
+    if (progress) this.hintEl.append(Object.assign(document.createElement('b'), { textContent: progress }))
+    this.el.classList.toggle('is_complete', !!isDone)
   }
 }

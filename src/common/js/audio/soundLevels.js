@@ -30,6 +30,9 @@ export const SOUND_GROUPS = {
     chime: { name: '完成任務', level: 0.85, play: s => s.chime() },
     squish: { name: '史萊姆跳', level: 3, play: s => s.squish(1) },
     cast: { name: '念咒語（點亮）', level: 0.2, play: s => s.cast() },
+    rewind: { name: '時間回溯', level: 0.8, play: s => s.rewind() },
+    backstab: { name: '背刺', level: 0.8, play: s => s.backstab() },
+    page: { name: '翻書頁', level: 0.7, play: s => s.page() },
     scratch: { name: '刻記號', level: 2, play: s => s.scratch() },
   },
   '瓶子、道具': {

@@ -6,7 +6,8 @@ import { fireOutline, outlineSample } from './targetOutline.js'
 import { Physics, RAPIER } from './physics.js'
 import { flinchOf } from '../player/firstPersonController.js'
 import { LEFT } from './inventory.js'
-import { setBook } from './magicBook.js'
+import { setBook, pageMaterials } from './magicBook.js'
+import { pagesOf } from '../quests/knowledge.js'
 
 const DRINK_TIME = 2 // 喝一瓶藥水幾秒
 const HOLD_TIME = 0.5 // 喝藥水要按住右鍵幾秒
@@ -26,8 +27,8 @@ const THROW = { max: 2, speed: [7.5, 21] } // 投擲：max 秒蓄滿；丟出去
 // 投擲蓄力（像標槍引槍）：手舉到肩膀上方約 0.4 m，越按越往後，東西往後仰 tilt 弧度；丟出後手臂往前甩 follow 秒
 // first = 第一人稱手的位置（鏡頭座標：畫面右上），third = 第三人稱比平常的拿法多移動多少（avatar.holdPose 會再放大）
 const WINDUP = { first: [0.31, 0.14, -0.34], third: [0.04, 0.45, 0.3], tilt: 1.15, up: 1, follow: 0.28 }
-// 閱讀（右鍵打開書）：舉到面前；first = 第一人稱（鏡頭座標），third = 第三人稱比平常的拿法多移動多少，tilt = 書頁往臉這邊立起來幾弧度，speed = 舉起來多快，open = 舉到幾成時翻開
-const READ = { first: [0, -0.035, -0.33], third: [-0.16, 0.05, -0.06], tilt: 1.2, tiltThird: 0.75, speed: 9, open: 0.3 }
+// 閱讀（右鍵打開書）：舉到面前；first = 第一人稱（鏡頭座標），third = 第三人稱比平常的拿法多移動多少，tilt = 書頁往臉這邊立起來幾弧度，speed = 舉起來多快，open = 舉到幾成時翻開，turn = 翻一頁幾秒
+const READ = { first: [0, 0.006, -0.3], wide: 1.45, third: [-0.16, 0.05, -0.06], tilt: 1.42, tiltThird: 0.75, speed: 9, open: 0.3, turn: 0.28 }
 const FIRE_RADIUS = 0.6 // 篝火、火盆的木柴與鐵盆擋在火焰前面多厚（公尺），這個距離內不算被擋住
 const SPOT_KINDS = { table: ['table', 'top'], wholeTable: ['table'], brokenBarrel: ['barrel'], tomb: ['tomb'], skeleton: ['skeleton'], shelf: ['shelf'], libraryBook: ['shelf', 'desk'], bookPile: ['bookPile'] } // near → 圖塊的 spots 是哪幾種
 
@@ -301,6 +302,11 @@ export class ItemManager {
     this.onPour?.(type, mouth)
   }
 
+  /** 顯示的名字：書 = 讀過沒、寫什麼（quests） */
+  nameOf(item) {
+    return this.quests?.bookName(item) ?? ITEM_TYPES[item.type].name
+  }
+
   /** 拿在左手或右手上 */
   isInHand(item) {
     return !!item && (item === this.held || item === this.offhand)
@@ -433,9 +439,9 @@ export class ItemManager {
   }
 
   /** 多人連線：別的玩家的手：只有拿東西、揮擊、投擲的動作（_followCamera、_updateFire），沒有背包與物理 */
-  static createHands({ camera, dungeon, torchLights, materials }) {
+  static createHands({ camera, dungeon, torchLights, materials, quests }) {
     return Object.assign(Object.create(ItemManager.prototype), {
-      ...{ camera, dungeon, torchLights, materials },
+      ...{ camera, dungeon, torchLights, materials, quests },
       ...{ held: null, offhand: null, swing: null, holding: null, drinking: null, avatar: null, throwLift: 0, followTime: 0, castLift: 0, pourTilt: 0, reading: null, readLift: 0 },
       ...{ _v: new THREE.Vector3(), _q: new THREE.Quaternion(), _box: new THREE.Vector3(), _box2: new THREE.Vector3() },
     })
@@ -595,6 +601,16 @@ export class ItemManager {
       actions.push({ key: '右鍵', name: '熄滅', run: () => this._startHold('熄滅', () => this._douse(target), { time: DOUSE_TIME, key: '右鍵' }) })
     }
     return actions
+  }
+
+  /** 滾輪：正在讀的書翻頁（step = 1 下一頁、-1 上一頁）；翻的途中、沒有那一頁 = 沒有反應 */
+  turnPage(step) {
+    const item = this.reading
+    if (!item || item.turnTime) return
+    const to = (item.readPage ?? 0) + step
+    if (to < 0 || to >= pagesOf(this.quests.contentOf(item)).length) return
+    item.pageTo = to
+    this.sounds?.page()
   }
 
   /** 按下左鍵：揮擊 */
@@ -782,6 +798,11 @@ export class ItemManager {
     return item
   }
 
+  /** 書頁的材質剛做好：接上火把的燈光 */
+  get _lightPage() {
+    return material => this.torchLights.applyTo({ page: material })
+  }
+
   _materialsOf(type) {
     const def = ITEM_TYPES[type]
     if (!this.materials[type]) {
@@ -793,7 +814,7 @@ export class ItemManager {
 
   /** 載入時先編譯 shader 用（main.js 的 _warmUp）：每一種物件、半透明的形狀、外框各一個 */
   createSamples() {
-    return [...Object.entries(ITEM_TYPES).flatMap(([type, def]) => [def.build(this._materialsOf(type)), ...(def.samples?.(this._materialsOf(type)) ?? []), def.ghost?.()]), outlineSample()].filter(Boolean)
+    return [...Object.entries(ITEM_TYPES).flatMap(([type, def]) => [def.build(this._materialsOf(type)), ...(def.samples?.(this._materialsOf(type), this._lightPage) ?? []), def.ghost?.()]), outlineSample()].filter(Boolean)
   }
 
   /** 物件撞到東西：發出掉落的聲音；彈跳、滾動時一直碰到，所以隔 0.15 秒才再響（更用力的一下除外） */
@@ -872,7 +893,7 @@ export class ItemManager {
   /** 一個燒著、一個熄滅：可以點燃（手上的與對準的） */
   _isFirePair(target) {
     const isHeld = { torch: true, deadTorch: false }[this.held?.type]
-    if (isHeld === undefined) return false
+    if (isHeld === undefined || 'use' in target || target.ghost) return false // 柵欄、寶箱、水池、放東西的位置：不是火
     if (!target.object && !target.prop) return target.isLit === false ? isHeld : !isHeld // 篝火、火盆：燒著的點火把，沒火的被火把點
     const isTarget = target.object ? { torch: true, deadTorch: false }[target.type] : target.isLit
     return isTarget === !isHeld
@@ -1078,7 +1099,8 @@ export class ItemManager {
       if (this.readLift > 0) {
         // 書舉到面前，書頁朝著臉
         const isThird = !!this.avatar?.isShown
-        offset.lerp(isThird ? this._box.set(...READ.third).add(this._box2.set(...hold.position)) : this._box.set(...READ.first), this.readLift)
+        const far = Math.max(1, READ.wide / camera.aspect) // 畫面比較窄（寬不到高的 wide 倍）：放遠一點，左右才不會超出去
+        offset.lerp(isThird ? this._box.set(...READ.third).add(this._box2.set(...hold.position)) : this._box.set(...READ.first).multiplyScalar(far), this.readLift)
         euler.set(THREE.MathUtils.lerp(euler.x, isThird ? READ.tiltThird : READ.tilt, this.readLift), euler.y * (1 - this.readLift), euler.z * (1 - this.readLift))
       }
     }
@@ -1205,14 +1227,28 @@ export class ItemManager {
     if (!ITEM_TYPES[this.held?.type]?.isReadable) this.readLift = 0
     else this.readLift = THREE.MathUtils.damp(this.readLift, this.reading ? 1 : 0, READ.speed, delta)
     if (!this.reading && this.readLift < 0.002) this.readLift = 0
+    // 翻頁：書稍微闔起來，中間換成那一頁（readPage = 現在第幾頁、pageTo = 要翻到第幾頁；別的玩家的書也是）
+    const book = this.held
+    if (!book || (!book.turnTime && (book.pageTo ?? 0) === (book.readPage ?? 0))) return
+    book.turnTime = (book.turnTime ?? 0) + delta
+    if (book.turnTime >= READ.turn / 2) book.readPage = book.pageTo
+    if (book.turnTime >= READ.turn) book.turnTime = 0
   }
 
-  /** 書現在的樣子：書台桌上 = 打開（getLook：可以學技能時發光）、正在讀 = 打開、其他 = 闔上 */
+  /** 書現在的樣子：書台桌上 = 打開（getLook：可以學技能時發光）、正在讀 = 打開、其他 = 闔上；讀過的內容不再發光 */
   _updateBook(item) {
     if (!ITEM_TYPES[item.type].isReadable) return
-    if (item.slot) return setBook(item.object, item.slot.getLook?.() ?? 'open')
     const lift = item === this.held ? this.readLift : 0
-    setBook(item.object, lift > READ.open ? 'read' : 'closed', THREE.MathUtils.smoothstep(lift, READ.open, 0.95))
+    const state = item.slot ? item.slot.getLook?.() ?? 'open' : lift > READ.open ? 'read' : 'closed'
+    const pages = state === 'closed' ? [] : pagesOf(this.quests.contentOf(item))
+    const content = pages[item.readPage ?? 0] ?? pages[0]
+    const turn = item.turnTime ? 1 - 0.3 * Math.sin((item.turnTime / READ.turn) * Math.PI) : 1
+    setBook(item.object, state, {
+      pages: content && pageMaterials(content, this._lightPage),
+      spread: item.slot ? 1 : THREE.MathUtils.smoothstep(lift, READ.open, 0.95) * turn,
+      isDull: !!this.quests?.isKnown(item),
+      kind: this.quests?.bookKind(item),
+    })
   }
 
   /** 倒聖水、土壤：按住右鍵時瓶子慢慢往前倒，倒出去後停一下再收回來；放開（取消）就直接收回來 */
@@ -1354,7 +1390,7 @@ export class ItemManager {
   /** target = 可以互動的（外框發亮）；seen = 不能互動、只是看著的（只顯示名字） */
   _setTarget(target, seen = null) {
     const shown = target ?? seen
-    const name = !shown ? '' : shown.label ?? (shown.isTaken ? '火把台' : shown.name ? shown.name + (shown.isLit === false ? '（沒有火）' : '') : ITEM_TYPES[shown.object ? shown.type : torchType(shown)].name)
+    const name = !shown ? '' : shown.label ?? (shown.isTaken ? '火把台' : shown.name ? shown.name + (shown.isLit === false ? '（沒有火）' : '') : shown.object ? this.nameOf(shown) : ITEM_TYPES[torchType(shown)].name)
     const actions = this._actions(target)
     const state = [name, ...actions.map(action => action.key + action.name)].join()
     if (state !== this.targetState) this.onTarget?.(name, actions) // 同一個東西，手上的物件換了提示也可能不同

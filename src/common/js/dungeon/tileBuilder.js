@@ -14,7 +14,7 @@ import { chestSize, CHEST_SIZE } from './chest.js'
 import { treeSteps, TREE, HILL, hillAt } from './tree.js'
 import { puddleParts, dropParts, PUDDLE_Y, GRAVITY } from './water.js'
 import { stone } from './rocks.js'
-import { planOpening, planWallHoles, hasWallHole, splitRange, DOOR_MAX, EXIT_HALF, EXIT_LINTEL } from './openings.js'
+import { planOpening, planWallHoles, hasWallHole, splitRange, DOOR_MAX, EXIT_HALF, EXIT_LINTEL, EXIT_PAD } from './openings.js'
 import { makeMatrix, finalize } from './geometry.js'
 import { createRandom, mixSeed } from './random.js'
 
@@ -1655,6 +1655,11 @@ export class TileBuilder {
       return [e.o.x + d.x * dist + d.z * u, e.o.z + d.z * dist - d.x * u]
     }
     const paths = doors.flatMap(d => [[doorAt(d, this.half), doorAt(d, inner - 1)], [doorAt(d, inner - 1), [mid.x, mid.z]]])
+    // 出口的鐵柵欄兩側：留給石座（柵欄在隔壁那一塊的牆裡，跟 _buildExit 一樣深）
+    doors.filter(door => this._exitDir(door.entry.cell) === door.dir).forEach(door => [-1, 1].forEach(side => {
+      const [x, z] = doorAt(door, this.half + this.wall * 0.55 - EXIT_PAD.z, side * EXIT_PAD.x)
+      placed.push({ x, z, r: EXIT_PAD.r })
+    }))
     // 出口圖塊：只有樓梯前面那段通道，而且只放碎石（r = 0）
     const isInRoom = (x, z, r = 0) => {
       if (!exit) return true
@@ -1746,8 +1751,8 @@ export class TileBuilder {
     const many = n => Math.round(n * area * 1.4)
 
     const CHEST_LID_ROOM = 0.42 // 靠牆的寶箱離牆多遠：蓋子往後翻開才不會插進牆裡（還是不夠的話 questManager.js 會讓蓋子少翻一點）
-    /** 寶箱：靠牆、正面朝向室內；contents = 裡面放什麼（沒給 = 華麗的一定是鐵劍，其他是紅藥水）；kind = 'iron'（一般的）、'ornate'（華麗的）、'big'（大寶箱，chest.js 的 CHEST_KINDS） */
-    const placeChest = (x, z, yaw, contents = null, kind = 'iron') => {
+    /** 寶箱：靠牆、正面朝向室內；裡面放什麼由 questManager.js 的 rollChest 決定；kind = 'iron'（一般的）、'ornate'（華麗的）、'big'（大寶箱，chest.js 的 CHEST_KINDS） */
+    const placeChest = (x, z, yaw, kind = 'iron') => {
       const size = chestSize(kind)
       const chest = this.props.pick(`chest_${kind}`, rng)
       const n = kind === 'big' ? 2 : 1 // 沿著長邊幾個圓（-n ~ n）
@@ -1757,7 +1762,7 @@ export class TileBuilder {
       const [hx, hz] = [x - Math.sin(yaw) * size.d / 2, z - Math.cos(yaw) * size.d / 2]
       const [bx, bz] = [-Math.sin(yaw), -Math.cos(yaw)]
       const lidRoom = Math.min(bx > 1e-3 ? (x1 - hx) / bx : 9, bx < -1e-3 ? (hx - x0) / -bx : 9, bz > 1e-3 ? (z1 - hz) / bz : 9, bz < -1e-3 ? (hz - z0) / -bz : 9)
-      R.features.push({ kind: 'chest', chestKind: kind, position: new THREE.Vector3(0, size.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, contents: contents ?? [kind === 'ornate' ? 'ironSword' : 'redPotion'], lidRoom })
+      R.features.push({ kind: 'chest', chestKind: kind, position: new THREE.Vector3(0, size.h * 0.8, 0).applyMatrix4(matrix), matrix, lid: chest.lid, lidRoom })
       R.map.push({ shape: 'chest', x, z, w: size.w, d: size.d, yaw })
       return true
     }
@@ -2014,21 +2019,21 @@ export class TileBuilder {
       const wall = rng.pick(DIRS.filter(d => !hasDoor(d))) ?? rng.pick(DIRS)
       const depth = CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM // 碰撞圓要整個在房間裡；離牆遠一點，蓋子才翻得開
       const [a, b] = span(wall)
-      // 大寶箱：那面牆的正中間（裡面 2 瓶紅藥水），兩旁再排一般的、華麗的寶箱
+      // 大寶箱：那面牆的正中間，兩旁再排一般的、華麗的寶箱
       const huge = chestSize('big')
       const mid = (a + b) / 2
       const hub = onWall(wall, mid, huge.d * 0.6 + CHEST_LID_ROOM)
-      placeChest(hub.x, hub.z, yawOf(wall), ['redPotion', 'redPotion'], 'big')
+      placeChest(hub.x, hub.z, yawOf(wall), 'big')
       const fancy = () => (rng.chance(0.3) ? 'ornate' : 'iron') // 寶藏房的寶箱：三成是華麗的
       let chests = 0
       for (let u = a + CHEST_SIZE.w * 0.6; u < b - CHEST_SIZE.w * 0.6 && chests < many(2.2); u += CHEST_SIZE.w + rng.range(0.25, 0.6)) {
         if (Math.abs(u - mid) < huge.w / 2 + CHEST_SIZE.w / 2 + 0.2) continue // 讓開大寶箱
         const p = onWall(wall, u, depth)
-        if (placeChest(p.x, p.z, yawOf(wall) + rng.range(-0.12, 0.12), undefined, fancy())) chests++
+        if (placeChest(p.x, p.z, yawOf(wall) + rng.range(-0.12, 0.12), fancy())) chests++
       }
       for (let k = many(1); k > 0; yield k--) tryPlace(30, () => {
         const p = rng.chance(0.7) ? nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15) : anywhere(CHEST_SIZE.w * 0.6)
-        return placeChest(p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2), undefined, fancy())
+        return placeChest(p.x, p.z, p.dir ? yawOf(p.dir) + rng.range(-0.3, 0.3) : rng.range(0, Math.PI * 2), fancy())
       })
       // 骷髏：寶箱附近，背靠著牆
       for (let k = rng.int(3, 5) + Math.floor(entries.length / 2); k > 0; yield k--) tryPlace(30, () => {
@@ -2043,7 +2048,7 @@ export class TileBuilder {
         tryPlace(40, () => {
           const p = nearWall(CHEST_SIZE.d * 0.6 + CHEST_LID_ROOM, 0.15)
           if (isByHole(p, CHEST_SIZE.w * 0.5)) return false
-          return placeChest(p.x, p.z, yawOf(p.dir) + rng.range(-0.25, 0.25), undefined, rng.chance(0.15) ? 'ornate' : 'iron') // 普通房：一成半是華麗的
+          return placeChest(p.x, p.z, yawOf(p.dir) + rng.range(-0.25, 0.25), rng.chance(0.15) ? 'ornate' : 'iron') // 普通房：一成半是華麗的
         })
       }
     }

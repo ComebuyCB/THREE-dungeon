@@ -220,6 +220,27 @@ export class FirstPersonController {
     this._applyCamera(0)
   }
 
+  /** 時間回溯帶著走（不管碰撞）：直接移到 (x, y, z)，沒有腳步、不晃動 */
+  moveTo(x, y, z) {
+    this.position.set(x, y, z)
+    this.velocity.set(0, 0, 0)
+    this.riseSpeed = 0
+    this._applyCamera(0)
+  }
+
+  /** 站在 { x, y, z } 會不會跟東西重疊（會被推開超過 0.2 m） */
+  isBlockedAt({ x, y, z }) {
+    const { position: p, _passed, isAirborne } = this
+    const before = p.clone()
+    p.set(x, y, z)
+    Object.assign(this, { _passed: new Set(), isAirborne: true })
+    this._collide(0)
+    const moved = Math.hypot(p.x - x, p.z - z)
+    p.copy(before)
+    Object.assign(this, { _passed, isAirborne })
+    return moved > 0.2
+  }
+
   /** 過場動畫帶著走（不管碰撞）：放到 (x, y, z)，照走了幾公尺晃動、踩腳步聲 */
   glide(x, y, z, moved, bobWeight = 1) {
     this.position.set(x, y, z)

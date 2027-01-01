@@ -1,6 +1,6 @@
 const WHEEL = '<svg viewBox="0 0 16 22" width="14" height="19" aria-hidden="true"><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6z" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="6" y="4" width="4" height="7" rx="2" fill="currentColor"/></svg>'
 /** 滑鼠圖示：side = 按哪一鍵（那一半塗滿；middle = 滾輪塗滿） */
-const mouseIcon = side => side === 'middle' ? WHEEL : `<svg viewBox="0 0 16 22" width="14" height="19" aria-hidden="true"><path d="${side === 'right' ? 'M8 1.5a6 6 0 0 1 6 6V10H8z' : 'M8 1.5a6 6 0 0 0-6 6V10h6z'}" fill="currentColor"/><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6zM2 10h12M8 1.5V10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`
+export const mouseIcon = side => side === 'middle' ? WHEEL : `<svg viewBox="0 0 16 22" width="14" height="19" aria-hidden="true"><path d="${side === 'right' ? 'M8 1.5a6 6 0 0 1 6 6V10H8z' : 'M8 1.5a6 6 0 0 0-6 6V10h6z'}" fill="currentColor"/><path d="M8 1.5a6 6 0 0 1 6 6v7a6 6 0 0 1-12 0v-7a6 6 0 0 1 6-6zM2 10h12M8 1.5V10" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`
 
 /** 按鍵 → 顯示的樣子；沒有列的（E）直接寫字 */
 const KEYS = {

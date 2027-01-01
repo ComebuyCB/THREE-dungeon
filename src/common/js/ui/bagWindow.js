@@ -128,9 +128,9 @@ export class BagWindow {
   render() {
     const { slots, cursor } = this.inventory
     ;[this.cells, this.hotCells].forEach(row => row.forEach(cell => this._fill(cell, this.inventory.get(cell.k), cell.k === this.itemManager.selected)))
-    this.cursorEl.innerHTML = cursor ? `<img src="${this.icons[cursor.type]}" alt="">` : ''
+    this.cursorEl.innerHTML = cursor ? `<img src="${this.icons[this._iconOf(cursor)]}" alt="">` : ''
     const item = cursor ?? this.inventory.get(this.hover)
-    this.nameEl.textContent = item ? ITEM_TYPES[item.type].name : ''
+    this.nameEl.textContent = item ? this.itemManager.nameOf(item) : ''
     this.noteEl.textContent = item ? ITEM_TYPES[item.type].note : ''
     this._showHeldName(slots[this.itemManager.selected])
   }
@@ -143,19 +143,25 @@ export class BagWindow {
     this.shown = key
     clearTimeout(this.nameTimer)
     if (!item || isFirst) return this.heldNameEl.classList.remove('is_on')
-    this.heldNameEl.textContent = ITEM_TYPES[item.type].name
+    this.heldNameEl.textContent = this.itemManager.nameOf(item)
     this.heldNameEl.classList.add('is_on')
     this.nameTimer = setTimeout(() => this.heldNameEl.classList.remove('is_on'), 2000)
   }
 
   // internal
 
+  /** 用哪一張圖示（itemIcons.js）：技能的書、寫著下一層入口的書跟一般的不一樣 */
+  _iconOf(item) {
+    const look = ITEM_TYPES[item.type].looks && this.itemManager.quests?.bookKind(item)
+    return look && look !== 'common' ? `${item.type}_${look}` : item.type
+  }
+
   _fill(cell, item, isSelected) {
-    const src = item ? this.icons[item.type] ?? '' : '' // 圖示還沒做好（走進來的時候，介面看不到）= 空的
+    const src = item ? this.icons[this._iconOf(item)] ?? '' : '' // 圖示還沒做好（走進來的時候，介面看不到）= 空的
     cell.img.hidden = !item
     if (item && cell.img.getAttribute('src') !== src) cell.img.src = src
     cell.el.classList.toggle('is_selected', isSelected)
-    cell.el.title = item ? ITEM_TYPES[item.type].name : ''
+    cell.el.title = item ? this.itemManager.nameOf(item) : ''
   }
 
   _cellAt(e) {

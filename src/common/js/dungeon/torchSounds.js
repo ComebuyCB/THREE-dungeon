@@ -13,7 +13,7 @@ export class TorchSounds {
   constructor(options) {
     const def = {
       scene: null,
-      camera: null, // 聽者（AudioListener 掛在鏡頭上）
+      camera: null, // 玩家的眼睛
       listener: null, // 共用的 AudioListener（沒給 = 自己建一個；共用的話整體音量一起調）
       url: null, // 聲音檔（null = 沒有聲音）
       range: 4.5, // 多遠以內聽得到（公尺）
@@ -34,7 +34,6 @@ export class TorchSounds {
     // 3. internal state
     if (!this.listener) {
       this.listener = new THREE.AudioListener()
-      this.camera.add(this.listener)
       this.listener.gain.disconnect() // 接到洞穴的回音
       this.listener.gain.connect(getCaveReverb().input)
     }
@@ -70,6 +69,13 @@ export class TorchSounds {
   /** 整體音量倍率（0 = 靜音） */
   setMaster(volume) {
     this.listener.setMasterVolume(volume)
+  }
+
+  /** 耳朵在哪裡（每個畫面一次）：不掛在鏡頭上，第三人稱、看柵欄打開時鏡頭一個畫面會移動兩次，聲音會抖、忽左忽右 */
+  hearFrom({ position, quaternion }) {
+    this.listener.position.copy(position)
+    this.listener.quaternion.copy(quaternion)
+    this.listener.updateMatrixWorld()
   }
 
   /** 這一組的音量倍率（正在播的馬上跟著變） */

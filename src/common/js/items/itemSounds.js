@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { getCaveReverb } from '../audio/caveReverb.js'
 
-const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
+const SYNTH = ['done', 'pop', 'gulp', 'swing', 'knock', 'put', 'scratch', 'squish', 'chime', 'escape', 'rewind', 'backstab', 'page'] // 只有合成的聲音：方法的名字 = 音量表（soundLevels.js）的名字
 
 /**
  * ItemSounds：遊戲物件的聲音，大多用 Web Audio 即時合成：喝藥水、裝瓶、點火、揮劍、完成任務
@@ -166,20 +166,28 @@ export class ItemSounds {
 
   /**
    * 每個畫面：有位置的聲音照聽者（鏡頭）的位置更新；paths = dungeon.soundPath（牆會擋住聲音，從洞口繞過來 = 比較遠、比較小聲）
-   * 聽者的位置由 THREE.AudioListener（掛在鏡頭上）設定
+   * 聽者的位置由 torchSounds.js 的 hearFrom 設定；繞的路突然改變（走過門口）時慢慢移過去，不會突然變大聲、變小聲
    */
   update(cameraPos, paths) {
     this.listener = cameraPos
     const now = this.ctx.currentTime
+    const ease = 1 - Math.exp(-(now - (this.heardTime ?? now)) / 0.12)
+    this.heardTime = now
     this.placed = this.placed.filter(sound => now < sound.end)
     this.placed.forEach(sound => {
       const { distance, toward } = paths ? paths(cameraPos, sound.position, sound.cell) : { distance: cameraPos.distanceTo(sound.position), toward: sound.position }
-      const at = toward === sound.position ? toward : cameraPos.clone().addScaledVector(toward.clone().sub(cameraPos).normalize(), distance)
+      const goal = toward === sound.position ? toward : cameraPos.clone().addScaledVector(toward.clone().sub(cameraPos).normalize(), distance)
+      const at = (sound.at = sound.at ? sound.at.lerp(goal, ease) : goal.clone())
       const { panner } = sound
       panner.positionX.value = at.x
       panner.positionY.value = at.y
       panner.positionZ.value = at.z
     })
+  }
+
+  /** 鐵柵欄的聲音整段幾秒（音檔還沒載入好 = length） */
+  gateLength(length) {
+    return this.buffers.gate?.duration ?? length
   }
 
   /** 鐵柵欄往上拉 length 秒：低沉的摩擦、鐵鍊一格一格，最後卡住；place = { position, cell }：聲音從那裡傳出來（柵欄上面、天花板裡） */
@@ -227,6 +235,25 @@ export class ItemSounds {
   /** 完成一項任務（拿到聖水、土壤，放上書台桌…）：兩個上升的鐘聲，小小聲 */
   chime() {
     ;[523, 784].forEach((hz, n) => [1, 2, 3.01].forEach((k, m) => this._tone({ from: hz * k, to: hz * k, length: 0.9 / (m + 1), gain: 0.075 / (m + 1), delay: 0.15 + n * 0.16, attack: 0.01 })))
+  }
+
+  /** 時間回溯：倒著吸回來的風聲、往上滑的高音，最後一聲鐘 */
+  rewind() {
+    this._noise({ type: 'bandpass', from: 300, to: 2600, q: 1.1, length: 0.5, gain: 0.5, attack: 0.9 })
+    ;[1, 1.5, 2].forEach((k, n) => this._tone({ from: 180 * k, to: 720 * k, length: 0.36, gain: 0.12 / (n + 1), attack: 0.85 }))
+    ;[988, 1976].forEach((hz, n) => this._tone({ from: hz, to: hz * 0.995, length: 0.8, gain: 0.09 / (n + 1), delay: 0.48, attack: 0.01 }))
+  }
+
+  /** 背刺：又重又悶的一下 */
+  backstab() {
+    this._tone({ from: 150, to: 48, length: 0.22, gain: 0.7, attack: 0.01 })
+    this._noise({ type: 'bandpass', from: 2400, to: 500, q: 0.8, length: 0.14, gain: 0.5, attack: 0.02 })
+  }
+
+  /** 翻書頁：紙沙沙地滑過去 */
+  page() {
+    this._noise({ type: 'bandpass', from: 1800, to: 5200, q: 0.7, length: 0.2, gain: 0.3, attack: 0.5 })
+    this._noise({ type: 'bandpass', from: 3200, to: 1400, q: 0.9, length: 0.09, gain: 0.22, delay: 0.17, attack: 0.1 })
   }
 
   /** 逃生成功 */

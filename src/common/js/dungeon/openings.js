@@ -8,6 +8,7 @@ import { createRandom, mixSeed } from './random.js'
 export const DOOR_MAX = 2.75 // 洞口最寬的地方離洞口中心多遠（公尺）
 const WIDE_EXTRA = 1.5 // 中央大廳的門兩倍寬：洞口每一側再多開多少
 export const EXIT_HALF = 2.05 // 出口的門（= 整條通道）半寬：兩側的石頭比一般的門整齊，鐵柵欄藏在裡面
+export const EXIT_PAD = { x: 3.25, z: 2.65, r: 0.72 } // 鐵柵欄兩側的石座（quests/questManager.js）：左右離中心、在柵欄前面多遠、半徑；tileBuilder.js 不在這裡放擺設
 export const EXIT_LINTEL = 4.15 // 出口的門多高（鐵柵欄的上緣藏在石頭裡）
 const CORNER = 1.7 // 洞口再怎麼偏，跟牆角之間至少留一塊大石頭的寬度
 const MARGIN = 0.6 // 洞口與破洞之間至少留多寬的石頭
